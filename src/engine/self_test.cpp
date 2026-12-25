@@ -1,3 +1,4 @@
+#include "sysclean/app_uninstaller.hpp"
 #include "sysclean/dup_finder.hpp"
 #include "sysclean/engine.hpp"
 #include "sysclean/security_audit.hpp"
@@ -10,11 +11,14 @@
 
 #include <windows.h>
 #include <objbase.h>
+#include <sddl.h>
 #include <shobjidl.h>
 
 #include <atomic>
 #include <chrono>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace sysclean {
@@ -483,7 +487,157 @@ int RunSelfTest(std::string* outLog) {
     Log("[SELF-TEST][PASS] Suite 10: WSL INI roundtrip & live probe (distros=" +
         std::to_string(distros.size()) + ", svcs=" + std::to_string(wslSvcCount) +
         ", cleanItems=" + std::to_string(wslCleanCount) + ")");
-    Log("[SELF-TEST] ALL 10 SUITES PASSED");
+
+    // ---- Suite 11: Dup safety guard + Service DACL SDDL + Force Uninstall sandbox ----
+    // 11a: Duplicate Hunter program dir skip & DLL non-auto-selection
+    std::wstring dupRoot = JoinPath(sandbox, L"dup_v21");
+    std::wstring dupUser = JoinPath(dupRoot, L"user_downloads");
+    std::wstring dupLibs = JoinPath(dupUser, L"libs");
+    std::wstring dupFakeAppData = JoinPath(dupRoot, L"AppData");
+    std::wstring dupFakeAppDataSub = JoinPath(dupFakeAppData, L"Local");
+    CreateDirectoryW(dupRoot.c_str(), nullptr);
+    CreateDirectoryW(dupUser.c_str(), nullptr);
+    CreateDirectoryW(dupLibs.c_str(), nullptr);
+    CreateDirectoryW(dupFakeAppData.c_str(), nullptr);
+    CreateDirectoryW(dupFakeAppDataSub.c_str(), nullptr);
+
+    std::wstring zip1 = JoinPath(dupUser, L"archive_a.zip");
+    std::wstring zip2 = JoinPath(dupUser, L"archive_b.zip");
+    std::wstring dll1 = JoinPath(dupLibs, L"common_a.dll");
+    std::wstring dll2 = JoinPath(dupLibs, L"common_b.dll");
+    std::wstring adFile = JoinPath(dupFakeAppDataSub, L"archive_in_appdata.zip");
+    bool s11aFiles = WriteDummyFileWithAge(zip1, 128 * 1024, 3600) &&
+                     WriteDummyFileWithAge(zip2, 128 * 1024, 0) &&
+                     WriteDummyFileWithAge(adFile, 128 * 1024, 0) &&
+                     WriteDummyFileWithAge(dll1, 192 * 1024, 3600) &&
+                     WriteDummyFileWithAge(dll2, 192 * 1024, 0);
+    // Ensure distinct bytes between zip and dll buckets
+    if (s11aFiles) {
+        HANDLE h = CreateFileW(dll1.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { DWORD w = 0; char c = 'D'; WriteFile(h, &c, 1, &w, nullptr); CloseHandle(h); }
+        h = CreateFileW(dll2.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { DWORD w = 0; char c = 'D'; WriteFile(h, &c, 1, &w, nullptr); CloseHandle(h); }
+    }
+    DupScanOptions dOpts;
+    dOpts.minFileSizeBytes = 64 * 1024;
+    dOpts.excludeProgramDirs = true;
+    DupScanReport dRep = ScanDuplicatesAndLargeFiles(dupRoot, dOpts, cancel);
+    bool zipFound = false, zipAutoSelOk = false, appDataExcluded = true, dllSafeGuard = false;
+    for (const auto& g : dRep.duplicateGroups) {
+        if (g.sha256Hex.size() != 64) continue;
+        for (const auto& f : g.files) {
+            if (f.path.find(L"dup_v21\\AppData") != std::wstring::npos) appDataExcluded = false;
+            if (f.path.find(L"archive_b.zip") != std::wstring::npos) {
+                zipFound = true;
+                zipAutoSelOk = (!f.isProgramAsset && f.selected);
+            }
+            if (f.path.find(L"common_b.dll") != std::wstring::npos) {
+                dllSafeGuard = (f.isProgramAsset && !f.selected);
+            }
+        }
+    }
+    bool s11aOk = s11aFiles && dRep.protectedDirsSkipped >= 1 && zipFound && zipAutoSelOk && appDataExcluded && dllSafeGuard;
+
+    // 11b: MiService SDDL DENY ACE detection & clean removal in memory
+    PSECURITY_DESCRIPTOR pTestSd = nullptr;
+    const wchar_t* kMiSddl =
+        L"D:(D;;DCWP;;;SY)(D;;DCWP;;;WD)(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)";
+    bool s11bOk = false;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(kMiSddl, SDDL_REVISION_1, &pTestSd, nullptr) && pTestSd) {
+        bool hadDeny = DaclHasServiceConfigDenyAce(pTestSd);
+        std::vector<BYTE> cleanedSd;
+        bool modified = false;
+        bool built = BuildSdWithoutServiceConfigDenyAce(pTestSd, cleanedSd, modified);
+        bool stillHasDeny = built ? DaclHasServiceConfigDenyAce(cleanedSd.data()) : true;
+        s11bOk = hadDeny && built && modified && !stillHasDeny;
+        LocalFree(pTestSd);
+    }
+
+    // 11c: IsSafeDedicatedAppDir + ForceManualUninstallApp sandbox test
+    bool dirGuardOk = !IsSafeDedicatedAppDir(L"C:\\") &&
+                      !IsSafeDedicatedAppDir(GetWindowsDir()) &&
+                      !IsSafeDedicatedAppDir(GetKnownFolder(FOLDERID_ProgramFiles)) &&
+                      !IsSafeDedicatedAppDir(GetKnownFolder(FOLDERID_LocalAppData));
+    std::wstring fakeVendor = JoinPath(sandbox, L"FakeCodexOld");
+    std::wstring fakeVerDir = JoinPath(fakeVendor, L"v0.1");
+    std::wstring fakeExe = JoinPath(fakeVerDir, L"codex_old.exe");
+    std::wstring fakeShim = JoinPath(sandbox, L"codex_old.cmd");
+    CreateDirectoryW(fakeVendor.c_str(), nullptr);
+    CreateDirectoryW(fakeVerDir.c_str(), nullptr);
+    bool fakeFiles = WriteDummyFileWithAge(fakeExe, 16 * 1024, 3600) &&
+                     WriteDummyFileWithAge(fakeShim, 128, 3600);
+    if (fakeFiles) SetFileAttributesW(fakeExe.c_str(), FILE_ATTRIBUTE_READONLY);
+
+    std::wstring regFakeAppSub = regSandbox + L"\\Uninstall\\FakeCodexOld";
+    HKEY hFakeApp = nullptr;
+    bool fakeRegCreated = (RegCreateKeyExW(HKEY_CURRENT_USER, regFakeAppSub.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hFakeApp, nullptr) == ERROR_SUCCESS);
+    if (fakeRegCreated) {
+        const wchar_t* dn = L"FakeCodexOld";
+        RegSetValueExW(hFakeApp, L"DisplayName", 0, REG_SZ, reinterpret_cast<const BYTE*>(dn),
+                       static_cast<DWORD>((wcslen(dn) + 1) * sizeof(wchar_t)));
+        RegCloseKey(hFakeApp);
+    }
+
+    InstalledAppInfo fakeApp;
+    fakeApp.displayName = L"FakeCodexOld";
+    fakeApp.installLocation = fakeVerDir;
+    fakeApp.regPath = L"HKCU\\" + regFakeAppSub;
+    fakeApp.extraPaths.push_back(fakeShim);
+    ForceRemoveResult fr = ForceManualUninstallApp(fakeApp, dirBackups, cancel);
+    HKeyGuard checkGone;
+    bool regGone = (RegOpenKeyExW(HKEY_CURRENT_USER, regFakeAppSub.c_str(), 0, KEY_READ, &checkGone) != ERROR_SUCCESS);
+    bool s11cOk = dirGuardOk && fakeFiles && fakeRegCreated && fr.succeeded &&
+                  !PathExistsRaw(fakeVerDir) && !PathExistsRaw(fakeShim) && regGone &&
+                  !fr.regBackupFile.empty() && PathExistsRaw(fr.regBackupFile);
+
+    // 11d: Live ScanAllInstalledApps zero-duplicate Win32/MSI assertion
+    AppInventoryReport inv = ScanAllInstalledApps(cancel);
+    std::set<std::tuple<std::wstring, std::wstring, std::wstring, std::wstring>> seenWin32;
+    bool noDupWin32 = true;
+    for (const auto& a : inv.apps) {
+        if (a.source != AppSourceKind::Win32Msi) continue;
+        auto key = std::make_tuple(ToLower(a.displayName), ToLower(a.displayVersion),
+                                   CanonicalKey(a.installLocation), ToLower(a.packageId));
+        if (!seenWin32.insert(key).second) {
+            noDupWin32 = false;
+            break;
+        }
+    }
+
+    bool verCmpOk = CompareVersionStrings(L"26.1218.5643.0", L"26.1215.8310.0") > 0 &&
+                    CompareVersionStrings(L"0.142.3", L"0.142.0-alpha.1") > 0 &&
+                    CompareVersionStrings(L"0.130.0", L"0.130.0-alpha.5") > 0 &&
+                    CompareVersionStrings(L"1.2.0", L"1.2.0") == 0;
+    bool msixClean = true;
+    for (const auto& a : inv.apps) {
+        if (a.source != AppSourceKind::MsixAppx) continue;
+        if (a.packageId.find(L"_neutral_~_") != std::wstring::npos ||
+            StartsWithI(a.installLocation, GetWindowsDir() + L"\\")) {
+            msixClean = false;
+            break;
+        }
+    }
+    noDupWin32 = noDupWin32 && verCmpOk && msixClean;
+
+    if (!s11aOk || !s11bOk || !s11cOk || !noDupWin32) {
+        Log("[SELF-TEST][FAIL] Suite 11: s11a=" + std::to_string(s11aOk) +
+            " (prot=" + std::to_string(dRep.protectedDirsSkipped) +
+            " zip=" + std::to_string(zipFound) +
+            " zipSel=" + std::to_string(zipAutoSelOk) +
+            " adExcl=" + std::to_string(appDataExcluded) +
+            " dllGuard=" + std::to_string(dllSafeGuard) + ")" +
+            " s11b=" + std::to_string(s11bOk) +
+            " s11c=" + std::to_string(s11cOk) +
+            " (dirGuard=" + std::to_string(dirGuardOk) +
+            " frOk=" + std::to_string(fr.succeeded) +
+            " regGone=" + std::to_string(regGone) +
+            " bkp=" + std::to_string(!fr.regBackupFile.empty()) + ")" +
+            " noDupWin32=" + std::to_string(noDupWin32));
+        if (outLog) *outLog = log;
+        return 11;
+    }
+    Log("[SELF-TEST][PASS] Suite 11: Dup safety guard + Service SDDL DACL + Force Uninstall sandbox + Zero dup Win32");
+    Log("[SELF-TEST] ALL 11 SUITES PASSED");
     if (outLog) *outLog = log;
     return 0;
 }

@@ -1,4 +1,5 @@
 #include "sysclean/startup_mgr.hpp"
+#include "sysclean/security_audit.hpp"
 #include "engine/scanners.hpp"
 #include "engine/win_utils.hpp"
 
@@ -6,6 +7,7 @@
 #include <knownfolders.h>
 #include <objbase.h>
 #include <oleauto.h>
+#include <sddl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -273,6 +275,42 @@ void ScanScheduledTasks(const std::atomic<bool>& cancelFlag, std::vector<Startup
     svc->Release();
 }
 
+#ifndef SERVICE_CONFIG_LAUNCH_PROTECTED
+#define SERVICE_CONFIG_LAUNCH_PROTECTED 12
+#endif
+#ifndef SERVICE_LAUNCH_PROTECTED_NONE
+#define SERVICE_LAUNCH_PROTECTED_NONE 0
+#endif
+
+void InspectServiceProtection(SC_HANDLE scm, const std::wstring& svcName, bool& outPpl, bool& outDenyDacl) {
+    outPpl = false;
+    outDenyDacl = false;
+    SC_HANDLE hSvc = OpenServiceW(scm, svcName.c_str(), SERVICE_QUERY_CONFIG | READ_CONTROL);
+    if (!hSvc) {
+        hSvc = OpenServiceW(scm, svcName.c_str(), SERVICE_QUERY_CONFIG);
+    }
+    if (!hSvc) return;
+
+    struct LaunchProtectedInfoCompat {
+        DWORD dwLaunchProtected;
+    } lpInfo = {};
+    DWORD need = 0;
+    if (QueryServiceConfig2W(hSvc, SERVICE_CONFIG_LAUNCH_PROTECTED,
+                             reinterpret_cast<LPBYTE>(&lpInfo), sizeof(lpInfo), &need)) {
+        outPpl = (lpInfo.dwLaunchProtected != SERVICE_LAUNCH_PROTECTED_NONE);
+    }
+
+    DWORD sdNeed = 0;
+    QueryServiceObjectSecurity(hSvc, DACL_SECURITY_INFORMATION, nullptr, 0, &sdNeed);
+    if (sdNeed > 0 && sdNeed < 65536) {
+        std::vector<BYTE> sdBuf(sdNeed);
+        if (QueryServiceObjectSecurity(hSvc, DACL_SECURITY_INFORMATION, sdBuf.data(), sdNeed, &sdNeed)) {
+            outDenyDacl = DaclHasServiceConfigDenyAce(sdBuf.data());
+        }
+    }
+    CloseServiceHandle(hSvc);
+}
+
 void ScanThirdPartyServices(std::vector<StartupItem>& out) {
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ENUMERATE_SERVICE);
     if (!scm) return;
@@ -320,6 +358,7 @@ void ScanThirdPartyServices(std::vector<StartupItem>& out) {
                             it.enabled = true;
                             it.isRunning = (arr[i].ServiceStatusProcess.dwCurrentState == SERVICE_RUNNING);
                             it.fileMissing = IsFixedLocalPath(exe) && !PathExistsWithWow64Check(exe);
+                            InspectServiceProtection(scm, arr[i].lpServiceName, it.isPplProtected, it.hasDenyConfigDacl);
                             out.push_back(std::move(it));
                         }
                     }
@@ -563,7 +602,91 @@ std::vector<StartupItem> ScanStartupItems(std::atomic<bool>& cancelFlag) {
     return out;
 }
 
-bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outError) {
+bool DaclHasServiceConfigDenyAce(PSECURITY_DESCRIPTOR pSd) {
+    if (!pSd) return false;
+    BOOL present = FALSE;
+    BOOL defaulted = FALSE;
+    PACL pDacl = nullptr;
+    if (!GetSecurityDescriptorDacl(pSd, &present, &pDacl, &defaulted) || !present || !pDacl) {
+        return false;
+    }
+    ACL_SIZE_INFORMATION asi = {};
+    if (!GetAclInformation(pDacl, &asi, sizeof(asi), AclSizeInformation)) {
+        return false;
+    }
+    for (DWORD i = 0; i < asi.AceCount; ++i) {
+        LPVOID pAce = nullptr;
+        if (!GetAce(pDacl, i, &pAce) || !pAce) continue;
+        auto* hdr = reinterpret_cast<PACE_HEADER>(pAce);
+        if (hdr->AceType == ACCESS_DENIED_ACE_TYPE) {
+            auto* deny = reinterpret_cast<ACCESS_DENIED_ACE*>(pAce);
+            if ((deny->Mask & SERVICE_CHANGE_CONFIG) != 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool BuildSdWithoutServiceConfigDenyAce(PSECURITY_DESCRIPTOR pInputSd, std::vector<BYTE>& outSelfRelativeSd, bool& outModified) {
+    outSelfRelativeSd.clear();
+    outModified = false;
+    if (!pInputSd) return false;
+
+    BOOL present = FALSE;
+    BOOL defaulted = FALSE;
+    PACL pDacl = nullptr;
+    if (!GetSecurityDescriptorDacl(pInputSd, &present, &pDacl, &defaulted) || !present || !pDacl) {
+        return false;
+    }
+    if (pDacl->AclSize == 0) return false;
+
+    std::vector<BYTE> aclCopy(pDacl->AclSize);
+    memcpy(aclCopy.data(), pDacl, pDacl->AclSize);
+    PACL pNewAcl = reinterpret_cast<PACL>(aclCopy.data());
+
+    ACL_SIZE_INFORMATION asi = {};
+    if (!GetAclInformation(pNewAcl, &asi, sizeof(asi), AclSizeInformation)) {
+        return false;
+    }
+
+    constexpr ACCESS_MASK kDenyMaskToClear = SERVICE_CHANGE_CONFIG | SERVICE_STOP;
+    for (int i = static_cast<int>(asi.AceCount) - 1; i >= 0; --i) {
+        LPVOID pAce = nullptr;
+        if (!GetAce(pNewAcl, static_cast<DWORD>(i), &pAce) || !pAce) continue;
+        auto* hdr = reinterpret_cast<PACE_HEADER>(pAce);
+        if (hdr->AceType == ACCESS_DENIED_ACE_TYPE) {
+            auto* deny = reinterpret_cast<ACCESS_DENIED_ACE*>(pAce);
+            if ((deny->Mask & kDenyMaskToClear) != 0) {
+                deny->Mask &= ~kDenyMaskToClear;
+                outModified = true;
+                if (deny->Mask == 0) {
+                    DeleteAce(pNewAcl, static_cast<DWORD>(i));
+                }
+            }
+        }
+    }
+
+    SECURITY_DESCRIPTOR absSd = {};
+    if (!InitializeSecurityDescriptor(&absSd, SECURITY_DESCRIPTOR_REVISION)) {
+        return false;
+    }
+    if (!SetSecurityDescriptorDacl(&absSd, TRUE, pNewAcl, FALSE)) {
+        return false;
+    }
+
+    DWORD needed = 0;
+    MakeSelfRelativeSD(&absSd, nullptr, &needed);
+    if (needed == 0) return false;
+    outSelfRelativeSd.resize(needed);
+    if (!MakeSelfRelativeSD(&absSd, outSelfRelativeSd.data(), &needed)) {
+        outSelfRelativeSd.clear();
+        return false;
+    }
+    return true;
+}
+
+bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outError, bool allowClearSelfDefenseDacl) {
     outError.clear();
     if (item.channel == StartupChannel::RegistryRun || item.channel == StartupChannel::StartupFolder) {
         HKEY root = item.isMachineScope ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
@@ -612,25 +735,126 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
     if (item.channel == StartupChannel::ThirdPartyService) {
         SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
         if (!scm) {
-            outError = L"无法打开服务管理器";
+            outError = L"无法打开服务管理器，错误码 " + std::to_wstring(GetLastError());
             return false;
         }
+        auto applyStartType = [&](SC_HANDLE hSvc) -> bool {
+            BOOL ok = ChangeServiceConfigW(hSvc, SERVICE_NO_CHANGE, enable ? SERVICE_AUTO_START : SERVICE_DEMAND_START,
+                                           SERVICE_NO_CHANGE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+            if (!ok) {
+                DWORD err = GetLastError();
+                outError = L"更改服务启动类型失败，错误码 " + std::to_wstring(err) +
+                           (err == ERROR_ACCESS_DENIED ? L"（可能被内核安全驱动如火绒/Sysdiag 拦截）" : L"");
+                return false;
+            }
+            item.enabled = enable;
+            return true;
+        };
+
         SC_HANDLE hSvc = OpenServiceW(scm, item.valueName.c_str(), SERVICE_CHANGE_CONFIG);
-        if (!hSvc) {
+        if (hSvc) {
+            bool ok = applyStartType(hSvc);
+            CloseServiceHandle(hSvc);
             CloseServiceHandle(scm);
-            outError = L"无法修改服务配置（权限不足）";
+            return ok;
+        }
+
+        DWORD openErr = GetLastError();
+        if (openErr != ERROR_ACCESS_DENIED) {
+            CloseServiceHandle(scm);
+            outError = L"打开服务配置失败，错误码 " + std::to_wstring(openErr);
             return false;
         }
-        BOOL ok = ChangeServiceConfigW(hSvc, SERVICE_NO_CHANGE, enable ? SERVICE_AUTO_START : SERVICE_DEMAND_START,
-                                       SERVICE_NO_CHANGE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
-        CloseServiceHandle(hSvc);
+
+        bool isPpl = false;
+        bool hasDenyDacl = false;
+        InspectServiceProtection(scm, item.valueName, isPpl, hasDenyDacl);
+        item.isPplProtected = isPpl;
+        item.hasDenyConfigDacl = hasDenyDacl;
+
+        if (isPpl) {
+            CloseServiceHandle(scm);
+            outError = L"该服务受 Windows PPL 内核保护（系统/反病毒核心服务），禁止修改启动类型";
+            return false;
+        }
+
+        std::wstring svcExe = ExtractExecutableFromCommand(item.command);
+        std::wstring winDir = GetWindowsDir() + L"\\";
+        if (!svcExe.empty() && StartsWithI(svcExe, winDir)) {
+            CloseServiceHandle(scm);
+            outError = L"拒绝修改 Windows 系统目录服务的安全描述符: " + item.valueName;
+            return false;
+        }
+
+        if (DetectGovernanceStatus().IsEnterpriseManaged()) {
+            CloseServiceHandle(scm);
+            outError = L"当前设备处于企业/域/MDM 托管状态，已禁止自动修改服务 DACL 权限";
+            return false;
+        }
+
+        if (!hasDenyDacl) {
+            CloseServiceHandle(scm);
+            outError = L"打开服务配置被拒绝 (ERROR_ACCESS_DENIED / 5)，可能被安全软件自保护驱动（如火绒/Sysdiag）拦截";
+            return false;
+        }
+
+        if (!allowClearSelfDefenseDacl) {
+            CloseServiceHandle(scm);
+            outError = L"服务 DACL 含厂商防修改拒绝项 (Deny SERVICE_CHANGE_CONFIG)，需确认后移除拒绝项";
+            return false;
+        }
+
+        SC_HANDLE hDac = OpenServiceW(scm, item.valueName.c_str(), READ_CONTROL | WRITE_DAC);
+        if (!hDac) {
+            DWORD dacErr = GetLastError();
+            CloseServiceHandle(scm);
+            outError = L"无法获取服务 WRITE_DAC 权限，错误码 " + std::to_wstring(dacErr) +
+                       L"（可能被安全软件内核驱动拦截）";
+            return false;
+        }
+
+        DWORD sdNeed = 0;
+        QueryServiceObjectSecurity(hDac, DACL_SECURITY_INFORMATION, nullptr, 0, &sdNeed);
+        std::vector<BYTE> sdBuf(sdNeed);
+        if (sdNeed == 0 || !QueryServiceObjectSecurity(hDac, DACL_SECURITY_INFORMATION, sdBuf.data(), sdNeed, &sdNeed)) {
+            DWORD qErr = GetLastError();
+            CloseServiceHandle(hDac);
+            CloseServiceHandle(scm);
+            outError = L"读取服务 DACL 失败，错误码 " + std::to_wstring(qErr);
+            return false;
+        }
+
+        std::vector<BYTE> newSd;
+        bool modified = false;
+        if (!BuildSdWithoutServiceConfigDenyAce(sdBuf.data(), newSd, modified) || !modified) {
+            CloseServiceHandle(hDac);
+            CloseServiceHandle(scm);
+            outError = L"未能解析或移除服务 DACL 中的拒绝配置项";
+            return false;
+        }
+
+        if (!SetServiceObjectSecurity(hDac, DACL_SECURITY_INFORMATION, reinterpret_cast<PSECURITY_DESCRIPTOR>(newSd.data()))) {
+            DWORD sErr = GetLastError();
+            CloseServiceHandle(hDac);
+            CloseServiceHandle(scm);
+            outError = L"写入服务 DACL 失败，错误码 " + std::to_wstring(sErr) +
+                       L"（可能被厂商或安全软件驱动拦截）";
+            return false;
+        }
+        CloseServiceHandle(hDac);
+        item.hasDenyConfigDacl = false;
+
+        SC_HANDLE hSvcRetry = OpenServiceW(scm, item.valueName.c_str(), SERVICE_CHANGE_CONFIG);
+        if (!hSvcRetry) {
+            DWORD rErr = GetLastError();
+            CloseServiceHandle(scm);
+            outError = L"已移除 DACL 拒绝项，但重新打开服务配置仍失败，错误码 " + std::to_wstring(rErr);
+            return false;
+        }
+        bool ok = applyStartType(hSvcRetry);
+        CloseServiceHandle(hSvcRetry);
         CloseServiceHandle(scm);
-        if (!ok) {
-            outError = L"更改服务启动类型失败，错误码 " + std::to_wstring(GetLastError());
-            return false;
-        }
-        item.enabled = enable;
-        return true;
+        return ok;
     }
     return false;
 }

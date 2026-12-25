@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sysclean/app_uninstaller.hpp"
 #include "sysclean/dup_finder.hpp"
 #include "sysclean/engine.hpp"
 #include "sysclean/security_audit.hpp"
@@ -32,9 +33,10 @@ private:
     enum class AppTab {
         Cleaner = 0,
         SpaceDiff = 1,
-        StartupMgr = 2,
-        SecurityAudit = 3,
-        WslMgr = 4
+        Uninstaller = 2,
+        StartupMgr = 3,
+        SecurityAudit = 4,
+        WslMgr = 5
     };
 
     enum class AppPhase {
@@ -59,7 +61,21 @@ private:
     enum class StartupSubMode {
         Autoruns,
         RegistryDoctor,
-        Uninstaller
+        FileUnlocker
+    };
+
+    enum class UninstFilter {
+        All = 0,
+        MultiVersion = 1,
+        Win32Msi = 2,
+        MsixAppx = 3,
+        CliOrphan = 4
+    };
+
+    enum class UninstSort {
+        MultiThenSize = 0,
+        SizeDesc = 1,
+        NameAsc = 2
     };
 
     enum class SecuritySubMode {
@@ -78,6 +94,7 @@ private:
         None,
         SwitchTabCleaner,
         SwitchTabSpaceDiff,
+        SwitchTabUninstaller,
         SwitchTabStartup,
         SwitchTabSecurity,
         SwitchTabWsl,
@@ -124,10 +141,19 @@ private:
         SpaceDrillRow,
         SpaceOpenExplorer,
         DupSetMinSize,
+        DupToggleProtectDirs,
         DupStartScan,
         DupCancelScan,
         DupToggleItem,
         DupCleanSelected,
+        // Tab 3: Dedicated Application Uninstaller
+        UninstRefresh,
+        UninstFilterSelect,
+        UninstSortSelect,
+        UninstOfficialRun,
+        UninstForceDelete,
+        UninstToggleGroup,
+        UninstBatchCleanOld,
         // Tab 3: Startup & Components
         StartupRefresh,
         StartupSubTab,
@@ -211,7 +237,19 @@ private:
     void CancelDupScan();
     void CleanSelectedDuplicates();
 
-    // Tab 3: Startup & Components (src/ui/tab_startup.cpp)
+    // Tab 3: Dedicated Application Uninstaller (src/ui/tab_uninstaller.cpp)
+    void EnsureUninstallerInitialized();
+    void StartUninstallerScan();
+    void StartUninstallerAction(size_t appIndex, bool forceMode);
+    void StartUninstallerBatchCleanOld(const std::wstring& familyKey);
+    void OnUninstScanDone();
+    void OnUninstActionDone();
+    void DrawUninstallerHeader(float w, float centerLeft, float centerRight);
+    void DrawUninstallerSidebar(float h);
+    void DrawUninstallerInspector(float w, float h);
+    bool HandleUninstallerClick(const HitRect& hit);
+
+    // Tab 4: Startup & Components (src/ui/tab_startup.cpp)
     void EnsureStartupInitialized();
     void StartStartupScan();
     void DrawStartupHeader(float w, float centerLeft, float centerRight);
@@ -347,6 +385,7 @@ private:
     std::wstring pendingSnapError_;
 
     uint64_t dupMinSizeBytes_ = 10ULL * 1024 * 1024;
+    bool dupProtectProgramDirs_ = true;
     bool dupScanning_ = false;
     std::atomic<bool> dupCancelFlag_{false};
     std::mutex dupProgressMutex_;
@@ -357,7 +396,32 @@ private:
     float dupScrollOffset_ = 0.0f;
     float dupContentHeight_ = 0.0f;
 
-    // Tab 3: Startup & Components state
+    // Tab 3: Dedicated Application Uninstaller state
+    bool uninstInitialized_ = false;
+    bool uninstScanning_ = false;
+    bool uninstBusy_ = false;
+    UninstFilter uninstFilter_ = UninstFilter::All;
+    UninstSort uninstSort_ = UninstSort::MultiThenSize;
+    std::wstring uninstSearchQuery_;
+    AppInventoryReport uninstReport_;
+    AppInventoryReport pendingUninstReport_;
+    InstalledAppInfo activeUninstApp_;
+    bool activeUninstWasForce_ = false;
+    OfficialUninstallResult pendingOfficialRes_;
+    ForceRemoveResult pendingForceRes_;
+    std::atomic<bool> uninstCancel_{false};
+    std::thread uninstWorker_;
+    std::vector<std::wstring> uninstCollapsedFamilies_;
+    std::vector<std::wstring> renderedGroupKeys_;
+    bool activeUninstIsBatch_ = false;
+    std::vector<InstalledAppInfo> activeBatchApps_;
+    std::vector<std::wstring> pendingBatchRemovedIds_;
+    uint64_t pendingBatchFreed_ = 0;
+    float uninstScroll_ = 0.0f;
+    float uninstContentH_ = 0.0f;
+    std::wstring uninstStatus_ = L"点击“刷新应用列表”扫描 Win32/MSI、MSIX 商店包、npm CLI 与多版本残留";
+
+    // Tab 4: Startup & Components state
     bool startupInitialized_ = false;
     bool startupScanning_ = false;
     StartupSubMode startupSub_ = StartupSubMode::Autoruns;

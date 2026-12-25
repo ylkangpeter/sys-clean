@@ -23,6 +23,8 @@ constexpr UINT WM_APP_DUP_DONE = WM_APP + 104;
 constexpr UINT WM_APP_STARTUP_DONE = WM_APP + 105;
 constexpr UINT WM_APP_SECURITY_DONE = WM_APP + 106;
 constexpr UINT WM_APP_WSL_DONE = WM_APP + 107;
+constexpr UINT WM_APP_UNINST_SCAN_DONE = WM_APP + 108;
+constexpr UINT WM_APP_UNINST_ACTION_DONE = WM_APP + 109;
 constexpr UINT_PTR kTimerAnim = 1;
 constexpr UINT_PTR kTimerSmoke = 2;
 constexpr UINT_PTR kTimerCaret = 3;
@@ -116,11 +118,13 @@ MainWindow::~MainWindow() {
     CancelSpaceSnapshot();
     CancelDupScan();
     startupCancel_.store(true);
+    uninstCancel_.store(true);
     securityCancel_.store(true);
     wslCancel_.store(true);
     JoinWorker();
     JoinSpaceWorker();
     if (dupWorker_.joinable()) dupWorker_.join();
+    if (uninstWorker_.joinable()) uninstWorker_.join();
     if (startupWorker_.joinable()) startupWorker_.join();
     if (securityWorker_.joinable()) securityWorker_.join();
     if (wslWorker_.joinable()) wslWorker_.join();
@@ -270,7 +274,7 @@ int MainWindow::Run(HINSTANCE hInstance, int nCmdShow, bool smokeTest) {
     if (screenDc) ReleaseDC(nullptr, screenDc);
 
     float scale = static_cast<float>(dpi_) / 96.0f;
-    int winW = static_cast<int>(1120.0f * scale);
+    int winW = static_cast<int>(1140.0f * scale);
     int winH = static_cast<int>(740.0f * scale);
     int sx = (GetSystemMetrics(SM_CXSCREEN) - winW) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - winH) / 2;
@@ -353,8 +357,12 @@ int MainWindow::Run(HINSTANCE hInstance, int nCmdShow, bool smokeTest) {
         palette_ = MakeDarkPalette(); ApplyDwmTheme(); paintCheck();
         spaceSubMode_ = SpaceSubMode::SnapshotDiff;
 
-        // 5. Tabs 3, 4, 5 in Dark & Light
+        // 5. Tabs 3, 4, 5, 6 in Dark & Light
         PopulateV2SmokeMockData();
+        activeTab_ = AppTab::Uninstaller;
+        palette_ = MakeDarkPalette(); ApplyDwmTheme(); paintCheck();
+        palette_ = MakeLightPalette(); ApplyDwmTheme(); paintCheck();
+
         activeTab_ = AppTab::StartupMgr;
         palette_ = MakeDarkPalette(); ApplyDwmTheme(); paintCheck();
         startupSub_ = StartupSubMode::RegistryDoctor;
@@ -412,7 +420,7 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
             float s = static_cast<float>(dpi_) / 96.0f;
-            mmi->ptMinTrackSize.x = static_cast<LONG>(940.0f * s);
+            mmi->ptMinTrackSize.x = static_cast<LONG>(960.0f * s);
             mmi->ptMinTrackSize.y = static_cast<LONG>(600.0f * s);
             return 0;
         }
@@ -546,10 +554,17 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             dupScrollOffset_ = 0.0f;
             spaceStatusText_ = L"扫描完成 · 发现 " + std::to_wstring(dupReport_.duplicateGroups.size()) +
                                L" 组重复文件（可释放 " + FormatBytes(dupReport_.TotalWastedBytes()) +
-                               L"，排除硬链接 " + std::to_wstring(dupReport_.hardlinksSkipped) + L" 个）";
+                               L"，排除硬链接 " + std::to_wstring(dupReport_.hardlinksSkipped) +
+                               L" 个，跳过保护目录 " + std::to_wstring(dupReport_.protectedDirsSkipped) + L" 个）";
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
+        case WM_APP_UNINST_SCAN_DONE:
+            OnUninstScanDone();
+            return 0;
+        case WM_APP_UNINST_ACTION_DONE:
+            OnUninstActionDone();
+            return 0;
         case WM_APP_STARTUP_DONE: {
             if (startupWorker_.joinable()) startupWorker_.join();
             startupScanning_ = false;
@@ -619,23 +634,26 @@ void MainWindow::OnKeyDown(WPARAM vk) {
         return;
     }
 
+    std::wstring& activeQ = (activeTab_ == AppTab::Uninstaller) ? uninstSearchQuery_ : searchQuery_;
+    float& activeScroll = (activeTab_ == AppTab::Uninstaller) ? uninstScroll_ : scrollOffset_;
+
     if (vk == VK_ESCAPE) {
-        if (!searchQuery_.empty()) {
-            searchQuery_.clear();
-            scrollOffset_ = 0.0f;
+        if (!activeQ.empty()) {
+            activeQ.clear();
+            activeScroll = 0.0f;
         } else {
             searchFocused_ = false;
         }
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else if (vk == VK_BACK) {
-        if (!searchQuery_.empty()) {
-            wchar_t back = searchQuery_.back();
-            if (back >= 0xDC00 && back <= 0xDFFF && searchQuery_.size() >= 2) {
-                searchQuery_.resize(searchQuery_.size() - 2);
+        if (!activeQ.empty()) {
+            wchar_t back = activeQ.back();
+            if (back >= 0xDC00 && back <= 0xDFFF && activeQ.size() >= 2) {
+                activeQ.resize(activeQ.size() - 2);
             } else {
-                searchQuery_.pop_back();
+                activeQ.pop_back();
             }
-            scrollOffset_ = 0.0f;
+            activeScroll = 0.0f;
             caretVisible_ = true;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
@@ -645,12 +663,12 @@ void MainWindow::OnKeyDown(WPARAM vk) {
             if (hData) {
                 const wchar_t* text = static_cast<const wchar_t*>(GlobalLock(hData));
                 if (text) {
-                    for (const wchar_t* p = text; *p && searchQuery_.size() < 80; ++p) {
+                    for (const wchar_t* p = text; *p && activeQ.size() < 80; ++p) {
                         if (*p == L'\r' || *p == L'\n') break;
-                        if (*p >= 0x20) searchQuery_.push_back(*p);
+                        if (*p >= 0x20) activeQ.push_back(*p);
                     }
                     GlobalUnlock(hData);
-                    scrollOffset_ = 0.0f;
+                    activeScroll = 0.0f;
                     caretVisible_ = true;
                 }
             }
@@ -663,9 +681,11 @@ void MainWindow::OnKeyDown(WPARAM vk) {
 void MainWindow::OnChar(WPARAM ch) {
     if (!searchFocused_) return;
     if (ch < 0x20 || ch == 0x7F) return;
-    if (searchQuery_.size() < 80) {
-        searchQuery_.push_back(static_cast<wchar_t>(ch));
-        scrollOffset_ = 0.0f;
+    std::wstring& activeQ = (activeTab_ == AppTab::Uninstaller) ? uninstSearchQuery_ : searchQuery_;
+    float& activeScroll = (activeTab_ == AppTab::Uninstaller) ? uninstScroll_ : scrollOffset_;
+    if (activeQ.size() < 80) {
+        activeQ.push_back(static_cast<wchar_t>(ch));
+        activeScroll = 0.0f;
         caretVisible_ = true;
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
@@ -747,6 +767,8 @@ void MainWindow::ClampScroll() {
     if (activeTab_ == AppTab::SpaceDiff) {
         if (spaceSubMode_ == SpaceSubMode::DupHunter) clampOne(dupScrollOffset_, dupContentHeight_);
         else clampOne(spaceScrollOffset_, spaceContentHeight_);
+    } else if (activeTab_ == AppTab::Uninstaller) {
+        clampOne(uninstScroll_, uninstContentH_);
     } else if (activeTab_ == AppTab::StartupMgr) {
         clampOne(startupScroll_, startupContentH_);
     } else if (activeTab_ == AppTab::SecurityAudit) {
@@ -810,6 +832,8 @@ void MainWindow::OnMouseWheel(int delta) {
     if (activeTab_ == AppTab::SpaceDiff) {
         if (spaceSubMode_ == SpaceSubMode::DupHunter) dupScrollOffset_ += step;
         else spaceScrollOffset_ += step;
+    } else if (activeTab_ == AppTab::Uninstaller) {
+        uninstScroll_ += step;
     } else if (activeTab_ == AppTab::StartupMgr) {
         startupScroll_ += step;
     } else if (activeTab_ == AppTab::SecurityAudit) {
@@ -824,6 +848,7 @@ void MainWindow::OnMouseWheel(int delta) {
 }
 
 void MainWindow::HandleHitClick(const HitRect& hit) {
+    if (HandleUninstallerClick(hit)) return;
     if (HandleStartupClick(hit)) return;
     if (HandleSecurityClick(hit)) return;
     if (HandleWslClick(hit)) return;
@@ -835,6 +860,9 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             break;
         case HitKind::SwitchTabSpaceDiff:
             if (activeTab_ != AppTab::SpaceDiff) { activeTab_ = AppTab::SpaceDiff; searchFocused_ = false; EnsureSpaceDiffInitialized(); InvalidateRect(hwnd_, nullptr, FALSE); }
+            break;
+        case HitKind::SwitchTabUninstaller:
+            if (activeTab_ != AppTab::Uninstaller) { activeTab_ = AppTab::Uninstaller; searchFocused_ = false; EnsureUninstallerInitialized(); InvalidateRect(hwnd_, nullptr, FALSE); }
             break;
         case HitKind::SwitchTabStartup:
             if (activeTab_ != AppTab::StartupMgr) { activeTab_ = AppTab::StartupMgr; searchFocused_ = false; EnsureStartupInitialized(); InvalidateRect(hwnd_, nullptr, FALSE); }
@@ -868,6 +896,10 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         }
+        case HitKind::DupToggleProtectDirs:
+            dupProtectProgramDirs_ = !dupProtectProgramDirs_;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            break;
         case HitKind::DupStartScan:
             StartDupScan();
             break;
@@ -1020,9 +1052,14 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         case HitKind::SearchClearButton:
-            searchQuery_.clear();
+            if (activeTab_ == AppTab::Uninstaller) {
+                uninstSearchQuery_.clear();
+                uninstScroll_ = 0.0f;
+            } else {
+                searchQuery_.clear();
+                scrollOffset_ = 0.0f;
+            }
             searchFocused_ = true;
-            scrollOffset_ = 0.0f;
             caretVisible_ = true;
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
@@ -1433,6 +1470,9 @@ void MainWindow::OnPaint() {
         DrawSpaceSidebar(h);
         if (spaceSubMode_ == SpaceSubMode::DupHunter) DrawDupInspector(w, h);
         else DrawSpaceInspector(w, h);
+    } else if (activeTab_ == AppTab::Uninstaller) {
+        DrawUninstallerSidebar(h);
+        DrawUninstallerInspector(w, h);
     } else if (activeTab_ == AppTab::StartupMgr) {
         DrawStartupSidebar(h);
         DrawStartupInspector(w, h);
@@ -1477,30 +1517,33 @@ void MainWindow::DrawHeader(float w) {
     DrawTextLine(L"SysClean", D2D1::RectF(68.0f, 18.0f, 220.0f, 42.0f), fmtLogo_, palette_.textPrimary);
     DrawTextLine(L"深度系统清理 · Native Win32/Direct2D", D2D1::RectF(68.0f, 42.0f, 340.0f, 58.0f), fmtCaption_, palette_.textMuted);
 
-    // 5-Tab Segmented Navigation Row
-    float pillX = 20.0f;
+    // 6-Tab Segmented Navigation Row
+    float pillX = 18.0f;
     float pillY = 92.0f;
     struct TabSpec { AppTab t; HitKind k; const wchar_t* label; float w; };
-    const TabSpec tabs[5] = {
-        {AppTab::Cleaner, HitKind::SwitchTabCleaner, L"垃圾清理", 68.0f},
-        {AppTab::SpaceDiff, HitKind::SwitchTabSpaceDiff, L"空间与去重", 78.0f},
-        {AppTab::StartupMgr, HitKind::SwitchTabStartup, L"自启与组件", 78.0f},
-        {AppTab::SecurityAudit, HitKind::SwitchTabSecurity, L"限制与安全", 78.0f},
-        {AppTab::WslMgr, HitKind::SwitchTabWsl, L"WSL 管家", 72.0f}
+    const TabSpec tabs[6] = {
+        {AppTab::Cleaner, HitKind::SwitchTabCleaner, L"垃圾清理", 64.0f},
+        {AppTab::SpaceDiff, HitKind::SwitchTabSpaceDiff, L"空间与去重", 74.0f},
+        {AppTab::Uninstaller, HitKind::SwitchTabUninstaller, L"应用卸载", 66.0f},
+        {AppTab::StartupMgr, HitKind::SwitchTabStartup, L"自启与注册表", 80.0f},
+        {AppTab::SecurityAudit, HitKind::SwitchTabSecurity, L"限制与安全", 74.0f},
+        {AppTab::WslMgr, HitKind::SwitchTabWsl, L"WSL 管家", 68.0f}
     };
     for (const auto& ts : tabs) {
         D2D1_RECT_F tr = D2D1::RectF(pillX, pillY - 13.0f, pillX + ts.w, pillY + 13.0f);
         int idx = static_cast<int>(hits_.size());
         hits_.push_back({tr, ts.k, -1, -1});
         DrawButton(tr, ts.label, activeTab_ == ts.t, false, hoveredHit_ == idx, fmtBadge_);
-        pillX = tr.right + 5.0f;
+        pillX = tr.right + 4.0f;
     }
 
     // Center Hero Zone
-    float centerLeft = 418.0f;
+    float centerLeft = 472.0f;
     float centerRight = w - 234.0f;
-    if (activeTab_ == AppTab::StartupMgr || activeTab_ == AppTab::SecurityAudit || activeTab_ == AppTab::WslMgr) {
-        if (activeTab_ == AppTab::StartupMgr) DrawStartupHeader(w, centerLeft, centerRight);
+    if (activeTab_ == AppTab::Uninstaller || activeTab_ == AppTab::StartupMgr ||
+        activeTab_ == AppTab::SecurityAudit || activeTab_ == AppTab::WslMgr) {
+        if (activeTab_ == AppTab::Uninstaller) DrawUninstallerHeader(w, centerLeft, centerRight);
+        else if (activeTab_ == AppTab::StartupMgr) DrawStartupHeader(w, centerLeft, centerRight);
         else if (activeTab_ == AppTab::SecurityAudit) DrawSecurityHeader(w, centerLeft, centerRight);
         else DrawWslHeader(w, centerLeft, centerRight);
 
@@ -2301,6 +2344,7 @@ void MainWindow::DrawStatusBar(float w, float h) {
     rt_->DrawLine(D2D1::Point2F(0.0f, sb.top), D2D1::Point2F(w, sb.top), brush_, 1.0f);
 
     const std::wstring& barText = (activeTab_ == AppTab::SpaceDiff) ? spaceStatusText_ :
+                                  (activeTab_ == AppTab::Uninstaller) ? uninstStatus_ :
                                   (activeTab_ == AppTab::StartupMgr) ? startupStatus_ :
                                   (activeTab_ == AppTab::SecurityAudit) ? securityStatus_ :
                                   (activeTab_ == AppTab::WslMgr) ? wslStatus_ : statusText_;
@@ -2570,6 +2614,19 @@ void MainWindow::DrawSpaceSidebar(float h) {
             DrawButton(b, labels[i], dupMinSizeBytes_ == vals[i], false, hoveredHit_ == bi, fmtBadge_);
             sx += 63.0f;
         }
+        y += 42.0f;
+        D2D1_RECT_F protBtn = D2D1::RectF(16.0f, y, kSidebarWidth - 16.0f, y + 32.0f);
+        int pi = static_cast<int>(hits_.size());
+        hits_.push_back({protBtn, HitKind::DupToggleProtectDirs, -1, -1});
+        DrawButton(protBtn,
+                   dupProtectProgramDirs_ ? L"保护程序与运行库目录: 开 (安全)" : L"保护程序与运行库目录: 关 (全盘)",
+                   dupProtectProgramDirs_, false, hoveredHit_ == pi, fmtBadge_);
+        y += 38.0f;
+        DrawTextLine(L"跳过 Windows/Program Files/AppData 等目录，",
+                     D2D1::RectF(16.0f, y, kSidebarWidth - 16.0f, y + 18.0f), fmtCaption_, palette_.textMuted);
+        y += 18.0f;
+        DrawTextLine(L"避免误删不同程序共用的相同 DLL 或资源包。",
+                     D2D1::RectF(16.0f, y, kSidebarWidth - 16.0f, y + 18.0f), fmtCaption_, palette_.textMuted);
         return;
     }
 
@@ -2867,6 +2924,7 @@ void MainWindow::StartDupScan() {
     std::wstring target = StartsWithI(spaceRootPath_, L"WSL://") ? GetSystemDriveRoot() : spaceRootPath_;
     DupScanOptions opts;
     opts.minFileSizeBytes = dupMinSizeBytes_;
+    opts.excludeProgramDirs = dupProtectProgramDirs_;
     dupWorker_ = std::thread([this, target, opts]() {
         pendingDup_ = ScanDuplicatesAndLargeFiles(target, opts, dupCancelFlag_, [this](const DupScanProgress& p) {
             std::lock_guard<std::mutex> lk(dupProgressMutex_);
@@ -2954,8 +3012,15 @@ void MainWindow::DrawDupInspector(float w, float h) {
         if (card.bottom >= view.top - 16 && card.top <= view.bottom + 16) {
             FillRounded(card, 8.0f, palette_.cardBg);
             StrokeRounded(card, 8.0f, palette_.border, 1.0f);
+            std::wstring shortSha;
+            if (g.sha256Hex.size() >= 16) {
+                shortSha = Utf8ToWide(g.sha256Hex.substr(0, 12) + "..." + g.sha256Hex.substr(g.sha256Hex.size() - 4));
+            } else {
+                shortSha = Utf8ToWide(g.sha256Hex);
+            }
             std::wstring hdr = L"重复组 #" + std::to_wstring(gi + 1) + L" · 单文件 " + FormatBytes(g.fileSizeBytes) +
-                               L" · 可省 " + FormatBytes(g.WastedBytes()) + L"  (" + std::to_wstring(g.files.size()) + L" 份)";
+                               L" · 可省 " + FormatBytes(g.WastedBytes()) + L" (" + std::to_wstring(g.files.size()) + L" 份)" +
+                               L"  |  SHA-256: " + shortSha + L" (全字节校验一致)";
             DrawTextLine(hdr, D2D1::RectF(card.left + 14, card.top + 6, card.right - 14, card.top + 28), fmtBodyBold_, palette_.accent);
 
             float iy = card.top + 34.0f;
@@ -2966,9 +3031,11 @@ void MainWindow::DrawDupInspector(float w, float h) {
                 int ti = static_cast<int>(hits_.size());
                 hits_.push_back({cb, HitKind::DupToggleItem, static_cast<int>(gi), static_cast<int>(fi)});
                 DrawCheckbox(cb, f.selected ? 2 : 0, false, hoveredHit_ == ti);
-                DrawTextLine(f.path, D2D1::RectF(cb.right + 10, row.top, row.right - 90, row.bottom), fmtMono_, palette_.textPrimary);
-                DrawTextLine(f.isOriginal ? L"原始保留" : L"重复副本", D2D1::RectF(row.right - 84, row.top, row.right - 8, row.bottom),
-                             fmtCaption_, f.isOriginal ? palette_.safe : palette_.moderate, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                DrawTextLine(f.path, D2D1::RectF(cb.right + 10, row.top, row.right - 134, row.bottom), fmtMono_, palette_.textPrimary);
+                std::wstring tag = f.isOriginal ? L"原始保留" : (f.isProgramAsset ? L"[程序组件·慎删]" : L"重复副本");
+                Color tagCol = f.isOriginal ? palette_.safe : (f.isProgramAsset ? palette_.deep : palette_.moderate);
+                DrawTextLine(tag, D2D1::RectF(row.right - 128, row.top, row.right - 8, row.bottom),
+                             fmtCaption_, tagCol, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 iy += 36.0f;
             }
         }
@@ -3018,7 +3085,30 @@ void MainWindow::PopulateV2SmokeMockData() {
     wslReport_.distros.push_back({L"Ubuntu", L"{demo}", L"D:\\Ubuntu", L"D:\\Ubuntu\\ext4.vhdx", 2, 1000, true, true, 92ULL * 1024 * 1024 * 1024, 1000ULL * 1024 * 1024 * 1024, 41ULL * 1024 * 1024 * 1024, 51ULL * 1024 * 1024 * 1024});
     wslReport_.services.push_back({L"motd-news.service", L"enabled", false, true, true, 12000.0, L"WSL 中通常无需启用"});
     wslReport_.cleanItems.push_back({"wsl_old_ide", L"远程 IDE 旧版本残留", L"/home/demo/.vscode-server/bin/old", L"非最新活跃版本", 820ULL * 1024 * 1024, WslCleanKind::RemovePath, true, false});
-    dupReport_.duplicateGroups.push_back({50ULL * 1024 * 1024, "deadbeef", {{L"D:\\a.iso", 100, true, false}, {L"D:\\b.iso", 200, false, true}}});
+    dupReport_.duplicateGroups.push_back({50ULL * 1024 * 1024, "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef0123abcd", {{L"D:\\a.iso", 100, true, false, false}, {L"D:\\b.iso", 200, false, false, true}}});
+
+    uninstInitialized_ = true;
+    uninstReport_.multiVersionAppCount = 1;
+    auto mk = [&](const wchar_t* id, const wchar_t* fam, const wchar_t* name, const wchar_t* pkg, const wchar_t* pub,
+                  const wchar_t* ver, const wchar_t* loc, AppSourceKind src, uint64_t bytes, size_t sib, bool single, bool missing) {
+        InstalledAppInfo a;
+        a.uniqueId = id; a.familyKey = fam; a.displayName = name; a.packageId = pkg; a.publisher = pub;
+        a.displayVersion = ver; a.installLocation = loc; a.source = src; a.estimatedBytes = bytes;
+        a.siblingVersionCount = sib; a.isSingleFileTarget = single; a.uninstallerMissing = missing;
+        a.groupDisplayName = name;
+        uninstReport_.apps.push_back(std::move(a));
+    };
+    mk(L"m1", L"msix:openaicodex_x64", L"ChatGPT (OpenAI.Codex)", L"OpenAI.Codex_26.1218.5643.0_x64__2p2nqsd0c76g0", L"OpenAI", L"26.1218.5643.0",
+       L"C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.5643.0_x64__2p2nqsd0c76g0", AppSourceKind::MsixAppx, 280ULL * 1024 * 1024, 2, false, false);
+    mk(L"m2", L"msix:openaicodex_x64", L"ChatGPT (OpenAI.Codex)", L"OpenAI.Codex_26.1215.8310.0_x64__2p2nqsd0c76g0", L"OpenAI", L"26.1215.8310.0",
+       L"C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1215.8310.0_x64__2p2nqsd0c76g0", AppSourceKind::MsixAppx, 270ULL * 1024 * 1024, 2, false, false);
+    mk(L"m3", L"runner:codex-command-runner", L"Codex Sandbox Runner", L"codex-command-runner", L"OpenAI Codex CLI", L"0.166.0-alpha.5.1",
+       L"C:\\Users\\Demo\\.codex\\.sandbox-bin\\codex-command-runner-0.166.0-alpha.5.1.exe", AppSourceKind::OrphanVersion, 8ULL * 1024 * 1024, 2, true, true);
+    mk(L"m4", L"runner:codex-command-runner", L"Codex Sandbox Runner", L"codex-command-runner", L"OpenAI Codex CLI", L"0.142.3",
+       L"C:\\Users\\Demo\\.codex\\.sandbox-bin\\codex-command-runner-0.142.3.exe", AppSourceKind::OrphanVersion, 4ULL * 1024 * 1024, 2, true, true);
+    mk(L"m5", L"cli:@openai/codex", L"@openai/codex", L"@openai/codex", L"npm global", L"0.177.4",
+       L"C:\\Users\\Demo\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex", AppSourceKind::CliPackage, 42ULL * 1024 * 1024, 1, false, false);
+    uninstReport_.multiVersionAppCount = 2;
 }
 
 } // namespace sysclean::ui

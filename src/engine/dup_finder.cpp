@@ -159,15 +159,33 @@ bool ComputeFullSha256(
     return true;
 }
 
-bool ShouldSkipDir(const std::wstring& fullPath, const std::wstring& name, bool isSystemRoot) {
+bool IsProtectedProgramOrRuntimeDir(
+    const std::wstring& name,
+    bool isSystemRoot,
+    bool excludeProgramDirs,
+    bool& outCountedAsProgramDir) {
+    outCountedAsProgramDir = false;
     std::wstring low = ToLower(name);
     if (low == L"$recycle.bin" || low == L"system volume information" || low == L"recovery" || low == L"config.msi") {
         return true;
     }
     if (isSystemRoot && low == L"windows") {
+        outCountedAsProgramDir = true;
         return true;
     }
-    (void)fullPath;
+    if (!excludeProgramDirs) return false;
+
+    static const std::unordered_set<std::wstring> kProtectedDirs = {
+        L"windows", L"program files", L"program files (x86)", L"programdata",
+        L"windowsapps", L"msocache", L"perflogs", L"appdata", L"node_modules",
+        L".git", L".svn", L".hg", L".venv", L"venv", L".conda", L".cargo",
+        L".rustup", L".nuget", L".gradle", L".m2", L"__pycache__",
+        L".vscode", L".cursor", L".codex"
+    };
+    if (kProtectedDirs.count(low) > 0) {
+        outCountedAsProgramDir = true;
+        return true;
+    }
     return false;
 }
 
@@ -175,9 +193,11 @@ void WalkCandidates(
     const std::wstring& dirPath,
     const std::wstring& rootKey,
     uint64_t minSize,
+    bool excludeProgramDirs,
     const std::atomic<bool>& cancelFlag,
     int depth,
     uint64_t& filesScanned,
+    uint64_t& protectedDirsSkipped,
     std::unordered_map<uint64_t, std::vector<CandidateFile>>& sizeBuckets,
     std::vector<LargeFileEntry>& allLarge,
     DupProgressCallback& onProgress,
@@ -201,9 +221,13 @@ void WalkCandidates(
 
         std::wstring full = JoinPath(dirPath, name);
         if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (ShouldSkipDir(full, name, isSysDriveRoot)) continue;
-            WalkCandidates(full, rootKey, minSize, cancelFlag, depth + 1, filesScanned,
-                           sizeBuckets, allLarge, onProgress, lastEmitMs);
+            bool counted = false;
+            if (IsProtectedProgramOrRuntimeDir(name, isSysDriveRoot, excludeProgramDirs, counted)) {
+                if (counted) ++protectedDirsSkipped;
+                continue;
+            }
+            WalkCandidates(full, rootKey, minSize, excludeProgramDirs, cancelFlag, depth + 1,
+                           filesScanned, protectedDirsSkipped, sizeBuckets, allLarge, onProgress, lastEmitMs);
         } else {
             ++filesScanned;
             uint64_t sz = CombineFileSize(wfd.nFileSizeHigh, wfd.nFileSizeLow);
@@ -241,6 +265,34 @@ bool IsCriticalSystemProcess(uint32_t pid, const std::wstring& imagePath) {
 
 } // namespace
 
+bool IsProgramAssetPath(const std::wstring& fullPath) {
+    static const std::unordered_set<std::wstring> kAssetExts = {
+        L".dll", L".sys", L".drv", L".ocx", L".winmd", L".pak", L".asar",
+        L".pri", L".cat", L".mui", L".pyd", L".rlib", L".tlb", L".lib", L".pdb"
+    };
+    std::wstring ext = GetExtensionLower(fullPath);
+    if (kAssetExts.count(ext) > 0) return true;
+
+    std::wstring low = ToLower(NormalizeSlashes(fullPath));
+    static const wchar_t* kMarkers[] = {
+        L"\\program files\\",
+        L"\\program files (x86)\\",
+        L"\\programdata\\",
+        L"\\windowsapps\\",
+        L"\\node_modules\\",
+        L"\\.codex\\",
+        L"\\.cargo\\"
+    };
+    for (const wchar_t* m : kMarkers) {
+        if (low.find(m) != std::wstring::npos) return true;
+    }
+    if (low.find(L"\\appdata\\") != std::wstring::npos &&
+        low.find(L"\\appdata\\local\\temp\\") == std::wstring::npos) {
+        return true;
+    }
+    return false;
+}
+
 DupScanReport ScanDuplicatesAndLargeFiles(
     const std::wstring& rootPath,
     const DupScanOptions& options,
@@ -259,7 +311,8 @@ DupScanReport ScanDuplicatesAndLargeFiles(
 
     // Stage 1: Group by exact file size
     WalkCandidates(report.rootPath, CanonicalKey(report.rootPath), options.minFileSizeBytes,
-                   cancelFlag, 0, report.totalFilesScanned, sizeBuckets, allLarge, onProgress, lastEmitMs);
+                   options.excludeProgramDirs, cancelFlag, 0, report.totalFilesScanned,
+                   report.protectedDirsSkipped, sizeBuckets, allLarge, onProgress, lastEmitMs);
 
     // Keep top large files
     std::sort(allLarge.begin(), allLarge.end(), [](const LargeFileEntry& a, const LargeFileEntry& b) {
@@ -368,7 +421,8 @@ DupScanReport ScanDuplicatesAndLargeFiles(
                     item.path = ekv.second[i].path;
                     item.lastModifiedUnix = ekv.second[i].lastModifiedUnix;
                     item.isOriginal = (i == 0);
-                    item.selected = (i > 0);
+                    item.isProgramAsset = IsProgramAssetPath(item.path);
+                    item.selected = (i > 0 && !item.isProgramAsset);
                     grp.files.push_back(std::move(item));
                 }
                 report.duplicateGroups.push_back(std::move(grp));
@@ -403,6 +457,7 @@ std::string DupReportToJson(const DupScanReport& report) {
     oss << "  \"rootPath\": \"" << JsonEscape(WideToUtf8(report.rootPath)) << "\",\n";
     oss << "  \"totalFilesScanned\": " << report.totalFilesScanned << ",\n";
     oss << "  \"hardlinksSkipped\": " << report.hardlinksSkipped << ",\n";
+    oss << "  \"protectedDirsSkipped\": " << report.protectedDirsSkipped << ",\n";
     oss << "  \"durationSeconds\": " << report.durationSeconds << ",\n";
     oss << "  \"totalWastedBytes\": " << report.TotalWastedBytes() << ",\n";
     oss << "  \"largeFileCount\": " << report.topLargeFiles.size() << ",\n";

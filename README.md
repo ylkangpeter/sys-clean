@@ -1,8 +1,8 @@
-# SysClean v2.0 — Windows + WSL 原生深度系统维护套件
+# SysClean v2.1 — Windows + WSL 原生深度系统维护套件
 
 基于 **C++20 + Win32 + COM + MSI + CNG + VirtDisk + WMI + Direct2D + DirectWrite + DWM** 构建的纯原生、零第三方运行时依赖单文件维护工具（约 3 MB）。
 
-## 五大核心模块（顶部五标签页）
+## 六大核心模块（顶部六标签页）
 
 ### 1. 深度垃圾清理
 - **系统临时与缓存 (`sys_temp`)**：用户/系统临时文件（1 小时年龄保护）、未锁定缩略图/图标缓存、GPU 着色器缓存、旧 Prefetch、回收站。
@@ -16,12 +16,19 @@
 
 ### 2. 空间分析与去重
 - **目录快照与增减比对**：支持 Windows 任意固定磁盘、指定文件夹及 **`WSL: <Distro>`** 内部 Linux 根分区（`du -B1 -x`）快照（`.scsnap` 二进制格式，每层字节 100% 守恒），自动折叠透传父目录定位增长/缩减最快的根因热点，支持逐层下钻与面包屑导航。
-- **大文件与精准重复文件去重**：**三级漏斗去重**（大小筛选 -> 首尾 64 KB 指纹 -> Windows CNG `bcrypt.dll` SHA-256），自动排除 NTFS 硬链接（`GetFileInformationByHandle`），每组默认保留最早一份原始文件。
+- **大文件与精准重复文件去重**：**三级漏斗去重**（大小筛选 -> 首尾 64 KB 指纹 -> Windows CNG `bcrypt.dll` SHA-256），自动排除 NTFS 硬链接（`GetFileInformationByHandle`），每组默认保留最早一份原始文件。UI 显示每组 SHA-256 校验凭证；默认跳过 `Windows`/`Program Files`/`ProgramData`/`AppData`/`node_modules` 等程序与运行库目录，`.dll`/`.sys`/`.pak` 等程序组件永不默认勾选。
 
 ### 3. 自启与组件治理
 - **四大自启渠道**：注册表 `Run` + 启动文件夹（通过 `StartupApproved` 与任务管理器 100% 同步）、第三方计划任务（`ITaskService`）、第三方自启服务（`SCM`）。
 - **右键菜单与注册表排障**：`ContextMenuHandlers` 死链 DLL 检测与可逆启用/禁用、环境变量 `PATH` 死路径/重复项净化、防火墙死链规则与损坏文件关联修复（全部自动 `.reg` 备份）。
-- **强力卸载与占用解锁**：官方卸载后定向追杀残留目录；内置 **Restart Manager (`Rstrtmgr.dll`)** 占用进程检测与安全结束。
+- **文件占用解锁**：内置 **Restart Manager (`Rstrtmgr.dll`)** 占用进程检测与安全结束。
+- **厂商服务 DACL 防修改锁**：识别 PPL 保护与 `Deny SERVICE_CHANGE_CONFIG` 自保护 DACL（如 MiService），仅在个人设备且用户确认后通过 `WRITE_DAC` 移除拒绝项；企业托管/PPL/系统服务一律拒绝。
+
+### 应用卸载（独立标签页，v2.1 新增）
+- **全渠道多版本盘点**：Win32/MSI（`HKLM`/`HKCU`，不再按名称折叠，镜像键自动去重）、MSIX/商店/运行库、npm 全局 CLI、Codex Sandbox Runner 等版本化二进制及同目录未登记旧版目录。
+- **严格同产品分组**：只有同一产品的不同版本才归为一张“多版本分组卡片”，默认展开、按版本从新到旧排列，标注“最新当前版/历史旧版本”。
+- **两阶段卸载**：先官方卸载；失效或残留时一键转“强力手动删除”（结束占用进程、`.reg` 备份、强制删除目录/快捷方式/注册表键，被锁文件重启后删除）；孤立旧版可“清理 N 个旧版”批量处理；全程停留当前页，保留滚动位置。
+- CLI：`SysClean.exe --apps [--filter=<keyword>] [--json]`
 
 ### 4. 限制与安全体检
 - **合规红线**：自动检测企业域/MDM 托管状态（`NetGetJoinInformation` + `Enrollments`）；企业受管设备只读透明展示，个人独立电脑异常策略支持备份 `.reg` 后解除；绝不强行摘钩或绕过 DRM/`SetWindowDisplayAffinity`。
