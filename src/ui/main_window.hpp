@@ -1,7 +1,11 @@
 #pragma once
 
+#include "sysclean/dup_finder.hpp"
 #include "sysclean/engine.hpp"
+#include "sysclean/security_audit.hpp"
 #include "sysclean/space_diff.hpp"
+#include "sysclean/startup_mgr.hpp"
+#include "sysclean/wsl_manager.hpp"
 #include "ui/theme.hpp"
 
 #include <d2d1.h>
@@ -26,8 +30,11 @@ public:
 
 private:
     enum class AppTab {
-        Cleaner,
-        SpaceDiff
+        Cleaner = 0,
+        SpaceDiff = 1,
+        StartupMgr = 2,
+        SecurityAudit = 3,
+        WslMgr = 4
     };
 
     enum class AppPhase {
@@ -38,16 +45,42 @@ private:
         Done
     };
 
+    enum class SpaceSubMode {
+        SnapshotDiff,
+        DupHunter
+    };
+
     enum class SpaceSort {
         GrowthDesc,
         ShrinkAsc,
         SizeDesc
     };
 
+    enum class StartupSubMode {
+        Autoruns,
+        RegistryDoctor,
+        Uninstaller
+    };
+
+    enum class SecuritySubMode {
+        InputHooks,
+        BrowserOsPolicies,
+        RemotePersistence
+    };
+
+    enum class WslSubMode {
+        Params,
+        Services,
+        CleanupCompact
+    };
+
     enum class HitKind {
         None,
         SwitchTabCleaner,
         SwitchTabSpaceDiff,
+        SwitchTabStartup,
+        SwitchTabSecurity,
+        SwitchTabWsl,
         PrimaryButton,
         RescanButton,
         IdleCenterScanButton,
@@ -72,10 +105,13 @@ private:
         ItemCheckbox,
         ItemOpenFolder,
         StatusBackupLink,
-        // Space Diff tab hit targets
+        // Space Diff & Duplicate Hunter hits
+        SpaceSubSnapshot,
+        SpaceSubDup,
         SpaceStartSnapshot,
         SpaceCancelSnapshot,
         SpaceSelectDrive,
+        SpaceSelectWslDrive,
         SpacePickFolder,
         SpaceSelectSnapshot,
         SpaceDeleteSnapshot,
@@ -86,7 +122,41 @@ private:
         SpaceSortSize,
         SpaceJumpHotspot,
         SpaceDrillRow,
-        SpaceOpenExplorer
+        SpaceOpenExplorer,
+        DupSetMinSize,
+        DupStartScan,
+        DupCancelScan,
+        DupToggleItem,
+        DupCleanSelected,
+        // Tab 3: Startup & Components
+        StartupRefresh,
+        StartupSubTab,
+        StartupToggleItem,
+        DoctorToggleItem,
+        DoctorToggleCtxMenu,
+        DoctorFixSelected,
+        AppUninstallRun,
+        LockInspectPick,
+        LockKillPid,
+        // Tab 4: Security Audit
+        SecurityRefresh,
+        SecuritySubTab,
+        SecurityRemediate,
+        // Tab 5: WSL Manager
+        WslRefresh,
+        WslSelectDistro,
+        WslSubTab,
+        WslToggleGlobalBool,
+        WslCycleMemory,
+        WslCycleAutoReclaim,
+        WslCycleNetMode,
+        WslSaveGlobal,
+        WslToggleConfBool,
+        WslSaveConf,
+        WslToggleService,
+        WslToggleCleanItem,
+        WslRunClean,
+        WslCompactVhdx
     };
 
     struct HitRect {
@@ -104,6 +174,7 @@ private:
     void ApplyDwmTheme();
     void PopulateSmokeMockData();
     void PopulateSpaceSmokeMockData();
+    void PopulateV2SmokeMockData();
 
     void OnPaint();
     void OnResize(UINT width, UINT height);
@@ -128,7 +199,7 @@ private:
     void RelaunchAsAdmin();
     void OpenPathInExplorer(const std::wstring& path, bool selectFile);
 
-    // Space Diff actions
+    // Tab 2: Space Diff & Duplicate Hunter
     void EnsureSpaceDiffInitialized();
     void RefreshSnapshotList();
     void RecomputeSpaceDiff();
@@ -136,6 +207,35 @@ private:
     void CancelSpaceSnapshot();
     void JoinSpaceWorker();
     void PickSpaceFolder();
+    void StartDupScan();
+    void CancelDupScan();
+    void CleanSelectedDuplicates();
+
+    // Tab 3: Startup & Components (src/ui/tab_startup.cpp)
+    void EnsureStartupInitialized();
+    void StartStartupScan();
+    void DrawStartupHeader(float w, float centerLeft, float centerRight);
+    void DrawStartupSidebar(float h);
+    void DrawStartupInspector(float w, float h);
+    bool HandleStartupClick(const HitRect& hit);
+    void PickFileForLockCheck();
+
+    // Tab 4: Security Audit (src/ui/tab_security.cpp)
+    void EnsureSecurityInitialized();
+    void StartSecurityAudit();
+    void DrawSecurityHeader(float w, float centerLeft, float centerRight);
+    void DrawSecuritySidebar(float h);
+    void DrawSecurityInspector(float w, float h);
+    bool HandleSecurityClick(const HitRect& hit);
+
+    // Tab 5: WSL Manager (src/ui/tab_wsl.cpp)
+    void EnsureWslInitialized();
+    void StartWslRefresh();
+    void DrawWslHeader(float w, float centerLeft, float centerRight);
+    void DrawWslSidebar(float h);
+    void DrawWslInspector(float w, float h);
+    bool HandleWslClick(const HitRect& hit);
+    void RunWslCompactInteractive();
 
     // Drawing helpers
     void DrawHeader(float w);
@@ -143,6 +243,7 @@ private:
     void DrawInspector(float w, float h);
     void DrawSpaceSidebar(float h);
     void DrawSpaceInspector(float w, float h);
+    void DrawDupInspector(float w, float h);
     void DrawScanProgressBoard(const D2D1_RECT_F& view, const ProgressEvent& prog);
     void DrawCleanProgressCard(const D2D1_RECT_F& view, const ProgressEvent& prog);
     void DrawRuleCard(size_t ri, int catColorIdx, float left, float cardW, float& y,
@@ -153,7 +254,6 @@ private:
     void DrawPillBadge(float& x, float cy, const wchar_t* text, const Color& fg, const Color& bg, bool fromLeft);
     void DrawButton(const D2D1_RECT_F& r, const wchar_t* label, bool primary, bool danger, bool hovered,
                     IDWriteTextFormat* fmt, bool disabled = false);
-    void DrawSearchBox(const D2D1_RECT_F& sbox, const wchar_t* placeholder);
 
     void FillRounded(const D2D1_RECT_F& r, float radius, const Color& c);
     void StrokeRounded(const D2D1_RECT_F& r, float radius, const Color& c, float width = 1.0f);
@@ -190,7 +290,7 @@ private:
     Palette palette_;
     AppTab activeTab_ = AppTab::Cleaner;
     AppPhase phase_ = AppPhase::Idle;
-    int selectedCategory_ = -1; // -1 = all overview, 0..6 = category
+    int selectedCategory_ = -1;
     bool useRecycleBin_ = false;
     bool isAdmin_ = false;
     bool hasCleanSummary_ = false;
@@ -221,10 +321,12 @@ private:
     ScanReport pendingScan_;
     CleanReport pendingClean_;
 
-    // Space Snapshot & Diff state
+    // Tab 2: Space Snapshot & Diff + Duplicate Hunter state
     bool spaceInitialized_ = false;
+    SpaceSubMode spaceSubMode_ = SpaceSubMode::SnapshotDiff;
     std::wstring spaceRootPath_;
     std::vector<std::wstring> fixedDrives_;
+    std::vector<std::wstring> wslDistroNames_;
     std::vector<SnapshotMeta> snapshots_;
     int baselineSnapIndex_ = -1;
     SpaceSnapshot currentSnap_;
@@ -243,6 +345,56 @@ private:
     SpaceScanProgress spaceProgress_;
     SpaceSnapshot pendingSnap_;
     std::wstring pendingSnapError_;
+
+    uint64_t dupMinSizeBytes_ = 10ULL * 1024 * 1024;
+    bool dupScanning_ = false;
+    std::atomic<bool> dupCancelFlag_{false};
+    std::mutex dupProgressMutex_;
+    DupScanProgress dupProgress_;
+    DupScanReport dupReport_;
+    DupScanReport pendingDup_;
+    std::thread dupWorker_;
+    float dupScrollOffset_ = 0.0f;
+    float dupContentHeight_ = 0.0f;
+
+    // Tab 3: Startup & Components state
+    bool startupInitialized_ = false;
+    bool startupScanning_ = false;
+    StartupSubMode startupSub_ = StartupSubMode::Autoruns;
+    StartupMgrReport startupReport_;
+    StartupMgrReport pendingStartup_;
+    std::atomic<bool> startupCancel_{false};
+    std::thread startupWorker_;
+    float startupScroll_ = 0.0f;
+    float startupContentH_ = 0.0f;
+    std::wstring startupStatus_ = L"点击刷新扫描四大自启渠道、右键菜单死链、PATH 与已安装软件";
+    std::wstring lockedInspectTarget_;
+    std::vector<LockingProcessInfo> lockedProcs_;
+
+    // Tab 4: Security Audit state
+    bool securityInitialized_ = false;
+    bool securityScanning_ = false;
+    SecuritySubMode securitySub_ = SecuritySubMode::InputHooks;
+    SecurityAuditReport securityReport_;
+    SecurityAuditReport pendingSecurity_;
+    std::atomic<bool> securityCancel_{false};
+    std::thread securityWorker_;
+    float securityScroll_ = 0.0f;
+    float securityContentH_ = 0.0f;
+    std::wstring securityStatus_ = L"点击“开始安全体检”检测 Hook DLL、热键占用、组织策略与隐蔽驻留";
+
+    // Tab 5: WSL Manager state
+    bool wslInitialized_ = false;
+    bool wslBusy_ = false;
+    WslSubMode wslSub_ = WslSubMode::Params;
+    int selectedWslDistroIdx_ = 0;
+    WslInfoReport wslReport_;
+    WslInfoReport pendingWsl_;
+    std::atomic<bool> wslCancel_{false};
+    std::thread wslWorker_;
+    float wslScroll_ = 0.0f;
+    float wslContentH_ = 0.0f;
+    std::wstring wslStatus_ = L"点击“刷新 WSL 状态”读取发行版、虚拟盘虚胖空间、启动项与 Linux 垃圾";
 };
 
 } // namespace sysclean::ui

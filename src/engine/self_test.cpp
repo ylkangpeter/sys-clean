@@ -1,5 +1,9 @@
+#include "sysclean/dup_finder.hpp"
 #include "sysclean/engine.hpp"
+#include "sysclean/security_audit.hpp"
 #include "sysclean/space_diff.hpp"
+#include "sysclean/startup_mgr.hpp"
+#include "sysclean/wsl_manager.hpp"
 #include "engine/installed_index.hpp"
 #include "engine/scanners.hpp"
 #include "engine/win_utils.hpp"
@@ -366,7 +370,120 @@ int RunSelfTest(std::string* outLog) {
         return 6;
     }
     Log("[SELF-TEST][PASS] Suite 6: Multi-threaded space snapshot, binary persistence & hotspot diff");
-    Log("[SELF-TEST] ALL 6 SUITES PASSED");
+
+    // ---- Suite 7: 3-Stage Duplicate Hunter & NTFS Hardlink Exclusion ----
+    std::wstring dirDup = JoinPath(sandbox, L"dups");
+    CreateDirectoryW(dirDup.c_str(), nullptr);
+    std::wstring dupA = JoinPath(dirDup, L"copyA.bin");
+    std::wstring dupB = JoinPath(dirDup, L"copyB.bin");
+    std::wstring dupHardlink = JoinPath(dirDup, L"hardlinkA.bin");
+    std::wstring dupDistinct = JoinPath(dirDup, L"distinct.bin");
+    if (!WriteDummyFileWithAge(dupA, 128 * 1024, 3600) ||
+        !WriteDummyFileWithAge(dupB, 128 * 1024, 1800) ||
+        !WriteDummyFileWithAge(dupDistinct, 128 * 1024, 900)) {
+        Log("[SELF-TEST][FAIL] Suite 7: failed to create duplicate fixtures");
+        if (outLog) *outLog = log;
+        return 7;
+    }
+    // Flip 1 byte in dupDistinct so size matches (128KB) but SHA-256 differs
+    {
+        HANDLE hd = CreateFileW(dupDistinct.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hd != INVALID_HANDLE_VALUE) {
+            BYTE z = 'Z';
+            DWORD w = 0;
+            SetFilePointer(hd, 70000, nullptr, FILE_BEGIN);
+            WriteFile(hd, &z, 1, &w, nullptr);
+            CloseHandle(hd);
+        }
+    }
+    CreateHardLinkW(dupHardlink.c_str(), dupA.c_str(), nullptr);
+    DupScanOptions dupOpts;
+    dupOpts.minFileSizeBytes = 64 * 1024;
+    auto dupRep = ScanDuplicatesAndLargeFiles(dirDup, dupOpts, cancel);
+    bool dupOk = (dupRep.duplicateGroups.size() == 1 &&
+                  dupRep.duplicateGroups[0].files.size() == 2 &&
+                  dupRep.hardlinksSkipped >= 1);
+    if (!dupOk) {
+        Log("[SELF-TEST][FAIL] Suite 7: groups=" + std::to_string(dupRep.duplicateGroups.size()) +
+            " hardlinks=" + std::to_string(dupRep.hardlinksSkipped));
+        if (outLog) *outLog = log;
+        return 7;
+    }
+    Log("[SELF-TEST][PASS] Suite 7: Duplicate Hunter (CNG SHA-256 + hardlink exclusion)");
+
+    // ---- Suite 8: Restart Manager Locked-File Inspector ----
+    std::wstring lockedFile = JoinPath(sandbox, L"locked_probe.dat");
+    HANDLE hLock = CreateFileW(lockedFile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    bool lockOk = false;
+    if (hLock != INVALID_HANDLE_VALUE) {
+        std::wstring lockErr;
+        auto lockers = InspectLockingProcesses(lockedFile, lockErr);
+        for (const auto& lp : lockers) {
+            if (lp.pid == GetCurrentProcessId()) { lockOk = true; break; }
+        }
+        CloseHandle(hLock);
+    }
+    if (!lockOk) {
+        Log("[SELF-TEST][FAIL] Suite 8: Restart Manager failed to detect current PID lock");
+        if (outLog) *outLog = log;
+        return 8;
+    }
+    Log("[SELF-TEST][PASS] Suite 8: Restart Manager locked-file PID detection");
+
+    // ---- Suite 9: PATH Sanitizer & Live Read-Only Security Audit ----
+    auto pathRes = AnalyzePathString(
+        L"C:\\Good\\Bin;C:\\Dead\\Missing;C:\\Good\\Bin;D:\\Ok\\Tools",
+        [](const std::wstring& p) { return p.find(L"Dead") == std::wstring::npos; });
+    bool pathOk = (pathRes.removedDeadEntries.size() == 1 && pathRes.removedDuplicateEntries.size() == 1);
+    auto secT0 = std::chrono::steady_clock::now();
+    auto secRep = RunSecurityAudit(cancel);
+    double secDur = std::chrono::duration<double>(std::chrono::steady_clock::now() - secT0).count();
+    if (!pathOk || secDur > 15.0) {
+        Log("[SELF-TEST][FAIL] Suite 9: pathOk=" + std::to_string(pathOk) + " secDur=" + std::to_string(secDur));
+        if (outLog) *outLog = log;
+        return 9;
+    }
+    Log("[SELF-TEST][PASS] Suite 9: PATH sanitizer & Security Audit (" + std::to_string(secRep.findings.size()) + " findings in " + std::to_string(secDur) + "s)");
+
+    // ---- Suite 10: WSL INI Roundtrip & Live Distro Read-Only Probe ----
+    std::string sampleIni = "# header comment\r\n[wsl2]\r\nmemory=8GB\r\ncustomKey=keepMe\r\n";
+    auto iniDoc = IniDocument::Parse(sampleIni);
+    iniDoc.SetValue(L"wsl2", L"memory", L"16GB");
+    iniDoc.SetValue(L"experimental", L"sparseVhd", L"true");
+    std::string ser = iniDoc.Serialize(false);
+    bool iniOk = (ser.find("# header comment") != std::string::npos &&
+                  ser.find("memory=16GB") != std::string::npos &&
+                  ser.find("customKey=keepMe") != std::string::npos &&
+                  ser.find("sparseVhd=true") != std::string::npos &&
+                  ser.find("\r\n") == std::string::npos);
+    auto distros = ListWslDistros(true);
+    bool wslOk = iniOk;
+    size_t wslSvcCount = 0;
+    size_t wslCleanCount = 0;
+    if (!distros.empty()) {
+        wslOk = wslOk && distros[0].vhdxBytes > 0;
+        if (distros[0].isRunning) {
+            std::vector<std::wstring> extraBoot;
+            auto svcs = ListWslStartupServices(distros[0].name, extraBoot, cancel);
+            uint64_t dockerBytes = 0;
+            auto cleans = ScanWslGarbage(distros[0].name, dockerBytes, cancel);
+            wslSvcCount = svcs.size();
+            wslCleanCount = cleans.size();
+            wslOk = wslOk && (distros[0].linuxUsedBytes > 0) && (wslSvcCount > 0);
+        }
+    }
+    if (!wslOk) {
+        Log("[SELF-TEST][FAIL] Suite 10: iniOk=" + std::to_string(iniOk) +
+            " distros=" + std::to_string(distros.size()) +
+            " linuxUsed=" + std::to_string(distros.empty() ? 0 : distros[0].linuxUsedBytes) +
+            " svcs=" + std::to_string(wslSvcCount));
+        if (outLog) *outLog = log;
+        return 10;
+    }
+    Log("[SELF-TEST][PASS] Suite 10: WSL INI roundtrip & live probe (distros=" +
+        std::to_string(distros.size()) + ", svcs=" + std::to_string(wslSvcCount) +
+        ", cleanItems=" + std::to_string(wslCleanCount) + ")");
+    Log("[SELF-TEST] ALL 10 SUITES PASSED");
     if (outLog) *outLog = log;
     return 0;
 }
