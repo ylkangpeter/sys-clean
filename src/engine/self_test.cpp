@@ -460,9 +460,11 @@ int RunSelfTest(std::string* outLog) {
                   ser.find("customKey=keepMe") != std::string::npos &&
                   ser.find("sparseVhd=true") != std::string::npos &&
                   ser.find("\r\n") == std::string::npos);
+    bool execParseOk = (ExtractSystemdExecStartArgv(L"{ path=/bin/foo ; argv[]=/bin/foo --bar=1 ; ignore_errors=no ; start_time=[n/a] }") == L"/bin/foo --bar=1");
     auto distros = ListWslDistros(true);
-    bool wslOk = iniOk;
+    bool wslOk = iniOk && execParseOk;
     size_t wslSvcCount = 0;
+    size_t wslCustomCount = 0;
     size_t wslCleanCount = 0;
     if (!distros.empty()) {
         wslOk = wslOk && distros[0].vhdxBytes > 0;
@@ -472,12 +474,14 @@ int RunSelfTest(std::string* outLog) {
             uint64_t dockerBytes = 0;
             auto cleans = ScanWslGarbage(distros[0].name, dockerBytes, cancel);
             wslSvcCount = svcs.size();
+            for (const auto& s : svcs) if (s.isUserCustom) ++wslCustomCount;
             wslCleanCount = cleans.size();
             wslOk = wslOk && (distros[0].linuxUsedBytes > 0) && (wslSvcCount > 0);
         }
     }
     if (!wslOk) {
         Log("[SELF-TEST][FAIL] Suite 10: iniOk=" + std::to_string(iniOk) +
+            " execParseOk=" + std::to_string(execParseOk) +
             " distros=" + std::to_string(distros.size()) +
             " linuxUsed=" + std::to_string(distros.empty() ? 0 : distros[0].linuxUsedBytes) +
             " svcs=" + std::to_string(wslSvcCount));
@@ -486,6 +490,7 @@ int RunSelfTest(std::string* outLog) {
     }
     Log("[SELF-TEST][PASS] Suite 10: WSL INI roundtrip & live probe (distros=" +
         std::to_string(distros.size()) + ", svcs=" + std::to_string(wslSvcCount) +
+        ", customSvcs=" + std::to_string(wslCustomCount) +
         ", cleanItems=" + std::to_string(wslCleanCount) + ")");
 
     // ---- Suite 11: Dup safety guard + Service DACL SDDL + Force Uninstall sandbox ----
