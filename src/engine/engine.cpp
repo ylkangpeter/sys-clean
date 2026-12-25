@@ -72,10 +72,18 @@ bool DeleteBatchToRecycleBin(
     return false;
 }
 
+std::wstring FormatElapsedZh(uint64_t seconds) {
+    if (seconds < 60) {
+        return std::to_wstring(seconds) + L" 秒";
+    }
+    return std::to_wstring(seconds / 60) + L" 分 " + std::to_wstring(seconds % 60) + L" 秒";
+}
+
 bool RunHiddenCommand(
     const std::wstring& cmdLine,
     const std::atomic<bool>& cancelFlag,
-    DWORD& outExitCode) {
+    DWORD& outExitCode,
+    const std::function<void(uint64_t elapsedSeconds)>& onTick = nullptr) {
     outExitCode = static_cast<DWORD>(-1);
     std::wstring mutableCmd = cmdLine;
     STARTUPINFOW si = {};
@@ -87,6 +95,9 @@ bool RunHiddenCommand(
     if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         return false;
     }
+
+    ULONGLONG startMs = GetTickCount64();
+    uint64_t lastReportedSec = 0;
 
     while (true) {
         DWORD wait = WaitForSingleObject(pi.hProcess, 100);
@@ -102,6 +113,13 @@ bool RunHiddenCommand(
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
             return false;
+        }
+        if (onTick) {
+            uint64_t elapsedSec = (GetTickCount64() - startMs) / 1000ULL;
+            if (elapsedSec > lastReportedSec) {
+                lastReportedSec = elapsedSec;
+                onTick(elapsedSec);
+            }
         }
     }
 }
@@ -324,6 +342,7 @@ CleanReport Engine::Clean(
     }
 
     size_t processed = 0;
+    double currentPct = 0.0;
 
     // Step 2: Execute deletions
     // For Recycle Bin mode, batch short RemoveFile/DeleteDirectoryTree paths
@@ -332,6 +351,10 @@ CleanReport Engine::Clean(
     uint64_t recycleBatchBytes = 0;
     auto flushRecycleBatch = [&]() {
         if (recycleBatch.empty()) return;
+        emitClean(
+            L"正在移至回收站",
+            L"批量移入 " + FormatCount(recycleBatch.size()) + L" 项 (" + FormatBytes(recycleBatchBytes) + L")...",
+            currentPct, processed, out.bytesFreed, true);
         if (DeleteBatchToRecycleBin(recycleBatch, recycleBatchBytes, out)) {
             for (auto* ptr : recycleBatchItems) {
                 if (ptr) ptr->cleaned = true;
@@ -349,14 +372,20 @@ CleanReport Engine::Clean(
         if (cancelFlag.load(std::memory_order_relaxed)) break;
         if (rule.lockedByPrivilege) continue;
 
+        bool ruleFirstItem = true;
         for (auto& item : rule.items) {
             if (cancelFlag.load(std::memory_order_relaxed)) break;
             if (!item.selected) continue;
 
             ++processed;
-            double pct = static_cast<double>(processed) / static_cast<double>(totalToProcess);
-            emitClean(L"正在清理: " + rule.name, item.path, pct, processed, out.bytesFreed,
-                      processed == 1 || processed == totalToProcess);
+            currentPct = static_cast<double>(processed) / static_cast<double>(totalToProcess);
+            bool isBlockingAction = (item.actionKind == ItemActionKind::RunSystemCommand ||
+                                     item.actionKind == ItemActionKind::DeleteDirectoryTree ||
+                                     item.actionKind == ItemActionKind::ClearDirectoryContents ||
+                                     item.actionKind == ItemActionKind::EmptyRecycleBin);
+            bool forceEmit = (processed == 1 || processed == totalToProcess || ruleFirstItem || isBlockingAction);
+            ruleFirstItem = false;
+            emitClean(L"正在清理: " + rule.name, item.path, currentPct, processed, out.bytesFreed, forceEmit);
 
             switch (item.actionKind) {
                 case ItemActionKind::RemoveFile: {
@@ -395,7 +424,7 @@ CleanReport Engine::Clean(
                             item.path, cancelFlag, st, true,
                             [&](const std::wstring& curPath, uint64_t deltaBytes) {
                                 liveCounter += deltaBytes;
-                                emitClean(L"正在清理: " + rule.name, curPath, pct, processed, liveCounter, false);
+                                emitClean(L"正在清理: " + rule.name, curPath, currentPct, processed, liveCounter, false);
                             });
                         out.bytesFreed += st.bytesDeleted;
                         out.itemsSkippedLocked += st.skippedLocked;
@@ -415,7 +444,7 @@ CleanReport Engine::Clean(
                         item.path, cancelFlag, st, false,
                         [&](const std::wstring& curPath, uint64_t deltaBytes) {
                             liveCounter += deltaBytes;
-                            emitClean(L"正在清理: " + rule.name, curPath, pct, processed, liveCounter, false);
+                            emitClean(L"正在清理: " + rule.name, curPath, currentPct, processed, liveCounter, false);
                         });
                     out.bytesFreed += st.bytesDeleted;
                     out.itemsSkippedLocked += st.skippedLocked;
@@ -488,8 +517,17 @@ CleanReport Engine::Clean(
                 }
                 case ItemActionKind::RunSystemCommand: {
                     flushRecycleBatch();
+                    emitClean(
+                        L"正在执行系统命令: " + rule.name,
+                        item.path + L"（系统后台处理中，请稍候...）",
+                        currentPct, processed, out.bytesFreed, true);
                     DWORD exitCode = 0;
-                    if (RunHiddenCommand(item.path, cancelFlag, exitCode) && exitCode == 0) {
+                    if (RunHiddenCommand(item.path, cancelFlag, exitCode, [&](uint64_t elapsedSec) {
+                            emitClean(
+                                L"正在执行系统命令: " + rule.name,
+                                item.path + L"（已运行 " + FormatElapsedZh(elapsedSec) + L"，系统后台处理中...）",
+                                currentPct, processed, out.bytesFreed, true);
+                        }) && exitCode == 0) {
                         out.bytesFreed += item.sizeBytes;
                         ++out.itemsCleaned;
                         item.cleaned = true;
@@ -503,6 +541,7 @@ CleanReport Engine::Clean(
                 }
             }
         }
+        flushRecycleBatch();
     }
 
     flushRecycleBatch();

@@ -683,9 +683,23 @@ void DeleteDirectoryContentsFastImpl(
     DeleteStats& stats,
     bool removeRootDir,
     const std::function<void(const std::wstring& currentPath, uint64_t deltaBytes)>& onTick,
-    size_t& lastTickFiles,
+    size_t& lastTickOps,
+    ULONGLONG& lastTickMs,
     uint64_t& lastTickBytes,
     std::wstring& lastTickPath) {
+    auto maybeTick = [&](const std::wstring& path) {
+        if (!onTick) return;
+        size_t ops = stats.filesDeleted + stats.skippedLocked + stats.errors;
+        ULONGLONG nowMs = GetTickCount64();
+        lastTickPath = path;
+        if ((ops - lastTickOps) >= 32 || (nowMs - lastTickMs) >= 150) {
+            onTick(lastTickPath, lastTickBytes);
+            lastTickOps = ops;
+            lastTickBytes = 0;
+            lastTickMs = nowMs;
+        }
+    };
+
     std::wstring lpDir = ToLongPath(dirPath);
     DWORD rootAttrs = GetFileAttributesW(lpDir.c_str());
     if (rootAttrs == INVALID_FILE_ATTRIBUTES) return;
@@ -699,17 +713,12 @@ void DeleteDirectoryContentsFastImpl(
     if (!(rootAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
         uint64_t before = stats.bytesDeleted;
         DeleteSingleFileFast(dirPath, stats);
-        if (onTick) {
-            lastTickPath = dirPath;
-            lastTickBytes += (stats.bytesDeleted - before);
-            if (stats.filesDeleted - lastTickFiles >= 32) {
-                onTick(lastTickPath, lastTickBytes);
-                lastTickFiles = stats.filesDeleted;
-                lastTickBytes = 0;
-            }
-        }
+        lastTickBytes += (stats.bytesDeleted - before);
+        maybeTick(dirPath);
         return;
     }
+
+    maybeTick(dirPath);
 
     std::wstring search = JoinPath(lpDir, L"*");
     WIN32_FIND_DATAW wfd = {};
@@ -723,6 +732,7 @@ void DeleteDirectoryContentsFastImpl(
             }
             if (IsCloudPlaceholder(wfd.dwFileAttributes)) {
                 ++stats.skippedLocked;
+                maybeTick(JoinPath(dirPath, name));
                 continue;
             }
             std::wstring child = JoinPath(dirPath, name);
@@ -731,20 +741,13 @@ void DeleteDirectoryContentsFastImpl(
                     // Remove the junction link itself without touching target contents
                     RemoveDirectoryW(ToLongPath(child).c_str());
                 } else {
-                    DeleteDirectoryContentsFastImpl(child, cancelFlag, stats, true, onTick, lastTickFiles, lastTickBytes, lastTickPath);
+                    DeleteDirectoryContentsFastImpl(child, cancelFlag, stats, true, onTick, lastTickOps, lastTickMs, lastTickBytes, lastTickPath);
                 }
             } else {
                 uint64_t before = stats.bytesDeleted;
                 DeleteSingleFileFast(child, stats);
-                if (onTick) {
-                    lastTickPath = child;
-                    lastTickBytes += (stats.bytesDeleted - before);
-                    if (stats.filesDeleted - lastTickFiles >= 32) {
-                        onTick(lastTickPath, lastTickBytes);
-                        lastTickFiles = stats.filesDeleted;
-                        lastTickBytes = 0;
-                    }
-                }
+                lastTickBytes += (stats.bytesDeleted - before);
+                maybeTick(child);
             }
         } while (FindNextFileW(fg, &wfd));
     }
@@ -770,11 +773,12 @@ bool DeleteDirectoryContentsFast(
     DeleteStats& stats,
     bool removeRootDir,
     const std::function<void(const std::wstring& currentPath, uint64_t deltaBytes)>& onTick) {
-    size_t lastTickFiles = stats.filesDeleted;
+    size_t lastTickOps = stats.filesDeleted + stats.skippedLocked + stats.errors;
+    ULONGLONG lastTickMs = GetTickCount64();
     uint64_t lastTickBytes = 0;
     std::wstring lastTickPath = dirPath;
-    DeleteDirectoryContentsFastImpl(dirPath, cancelFlag, stats, removeRootDir, onTick, lastTickFiles, lastTickBytes, lastTickPath);
-    if (onTick && (lastTickBytes > 0 || stats.filesDeleted > lastTickFiles)) {
+    DeleteDirectoryContentsFastImpl(dirPath, cancelFlag, stats, removeRootDir, onTick, lastTickOps, lastTickMs, lastTickBytes, lastTickPath);
+    if (onTick && (lastTickBytes > 0 || (stats.filesDeleted + stats.skippedLocked + stats.errors) > lastTickOps)) {
         onTick(lastTickPath, lastTickBytes);
     }
     return true;
