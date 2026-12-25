@@ -1,0 +1,17 @@
+# Build outputs & intermediate object files
+/build/
+*.o
+*.obj
+*.exe
+*.pdb
+*.ilk
+
+# Runtime snapshots & registry backups
+*.scsnap
+*.reg
+
+# OS / Editor files
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini
