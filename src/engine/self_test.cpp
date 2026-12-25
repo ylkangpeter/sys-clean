@@ -642,7 +642,116 @@ int RunSelfTest(std::string* outLog) {
         return 11;
     }
     Log("[SELF-TEST][PASS] Suite 11: Dup safety guard + Service SDDL DACL + Force Uninstall sandbox + Zero dup Win32");
-    Log("[SELF-TEST] ALL 11 SUITES PASSED");
+
+    // Suite 12: Clean progress transition (MSI -> SystemCommand heartbeat) + locked-dir tick
+    std::wstring progDir = JoinPath(sandbox, L"progress_test");
+    std::wstring msiA = JoinPath(progDir, L"a.msi");
+    std::wstring msiB = JoinPath(progDir, L"b.msi");
+    std::wstring lockedDir = JoinPath(progDir, L"locked_dir");
+    std::wstring progLockedFile = JoinPath(lockedDir, L"locked.dat");
+    CreateDirectoryW(progDir.c_str(), nullptr);
+    CreateDirectoryW(lockedDir.c_str(), nullptr);
+    bool progFilesOk = WriteDummyFileWithAge(msiA, 4096, 3600) &&
+                       WriteDummyFileWithAge(msiB, 4096, 3600) &&
+                       WriteDummyFileWithAge(progLockedFile, 4096, 3600);
+
+    ScanReport progRep;
+    {
+        RuleResult rMsi;
+        rMsi.id = "orphan_msi_cache";
+        rMsi.category = CategoryId::WinDeep;
+        rMsi.name = L"孤立 Windows\\Installer 安装包";
+        rMsi.risk = RiskLevel::Moderate;
+        CleanItem itA;
+        itA.path = msiA;
+        itA.sizeBytes = 4096;
+        itA.actionKind = ItemActionKind::RemoveFile;
+        itA.selected = true;
+        CleanItem itB;
+        itB.path = msiB;
+        itB.sizeBytes = 4096;
+        itB.actionKind = ItemActionKind::RemoveFile;
+        itB.selected = true;
+        rMsi.items.push_back(itA);
+        rMsi.items.push_back(itB);
+        progRep.rules.push_back(std::move(rMsi));
+
+        RuleResult rDism;
+        rDism.id = "winsxs_cleanup";
+        rDism.category = CategoryId::WinDeep;
+        rDism.name = L"WinSxS 旧组件存储清理 (DISM)";
+        rDism.risk = RiskLevel::DeepSystem;
+        CleanItem itCmd;
+        itCmd.path = L"cmd.exe /c ping -n 3 127.0.0.1 >nul";
+        itCmd.sizeBytes = 0;
+        itCmd.actionKind = ItemActionKind::RunSystemCommand;
+        itCmd.selected = true;
+        rDism.items.push_back(itCmd);
+        progRep.rules.push_back(std::move(rDism));
+    }
+
+    CleanOptions progOpts;
+    progOpts.useRecycleBin = false;
+    progOpts.backupRegistry = false;
+    std::vector<ProgressEvent> events;
+    CleanReport progClean = Engine().Clean(
+        progRep, progOpts, cancel, nullptr,
+        [&](const ProgressEvent& ev) {
+            events.push_back(ev);
+        });
+
+    bool sawDismEvent = false;
+    bool sawHeartbeat = false;
+    for (const auto& ev : events) {
+        if (ev.phase.find(L"DISM") != std::wstring::npos &&
+            ev.currentTarget.find(L"ping") != std::wstring::npos) {
+            sawDismEvent = true;
+        }
+        if (ev.currentTarget.find(L"已运行") != std::wstring::npos) {
+            sawHeartbeat = true;
+        }
+    }
+
+    HANDLE hProgLock = CreateFileW(
+        progLockedFile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DeleteStats lockDelStats;
+    size_t lockTickCount = 0;
+    if (hProgLock != INVALID_HANDLE_VALUE) {
+        DeleteDirectoryContentsFast(
+            lockedDir, cancel, lockDelStats, true,
+            [&](const std::wstring&, uint64_t) {
+                ++lockTickCount;
+            });
+        CloseHandle(hProgLock);
+    }
+
+    bool s12Ok = progFilesOk &&
+                 !PathExistsRaw(msiA) &&
+                 !PathExistsRaw(msiB) &&
+                 progClean.errorsCount == 0 &&
+                 progClean.itemsCleaned == 3 &&
+                 sawDismEvent &&
+                 sawHeartbeat &&
+                 hProgLock != INVALID_HANDLE_VALUE &&
+                 lockDelStats.skippedLocked >= 1 &&
+                 lockTickCount >= 1;
+
+    if (!s12Ok) {
+        Log("[SELF-TEST][FAIL] Suite 12: files=" + std::to_string(progFilesOk) +
+            " errors=" + std::to_string(progClean.errorsCount) +
+            " cleaned=" + std::to_string(progClean.itemsCleaned) +
+            " sawDism=" + std::to_string(sawDismEvent) +
+            " sawHeartbeat=" + std::to_string(sawHeartbeat) +
+            " lockHandle=" + std::to_string(hProgLock != INVALID_HANDLE_VALUE) +
+            " skippedLocked=" + std::to_string(lockDelStats.skippedLocked) +
+            " lockTick=" + std::to_string(lockTickCount));
+        if (outLog) *outLog = log;
+        return 12;
+    }
+
+    Log("[SELF-TEST][PASS] Suite 12: Clean progress transition (MSI -> SystemCommand heartbeat) + locked-dir tick");
+    Log("[SELF-TEST] ALL 12 SUITES PASSED");
     if (outLog) *outLog = log;
     return 0;
 }
