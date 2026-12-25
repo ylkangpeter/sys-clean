@@ -66,6 +66,11 @@ struct WslDistroConf {
     bool generateResolvConf = true;
 };
 
+enum class WslUnitScope : int {
+    System = 0,
+    User = 1
+};
+
 struct WslServiceInfo {
     std::wstring unitName;
     std::wstring enableState; // enabled / disabled / static / masked
@@ -74,6 +79,14 @@ struct WslServiceInfo {
     bool recommendedDisable = false;
     double bootMillis = 0.0;
     std::wstring description;
+    WslUnitScope scope = WslUnitScope::System;
+    bool isUserCustom = false;
+    std::wstring linuxUser;
+    uint32_t linuxUid = 0;
+    std::wstring unitFilePath;
+    std::wstring execStart;
+    std::wstring activeSubState;
+    bool expanded = false;
 };
 
 enum class WslCleanKind : int {
@@ -127,13 +140,14 @@ bool SaveGlobalWslConfig(const WslGlobalConfig& cfg, std::wstring& outError);
 WslDistroConf LoadDistroWslConf(const std::wstring& distroName, const std::atomic<bool>& cancelFlag);
 bool SaveDistroWslConf(const std::wstring& distroName, const WslDistroConf& conf, std::wstring& outError);
 
+std::wstring ExtractSystemdExecStartArgv(const std::wstring& rawExecStart);
 std::vector<WslServiceInfo> ListWslStartupServices(
     const std::wstring& distroName,
     std::vector<std::wstring>& outExtraBoot,
     const std::atomic<bool>& cancelFlag);
 bool SetWslServiceEnabled(
     const std::wstring& distroName,
-    const std::wstring& unitName,
+    const WslServiceInfo& svc,
     bool enable,
     std::wstring& outError);
 

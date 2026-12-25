@@ -137,13 +137,27 @@ bool MainWindow::HandleWslClick(const HitRect& hit) {
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return true;
+        case HitKind::WslToggleServiceSection:
+            if (hit.indexA >= 0 && hit.indexA < 3) {
+                wslSectionCollapsed_[hit.indexA] = !wslSectionCollapsed_[hit.indexA];
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return true;
+        case HitKind::WslExpandService:
+            if (hit.indexA >= 0 && hit.indexA < static_cast<int>(wslReport_.services.size())) {
+                wslReport_.services[hit.indexA].expanded = !wslReport_.services[hit.indexA].expanded;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return true;
         case HitKind::WslToggleService:
             if (!curDistro.empty() && hit.indexA >= 0 && hit.indexA < static_cast<int>(wslReport_.services.size())) {
                 auto& s = wslReport_.services[hit.indexA];
                 std::wstring err;
-                if (SetWslServiceEnabled(curDistro, s.unitName, !s.isEnabled, err)) {
+                if (SetWslServiceEnabled(curDistro, s, !s.isEnabled, err)) {
                     s.isEnabled = !s.isEnabled;
+                    s.enableState = s.isEnabled ? L"enabled" : L"disabled";
                     s.isRunning = s.isEnabled;
+                    s.activeSubState = s.isEnabled ? L"active (running)" : L"inactive (dead)";
                     wslStatus_ = (s.isEnabled ? L"已启用 WSL 服务: " : L"已禁用 WSL 服务: ") + s.unitName;
                 } else {
                     wslStatus_ = err;
@@ -266,7 +280,7 @@ void MainWindow::DrawWslInspector(float w, float h) {
     rt_->DrawLine(D2D1::Point2F(left, tb.bottom), D2D1::Point2F(w, tb.bottom), brush_, 1.0f);
 
     const wchar_t* title = (wslSub_ == WslSubMode::Params) ? L".wslconfig 全局 VM 参数与 /etc/wsl.conf 发行版参数" :
-                           (wslSub_ == WslSubMode::Services) ? L"systemd 启动服务与开机耗时排行 (systemd-analyze blame)" :
+                           (wslSub_ == WslSubMode::Services) ? L"WSL systemd 启动项（区分用户手动与系统默认 · 点击任意条目展开单元详情）" :
                            L"Linux 内部空间垃圾清理（远程 IDE 旧版 / APT / 日志 / 开发缓存）";
     DrawTextLine(title, D2D1::RectF(left + 20, tb.top, w - 180, tb.bottom), fmtTitle_, palette_.textPrimary);
 
@@ -338,28 +352,154 @@ void MainWindow::DrawWslInspector(float w, float h) {
         drawToggleRow(L"interop.enabled (Windows 互操作)", L"允许在 Linux 中直接运行 .exe 程序", wslReport_.distroConf.interopEnabled, HitKind::WslToggleConfBool, 2);
         drawToggleRow(L"automount.enabled (自动挂载盘符)", L"自动挂载 /mnt/c, /mnt/d 等本地磁盘", wslReport_.distroConf.automountEnabled, HitKind::WslToggleConfBool, 3);
     } else if (wslSub_ == WslSubMode::Services) {
+        std::vector<size_t> customIdxs;
+        std::vector<size_t> defaultIdxs;
         for (size_t i = 0; i < wslReport_.services.size(); ++i) {
-            const auto& s = wslReport_.services[i];
-            D2D1_RECT_F row = D2D1::RectF(left + padX, y, left + padX + cardW, y + 50.0f);
-            if (row.bottom >= view.top - 16 && row.top <= view.bottom + 16) {
-                FillRounded(row, 8.0f, palette_.cardBg);
-                StrokeRounded(row, 8.0f, s.recommendedDisable && s.isEnabled ? palette_.moderate : palette_.border, 1.0f);
-                DrawTextLine(s.unitName, D2D1::RectF(row.left + 14, row.top + 6, row.right - 260, row.top + 25), fmtBodyBold_, palette_.textPrimary);
-                DrawTextLine(s.description, D2D1::RectF(row.left + 14, row.top + 26, row.right - 260, row.top + 44), fmtCaption_, palette_.textMuted);
+            if (wslReport_.services[i].isUserCustom) customIdxs.push_back(i);
+            else defaultIdxs.push_back(i);
+        }
 
-                float px = row.right - 108.0f;
-                if (s.recommendedDisable) DrawPillBadge(px, row.top + 25, L"建议禁用", palette_.moderate, palette_.moderateSoft, false);
-                if (s.bootMillis >= 100.0) {
-                    wchar_t tb2[32] = {};
-                    swprintf(tb2, 32, L"%.1fs", s.bootMillis / 1000.0);
-                    DrawPillBadge(px, row.top + 25, tb2, palette_.textSecondary, palette_.lockedSoft, false);
-                }
-                D2D1_RECT_F tg = D2D1::RectF(row.right - 92, row.top + 12, row.right - 14, row.bottom - 12);
-                int ti = static_cast<int>(hits_.size());
-                hits_.push_back({tg, HitKind::WslToggleService, static_cast<int>(i), -1});
-                DrawButton(tg, s.isEnabled ? L"已启用" : L"已禁用", s.isEnabled, false, hoveredHit_ == ti, fmtBadge_);
+        auto drawSectionHeader = [&](int secIdx, const std::wstring& label, const std::wstring& rightMeta, const Color& accentCol) {
+            D2D1_RECT_F sec = D2D1::RectF(left + padX, y, left + padX + cardW, y + kCategorySectionHeight);
+            if (sec.bottom >= view.top - 16 && sec.top <= view.bottom + 16) {
+                FillRounded(sec, 8.0f, palette_.sidebarBg);
+                StrokeRounded(sec, 8.0f, palette_.divider, 1.0f);
+                FillRounded(D2D1::RectF(sec.left + 1.0f, sec.top + 9.0f, sec.left + 4.5f, sec.bottom - 9.0f), 2.0f, accentCol);
+                int shIdx = static_cast<int>(hits_.size());
+                hits_.push_back({sec, HitKind::WslToggleServiceSection, secIdx, -1});
+                if (hoveredHit_ == shIdx) FillRounded(sec, 8.0f, palette_.cardHoverBg);
+                DrawTextLine(wslSectionCollapsed_[secIdx] ? L"▸" : L"▾",
+                             D2D1::RectF(sec.left + 12, sec.top, sec.left + 30, sec.bottom),
+                             fmtCenterBtn_, accentCol, DWRITE_TEXT_ALIGNMENT_CENTER);
+                DrawTextLine(label, D2D1::RectF(sec.left + 32, sec.top, sec.right - 220, sec.bottom), fmtTitle_, palette_.textPrimary);
+                DrawTextLine(rightMeta, D2D1::RectF(sec.right - 220, sec.top, sec.right - 16, sec.bottom),
+                             fmtCaption_, palette_.textSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING);
             }
-            y += 56.0f;
+            y += kCategorySectionHeight + 8.0f;
+        };
+
+        auto drawServiceCard = [&](size_t i) {
+            const auto& s = wslReport_.services[i];
+            float hdrH = 52.0f;
+            float drawerH = s.expanded ? 74.0f : 0.0f;
+            float totalH = hdrH + drawerH;
+            D2D1_RECT_F card = D2D1::RectF(left + padX, y, left + padX + cardW, y + totalH);
+            if (card.bottom >= view.top - 16 && card.top <= view.bottom + 16) {
+                FillRounded(card, 8.0f, palette_.cardBg);
+                Color borderCol = s.isUserCustom ? palette_.accent
+                                                 : (s.recommendedDisable && s.isEnabled ? palette_.moderate : palette_.border);
+                StrokeRounded(card, 8.0f, borderCol, s.isUserCustom ? 1.15f : 1.0f);
+
+                D2D1_RECT_F hdr = D2D1::RectF(card.left, card.top, card.right, card.top + hdrH);
+                int exIdx = static_cast<int>(hits_.size());
+                hits_.push_back({hdr, HitKind::WslExpandService, static_cast<int>(i), -1});
+                if (hoveredHit_ == exIdx) FillRounded(hdr, 8.0f, palette_.cardHoverBg);
+
+                DrawTextLine(s.expanded ? L"▾" : L"▸",
+                             D2D1::RectF(hdr.left + 10, hdr.top, hdr.left + 26, hdr.bottom),
+                             fmtCenterBtn_, s.isUserCustom ? palette_.accent : palette_.textMuted, DWRITE_TEXT_ALIGNMENT_CENTER);
+
+                DrawTextLine(s.unitName, D2D1::RectF(hdr.left + 30, hdr.top + 6, std::max(hdr.left + 180.0f, hdr.right - 340.0f), hdr.top + 26),
+                             fmtBodyBold_, palette_.textPrimary);
+                std::wstring descLine = s.description.empty() ? s.unitFilePath : s.description;
+                DrawTextLine(descLine, D2D1::RectF(hdr.left + 30, hdr.top + 27, hdr.right - 108, hdr.top + 46),
+                             fmtCaption_, palette_.textMuted);
+
+                float px = hdr.right - 104.0f;
+                if (s.isRunning) DrawPillBadge(px, hdr.top + 16, L"运行中", palette_.safe, palette_.safeSoft, false);
+                if (s.isUserCustom) {
+                    if (s.scope == WslUnitScope::User) {
+                        std::wstring ulbl = s.linuxUser.empty() ? L"用户级" : (L"用户级 (" + s.linuxUser + L")");
+                        DrawPillBadge(px, hdr.top + 16, ulbl.c_str(), palette_.safe, palette_.safeSoft, false);
+                    } else {
+                        DrawPillBadge(px, hdr.top + 16, L"系统级", palette_.moderate, palette_.moderateSoft, false);
+                    }
+                    DrawPillBadge(px, hdr.top + 16, L"用户手动", palette_.accent, palette_.accentSoft, false);
+                } else {
+                    if (s.recommendedDisable) DrawPillBadge(px, hdr.top + 16, L"建议禁用", palette_.moderate, palette_.moderateSoft, false);
+                    if (s.bootMillis >= 100.0) {
+                        wchar_t tb2[32] = {};
+                        swprintf(tb2, 32, L"%.1fs", s.bootMillis / 1000.0);
+                        DrawPillBadge(px, hdr.top + 16, tb2, palette_.textSecondary, palette_.lockedSoft, false);
+                    }
+                    DrawPillBadge(px, hdr.top + 16, L"系统默认", palette_.textSecondary, palette_.lockedSoft, false);
+                }
+
+                bool isStatic = (s.enableState == L"static");
+                D2D1_RECT_F tg = D2D1::RectF(hdr.right - 92, hdr.top + 12, hdr.right - 14, hdr.bottom - 12);
+                int ti = static_cast<int>(hits_.size());
+                if (!isStatic) hits_.push_back({tg, HitKind::WslToggleService, static_cast<int>(i), -1});
+                DrawButton(tg, isStatic ? L"静态触发" : (s.isEnabled ? L"已启用" : L"已禁用"),
+                           !isStatic && s.isEnabled, false, hoveredHit_ == ti, fmtBadge_, isStatic);
+
+                if (s.expanded) {
+                    brush_->SetColor(palette_.divider.ToD2D());
+                    rt_->DrawLine(D2D1::Point2F(card.left + 12, hdr.bottom), D2D1::Point2F(card.right - 12, hdr.bottom), brush_, 1.0f);
+                    D2D1_RECT_F drw = D2D1::RectF(card.left + 12, hdr.bottom + 6, card.right - 12, card.bottom - 6);
+                    FillRounded(drw, 6.0f, palette_.itemRowBg);
+                    std::wstring fpLine = L"单元文件: " + (s.unitFilePath.empty() ? std::wstring(L"(未提供)") : s.unitFilePath);
+                    std::wstring stText = s.activeSubState.empty() ? (s.isRunning ? L"active (running)" : L"inactive") : s.activeSubState;
+                    std::wstring scopeText = (s.scope == WslUnitScope::User)
+                                                 ? (L"systemd --user (" + (s.linuxUser.empty() ? L"user" : s.linuxUser) + L")")
+                                                 : L"systemd (system)";
+                    std::wstring metaLine = L"状态: " + stText + L"  ·  自启策略: " + s.enableState + L"  ·  作用域: " + scopeText;
+                    if (s.bootMillis >= 10.0) {
+                        wchar_t bt[32] = {};
+                        swprintf(bt, 32, L"  ·  启动耗时: %.2fs", s.bootMillis / 1000.0);
+                        metaLine += bt;
+                    }
+                    std::wstring exLine = L"启动命令: " + (s.execStart.empty() ? std::wstring(L"(timer 或无 ExecStart)") : s.execStart);
+                    DrawTextLine(fpLine, D2D1::RectF(drw.left + 10, drw.top + 4, drw.right - 10, drw.top + 22), fmtMono_, palette_.textPrimary);
+                    DrawTextLine(metaLine, D2D1::RectF(drw.left + 10, drw.top + 23, drw.right - 10, drw.top + 40), fmtCaption_, palette_.textSecondary);
+                    DrawTextLine(exLine, D2D1::RectF(drw.left + 10, drw.top + 41, drw.right - 10, drw.top + 59), fmtMono_, palette_.textMuted);
+                }
+            }
+            y += totalH + 6.0f;
+        };
+
+        // Section 0: User-added custom systemd units
+        size_t customRunning = 0;
+        for (size_t i : customIdxs) if (wslReport_.services[i].isRunning) ++customRunning;
+        std::wstring customMeta = L"共 " + std::to_wstring(customIdxs.size()) + L" 项 · " +
+                                  std::to_wstring(customRunning) + L" 运行中";
+        drawSectionHeader(0, L"用户手动添加的 systemd 启动项", customMeta, palette_.accent);
+        if (!wslSectionCollapsed_[0]) {
+            if (customIdxs.empty()) {
+                DrawTextLine(L"未检测到用户手动添加的 systemd 单元（/etc/systemd/system 或 ~/.config/systemd/user）",
+                             D2D1::RectF(left + padX + 12, y, left + padX + cardW - 12, y + 26), fmtCaption_, palette_.textMuted);
+                y += 32.0f;
+            } else {
+                for (size_t i : customIdxs) drawServiceCard(i);
+            }
+            y += 8.0f;
+        }
+
+        // Section 1: System default systemd units
+        size_t recDisable = 0;
+        for (size_t i : defaultIdxs) if (wslReport_.services[i].recommendedDisable) ++recDisable;
+        std::wstring defMeta = L"共 " + std::to_wstring(defaultIdxs.size()) + L" 项 · " +
+                               std::to_wstring(recDisable) + L" 项可精简";
+        drawSectionHeader(1, L"系统默认 systemd 服务", defMeta, palette_.textSecondary);
+        if (!wslSectionCollapsed_[1]) {
+            for (size_t i : defaultIdxs) drawServiceCard(i);
+            y += 8.0f;
+        }
+
+        // Section 2: cron / rc.local boot entries
+        if (!wslReport_.extraBootEntries.empty()) {
+            std::wstring bootMeta = L"共 " + std::to_wstring(wslReport_.extraBootEntries.size()) + L" 项";
+            drawSectionHeader(2, L"计划任务与启动脚本 (cron / rc.local)", bootMeta, palette_.moderate);
+            if (!wslSectionCollapsed_[2]) {
+                for (const auto& entry : wslReport_.extraBootEntries) {
+                    D2D1_RECT_F row = D2D1::RectF(left + padX, y, left + padX + cardW, y + 34.0f);
+                    if (row.bottom >= view.top - 16 && row.top <= view.bottom + 16) {
+                        FillRounded(row, 6.0f, palette_.cardBg);
+                        StrokeRounded(row, 6.0f, palette_.border, 1.0f);
+                        DrawTextLine(entry, D2D1::RectF(row.left + 12, row.top, row.right - 12, row.bottom), fmtMono_, palette_.textPrimary);
+                    }
+                    y += 40.0f;
+                }
+            }
         }
     } else {
         for (size_t i = 0; i < wslReport_.cleanItems.size(); ++i) {
@@ -386,6 +526,15 @@ void MainWindow::DrawWslInspector(float w, float h) {
     }
 
     wslContentH_ = (y + wslScroll_) - startY;
+    float viewH = view.bottom - view.top;
+    if (wslContentH_ > viewH) {
+        float ratio = viewH / wslContentH_;
+        float thumbH = std::max(32.0f, viewH * ratio);
+        float maxScroll = wslContentH_ - viewH + 28.0f;
+        float posRatio = maxScroll > 0.0f ? (wslScroll_ / maxScroll) : 0.0f;
+        float ty = view.top + (viewH - thumbH) * std::clamp(posRatio, 0.0f, 1.0f);
+        FillRounded(D2D1::RectF(w - 10.0f, ty + 2.0f, w - 4.0f, ty + thumbH - 2.0f), 3.0f, palette_.scrollThumb);
+    }
     rt_->PopAxisAlignedClip();
 }
 

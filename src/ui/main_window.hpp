@@ -179,6 +179,8 @@ private:
         WslSaveGlobal,
         WslToggleConfBool,
         WslSaveConf,
+        WslToggleServiceSection,
+        WslExpandService,
         WslToggleService,
         WslToggleCleanItem,
         WslRunClean,
@@ -458,6 +460,7 @@ private:
     std::thread wslWorker_;
     float wslScroll_ = 0.0f;
     float wslContentH_ = 0.0f;
+    bool wslSectionCollapsed_[3] = {false, false, false};
     std::wstring wslStatus_ = L"点击“刷新 WSL 状态”读取发行版、虚拟盘虚胖空间、启动项与 Linux 垃圾";
 };
 

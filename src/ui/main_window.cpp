@@ -3083,7 +3083,9 @@ void MainWindow::PopulateV2SmokeMockData() {
 
     wslInitialized_ = true;
     wslReport_.distros.push_back({L"Ubuntu", L"{demo}", L"D:\\Ubuntu", L"D:\\Ubuntu\\ext4.vhdx", 2, 1000, true, true, 92ULL * 1024 * 1024 * 1024, 1000ULL * 1024 * 1024 * 1024, 41ULL * 1024 * 1024 * 1024, 51ULL * 1024 * 1024 * 1024});
-    wslReport_.services.push_back({L"motd-news.service", L"enabled", false, true, true, 12000.0, L"WSL 中通常无需启用"});
+    wslReport_.services.push_back({L"stock-monitor-futu-opend.service", L"enabled", true, true, false, 0.0, L"Futu OpenD gateway for Stock Monitor", WslUnitScope::User, true, L"peter", 1000, L"/home/peter/.config/systemd/user/stock-monitor-futu-opend.service", L"/home/peter/projects-ubuntu/futu-opend-client/current/FutuOpenD -console=1", L"active (running)", true});
+    wslReport_.services.push_back({L"motd-news.service", L"enabled", false, true, true, 12000.0, L"WSL 中通常无需启用", WslUnitScope::System, false, L"", 0, L"/usr/lib/systemd/system/motd-news.service", L"", L"inactive (dead)", false});
+    wslReport_.extraBootEntries.push_back(L"[cron:peter] 25 3 * * * /home/peter/bin/cleanup-futu-logs.sh");
     wslReport_.cleanItems.push_back({"wsl_old_ide", L"远程 IDE 旧版本残留", L"/home/demo/.vscode-server/bin/old", L"非最新活跃版本", 820ULL * 1024 * 1024, WslCleanKind::RemovePath, true, false});
     dupReport_.duplicateGroups.push_back({50ULL * 1024 * 1024, "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef0123abcd", {{L"D:\\a.iso", 100, true, false, false}, {L"D:\\b.iso", 200, false, false, true}}});
 

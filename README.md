@@ -1,4 +1,4 @@
-# SysClean v2.1 — Windows + WSL 原生深度系统维护套件
+# SysClean v2.2 — Windows + WSL 原生深度系统维护套件
 
 基于 **C++20 + Win32 + COM + MSI + CNG + VirtDisk + WMI + Direct2D + DirectWrite + DWM** 构建的纯原生、零第三方运行时依赖单文件维护工具（约 3 MB）。
 
@@ -39,7 +39,7 @@
 ### 5. WSL 专项管家
 - 零唤醒发现所有 WSL 发行版（读取 `Lxss` 注册表），并排对比 **Linux 内部已用空间 vs Windows `ext4.vhdx` 物理大小与虚胖可回收空间**。
 - **双层启动参数调优**：可视化读写 `%USERPROFILE%\.wslconfig` 与发行版 `/etc/wsl.conf`（保留注释与未知键，自动 `.bak` 备份，Linux 强制 LF 换行）。
-- **内部启动项与耗时**：`systemd` 服务列表 + `systemd-analyze blame` 启动耗时排序，标记 WSL 无需启用的冗余服务并支持一键启停。
+- **内部启动项与耗时（v2.2 升级）**：同时扫描系统级 `systemd` 与普通用户级 **`systemd --user`**（含 `.service`、`.timer` 及自定义伴随 `static` 单元），自动区分 **`用户手动添加`**、**`系统默认`** 与 **`计划任务/启动脚本 (cron / rc.local)`** 三大可折叠分组；任意单元可点击展开详情抽屉查看 `FragmentPath`、`ActiveState/SubState`、作用域、启动耗时与 `ExecStart`；开关自动分流至 `systemctl` / `systemctl --user`。
 - **内部垃圾清理与虚拟盘压缩**：一键扫描清理远程 IDE（VS Code/Cursor/Antigravity/JetBrains）旧版本服务端（自动保留最新构建）、APT 缓存、`journald` 日志、`/tmp`、Linux 开发缓存与 Docker 可回收空间；提供 GUI 确认后的 `fstrim` + `wsl --shutdown` + 原生 **`VirtDisk.dll` (`CompactVirtualDisk`)** 物理压缩。
 
 ## 构建与命令行
