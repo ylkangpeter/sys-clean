@@ -47,7 +47,7 @@ void MainWindow::PickFileForLockCheck() {
                     CoTaskMemFree(rawPath);
                     std::wstring err;
                     lockedProcs_ = InspectLockingProcesses(lockedInspectTarget_, err);
-                    startupSub_ = StartupSubMode::Uninstaller;
+                    startupSub_ = StartupSubMode::FileUnlocker;
                     startupScroll_ = 0.0f;
                     if (!err.empty()) startupStatus_ = err;
                     else if (lockedProcs_.empty()) startupStatus_ = L"未检测到占用进程: " + GetFileName(lockedInspectTarget_);
@@ -74,9 +74,25 @@ bool MainWindow::HandleStartupClick(const HitRect& hit) {
         case HitKind::StartupToggleItem:
             if (hit.indexA >= 0 && hit.indexA < static_cast<int>(startupReport_.startupItems.size())) {
                 auto& it = startupReport_.startupItems[hit.indexA];
+                bool wantEnable = !it.enabled;
                 std::wstring err;
-                if (SetStartupItemEnabled(it, !it.enabled, err)) {
+                if (SetStartupItemEnabled(it, wantEnable, err, false)) {
                     startupStatus_ = (it.enabled ? L"已启用启动项: " : L"已禁用启动项: ") + it.name;
+                } else if (it.channel == StartupChannel::ThirdPartyService && it.hasDenyConfigDacl && !it.isPplProtected) {
+                    std::wstring msg = L"服务「" + it.name + L"」虽然您已是管理员，但厂商在服务 DACL 中设置了\n"
+                                       L"“Everyone 拒绝修改配置 (Deny SERVICE_CHANGE_CONFIG)”防修改锁。\n\n"
+                                       L"是否授权 SysClean 调用 SetServiceObjectSecurity (WRITE_DAC)\n"
+                                       L"移除该自保护拒绝项并切换启动类型？";
+                    if (MessageBoxW(hwnd_, msg.c_str(), L"SysClean — 移除服务防修改 DACL 锁",
+                                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES) {
+                        if (SetStartupItemEnabled(it, wantEnable, err, true)) {
+                            startupStatus_ = (it.enabled ? L"已解锁并启用服务: " : L"已解锁并禁用服务: ") + it.name;
+                        } else {
+                            startupStatus_ = err;
+                        }
+                    } else {
+                        startupStatus_ = L"已取消修改服务 DACL: " + it.name;
+                    }
                 } else {
                     startupStatus_ = err;
                 }
@@ -192,7 +208,7 @@ void MainWindow::DrawStartupSidebar(float h) {
     const SubSpec specs[3] = {
         {StartupSubMode::Autoruns, L"四大自启渠道", startupReport_.startupItems.size()},
         {StartupSubMode::RegistryDoctor, L"右键与注册表排障", startupReport_.doctorItems.size()},
-        {StartupSubMode::Uninstaller, L"强力卸载与占用解锁", startupReport_.installedApps.size()}
+        {StartupSubMode::FileUnlocker, L"文件占用解锁", lockedProcs_.size()}
     };
     for (int i = 0; i < 3; ++i) {
         D2D1_RECT_F card = D2D1::RectF(12.0f, y, kSidebarWidth - 12.0f, y + 54.0f);
@@ -227,7 +243,7 @@ void MainWindow::DrawStartupInspector(float w, float h) {
 
     const wchar_t* title = (startupSub_ == StartupSubMode::Autoruns) ? L"启动项管理（Run / 启动目录 / 计划任务 / 服务）" :
                            (startupSub_ == StartupSubMode::RegistryDoctor) ? L"右键菜单与注册表排障（PATH / 防火墙 / 文件关联）" :
-                           L"已安装软件卸载与占用进程解锁";
+                           L"文件占用进程检测与解锁（Restart Manager）";
     DrawTextLine(title, D2D1::RectF(left + 20.0f, tb.top, w - 180.0f, tb.bottom), fmtTitle_, palette_.textPrimary);
 
     if (startupSub_ == StartupSubMode::RegistryDoctor) {
@@ -259,6 +275,8 @@ void MainWindow::DrawStartupInspector(float w, float h) {
                 float px = row.right - 110.0f;
                 DrawPillBadge(px, row.top + 18.0f, chLabels[static_cast<int>(it.channel)], palette_.accent, palette_.accentSoft, false);
                 if (it.fileMissing) DrawPillBadge(px, row.top + 18.0f, L"目标缺失", palette_.deep, palette_.deepSoft, false);
+                if (it.isPplProtected) DrawPillBadge(px, row.top + 18.0f, L"PPL 内核保护", palette_.locked, palette_.lockedSoft, false);
+                else if (it.hasDenyConfigDacl) DrawPillBadge(px, row.top + 18.0f, L"厂商 DACL 锁", palette_.moderate, palette_.moderateSoft, false);
                 DrawTextLine(it.command, D2D1::RectF(row.left + 14, row.top + 28, row.right - 112, row.top + 46), fmtMono_, palette_.textMuted);
 
                 D2D1_RECT_F tg = D2D1::RectF(row.right - 92, row.top + 14, row.right - 14, row.bottom - 14);
@@ -309,30 +327,13 @@ void MainWindow::DrawStartupInspector(float w, float h) {
                 DrawButton(kb, lp.canTerminate ? L"结束进程" : L"系统保护", false, lp.canTerminate, hoveredHit_ == ki, fmtBadge_, !lp.canTerminate);
                 y += 54.0f;
             }
-            y += 10.0f;
-        }
-
-        size_t maxApps = std::min<size_t>(startupReport_.installedApps.size(), 120);
-        for (size_t i = 0; i < maxApps; ++i) {
-            const auto& app = startupReport_.installedApps[i];
-            D2D1_RECT_F row = D2D1::RectF(left + padX, y, left + padX + cardW, y + 52.0f);
-            if (row.bottom >= view.top - 16 && row.top <= view.bottom + 16) {
-                FillRounded(row, 8.0f, palette_.cardBg);
-                StrokeRounded(row, 8.0f, palette_.border, 1.0f);
-                DrawTextLine(app.displayName, D2D1::RectF(row.left + 14, row.top + 6, row.right - 220, row.top + 26), fmtBodyBold_, palette_.textPrimary);
-                std::wstring meta = (app.publisher.empty() ? L"未知厂商" : app.publisher) +
-                                    (app.displayVersion.empty() ? L"" : (L" · v" + app.displayVersion));
-                DrawTextLine(meta, D2D1::RectF(row.left + 14, row.top + 27, row.right - 220, row.top + 45), fmtCaption_, palette_.textMuted);
-                if (app.estimatedBytes > 0) {
-                    DrawTextLine(FormatBytes(app.estimatedBytes), D2D1::RectF(row.right - 210, row.top, row.right - 108, row.bottom),
-                                 fmtRightBody_, palette_.textSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING);
-                }
-                D2D1_RECT_F ub = D2D1::RectF(row.right - 98, row.top + 12, row.right - 14, row.bottom - 12);
-                int ui = static_cast<int>(hits_.size());
-                hits_.push_back({ub, HitKind::AppUninstallRun, static_cast<int>(i), -1});
-                DrawButton(ub, L"卸载并扫残留", false, false, hoveredHit_ == ui, fmtBadge_);
-            }
-            y += 58.0f;
+        } else {
+            DrawTextLine(L"点击左侧“检测文件占用解锁...”选择被占用的文件或目录",
+                         D2D1::RectF(view.left + 20.0f, view.top + 100.0f, view.right - 20.0f, view.top + 130.0f),
+                         fmtTitle_, palette_.textMuted, DWRITE_TEXT_ALIGNMENT_CENTER);
+            DrawTextLine(L"完整多版本软件卸载与强力删除已升级为顶部独立标签「应用卸载」",
+                         D2D1::RectF(view.left + 20.0f, view.top + 136.0f, view.right - 20.0f, view.top + 162.0f),
+                         fmtCaption_, palette_.accent, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     }
 

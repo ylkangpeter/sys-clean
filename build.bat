@@ -22,11 +22,13 @@ clang++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter ^
   src\engine\engine.cpp ^
   src\engine\space_diff.cpp ^
   src\engine\dup_finder.cpp ^
+  src\engine\app_uninstaller.cpp ^
   src\engine\startup_mgr.cpp ^
   src\engine\security_audit.cpp ^
   src\engine\wsl_manager.cpp ^
   src\engine\self_test.cpp ^
   src\ui\main_window.cpp ^
+  src\ui\tab_uninstaller.cpp ^
   src\ui\tab_startup.cpp ^
   src\ui\tab_security.cpp ^
   src\ui\tab_wsl.cpp ^

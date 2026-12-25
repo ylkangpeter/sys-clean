@@ -2,6 +2,8 @@
 
 #include "sysclean/types.hpp"
 
+#include <windows.h>
+
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -28,6 +30,8 @@ struct StartupItem {
     bool enabled = true;
     bool isRunning = false;
     bool fileMissing = false;
+    bool isPplProtected = false;
+    bool hasDenyConfigDacl = false;
 };
 
 enum class DoctorItemKind : int {
@@ -77,7 +81,11 @@ struct PathSanitizeResult {
 
 StartupMgrReport ScanStartupAndComponents(std::atomic<bool>& cancelFlag);
 std::vector<StartupItem> ScanStartupItems(std::atomic<bool>& cancelFlag);
-bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outError);
+bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outError, bool allowClearSelfDefenseDacl = false);
+
+// Pure Security Descriptor helpers (used by SCM self-defense handler & self-test)
+bool DaclHasServiceConfigDenyAce(PSECURITY_DESCRIPTOR pSd);
+bool BuildSdWithoutServiceConfigDenyAce(PSECURITY_DESCRIPTOR pInputSd, std::vector<BYTE>& outSelfRelativeSd, bool& outModified);
 
 std::vector<RegistryDoctorItem> ScanRegistryDoctor(std::atomic<bool>& cancelFlag);
 bool ToggleContextMenuHandler(RegistryDoctorItem& item, bool enable, std::wstring& outError);

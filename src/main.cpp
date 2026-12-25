@@ -1,3 +1,4 @@
+#include "sysclean/app_uninstaller.hpp"
 #include "sysclean/dup_finder.hpp"
 #include "sysclean/engine.hpp"
 #include "sysclean/security_audit.hpp"
@@ -72,6 +73,7 @@ const char* kHelpText =
     "  SysClean.exe --snapshot [--target=<path>] [--json]\n"
     "  SysClean.exe --diff <old.scsnap> <new.scsnap> [--json]\n"
     "  SysClean.exe --duplicates [--target=<path>] [--json]\n"
+    "  SysClean.exe --apps [--filter=<keyword>] [--json]\n"
     "  SysClean.exe --startup [--json]\n"
     "  SysClean.exe --security-audit [--json]\n"
     "  SysClean.exe --wsl-info [--json]\n"
@@ -102,10 +104,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     bool doSnapshot = false;
     bool doDiff = false;
     bool doDuplicates = false;
+    bool doApps = false;
     bool doStartup = false;
     bool doSecurityAudit = false;
     bool doWslInfo = false;
     std::wstring snapTarget;
+    std::wstring appFilter;
     std::wstring diffOldPath;
     std::wstring diffNewPath;
     std::set<sysclean::CategoryId> filterCats;
@@ -123,6 +127,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         else if (arg == L"--clean") doClean = true;
         else if (arg == L"--snapshot") doSnapshot = true;
         else if (arg == L"--duplicates") doDuplicates = true;
+        else if (arg == L"--apps") doApps = true;
         else if (arg == L"--startup") doStartup = true;
         else if (arg == L"--security-audit") doSecurityAudit = true;
         else if (arg == L"--wsl-info") doWslInfo = true;
@@ -143,6 +148,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         else if (arg == L"--include-moderate") includeModerate = true;
         else if (sysclean::util::StartsWithI(arg, L"--target=")) {
             snapTarget = arg.substr(9);
+        }
+        else if (sysclean::util::StartsWithI(arg, L"--filter=")) {
+            appFilter = arg.substr(9);
         }
         else if (sysclean::util::StartsWithI(arg, L"--category=")) {
             std::string slug = sysclean::util::WideToUtf8(arg.substr(11));
@@ -209,6 +217,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         sysclean::DupScanOptions opts;
         auto rep = sysclean::ScanDuplicatesAndLargeFiles(target, opts, cancel);
         WriteCliUtf8(sysclean::DupReportToJson(rep));
+        return 0;
+    }
+
+    if (doApps) {
+        std::atomic<bool> cancel{false};
+        auto rep = sysclean::ScanAllInstalledApps(cancel);
+        WriteCliUtf8(sysclean::AppInventoryToJson(rep, appFilter));
         return 0;
     }
 

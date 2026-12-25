@@ -19,6 +19,7 @@ struct DuplicateFileItem {
     std::wstring path;
     uint64_t lastModifiedUnix = 0;
     bool isOriginal = false;
+    bool isProgramAsset = false;
     bool selected = false;
 };
 
@@ -44,6 +45,7 @@ struct DupScanOptions {
     uint64_t minFileSizeBytes = 10ULL * 1024 * 1024; // 10 MB default
     size_t maxLargeFiles = 200;
     size_t maxDuplicateGroups = 500;
+    bool excludeProgramDirs = true;
 };
 
 struct DupScanProgress {
@@ -59,6 +61,7 @@ struct DupScanReport {
     std::wstring rootPath;
     uint64_t totalFilesScanned = 0;
     uint64_t hardlinksSkipped = 0;
+    uint64_t protectedDirsSkipped = 0;
     double durationSeconds = 0.0;
     std::vector<LargeFileEntry> topLargeFiles;
     std::vector<DuplicateGroup> duplicateGroups;
@@ -96,6 +99,8 @@ struct LockingProcessInfo {
 };
 
 using DupProgressCallback = std::function<void(const DupScanProgress&)>;
+
+bool IsProgramAssetPath(const std::wstring& fullPath);
 
 DupScanReport ScanDuplicatesAndLargeFiles(
     const std::wstring& rootPath,
