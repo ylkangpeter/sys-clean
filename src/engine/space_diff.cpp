@@ -1,4 +1,5 @@
 #include "sysclean/space_diff.hpp"
+#include "sysclean/wsl_manager.hpp"
 #include "engine/win_utils.hpp"
 
 #include <windows.h>
@@ -429,6 +430,12 @@ std::wstring DefaultSnapshotDirectory() {
 }
 
 std::wstring NormalizeSnapshotRootPath(const std::wstring& path) {
+    if (StartsWithI(Trim(path), L"WSL://")) {
+        std::wstring p = Trim(path);
+        for (wchar_t& c : p) { if (c == L'\\') c = L'/'; }
+        if (p.back() != L'/') p.push_back(L'/');
+        return p;
+    }
     std::wstring norm = NormalizeSlashes(Trim(path));
     if (norm.empty()) return GetSystemDriveRoot();
     if (norm.size() == 2 && iswalpha(norm[0]) && norm[1] == L':') {
@@ -466,6 +473,12 @@ SpaceSnapshot CaptureSpaceSnapshot(
     const SnapshotOptions& opts,
     std::atomic<bool>& cancelFlag,
     SpaceProgressCallback onProgress) {
+    if (StartsWithI(Trim(rootPath), L"WSL://")) {
+        std::wstring rest = Trim(rootPath).substr(6);
+        size_t slash = rest.find_first_of(L"/\\");
+        std::wstring distro = (slash == std::wstring::npos) ? rest : rest.substr(0, slash);
+        return CaptureWslSpaceSnapshot(distro, opts, cancelFlag, onProgress);
+    }
     SpaceSnapshot snap;
     snap.rootPath = NormalizeSnapshotRootPath(rootPath);
     snap.timestampUnix = NowUnixSeconds();

@@ -21,11 +21,19 @@ clang++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter ^
   src\engine\scanners_apps_dev.cpp ^
   src\engine\engine.cpp ^
   src\engine\space_diff.cpp ^
+  src\engine\dup_finder.cpp ^
+  src\engine\startup_mgr.cpp ^
+  src\engine\security_audit.cpp ^
+  src\engine\wsl_manager.cpp ^
   src\engine\self_test.cpp ^
   src\ui\main_window.cpp ^
+  src\ui\tab_startup.cpp ^
+  src\ui\tab_security.cpp ^
+  src\ui\tab_wsl.cpp ^
   build\resource.o ^
   -ld2d1 -ldwrite -ldwmapi -lmsi -lole32 -loleaut32 -luuid ^
   -lshell32 -lshlwapi -ladvapi32 -luxtheme -lcomctl32 -lversion -lgdi32 -luser32 ^
+  -lvirtdisk -ltaskschd -liphlpapi -lws2_32 -lcrypt32 -lwintrust -lnetapi32 -lrstrtmgr -lbcrypt -lwbemuuid ^
   -o build\SysClean.exe
 
 if errorlevel 1 exit /b 1

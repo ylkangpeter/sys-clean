@@ -1,0 +1,191 @@
+#include "ui/main_window.hpp"
+#include "engine/win_utils.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace sysclean::ui {
+
+using namespace util;
+
+namespace {
+constexpr UINT WM_APP_SECURITY_DONE = WM_APP + 106;
+}
+
+void MainWindow::EnsureSecurityInitialized() {
+    if (securityInitialized_) return;
+    securityInitialized_ = true;
+    StartSecurityAudit();
+}
+
+void MainWindow::StartSecurityAudit() {
+    if (securityScanning_) return;
+    if (securityWorker_.joinable()) securityWorker_.join();
+    securityCancel_.store(false);
+    securityScanning_ = true;
+    securityStatus_ = L"正在执行系统限制、Hook DLL、浏览器组织策略、远控与 Root CA 审计...";
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    securityWorker_ = std::thread([this]() {
+        pendingSecurity_ = RunSecurityAudit(securityCancel_);
+        PostMessageW(hwnd_, WM_APP_SECURITY_DONE, 0, 0);
+    });
+}
+
+bool MainWindow::HandleSecurityClick(const HitRect& hit) {
+    switch (hit.kind) {
+        case HitKind::SecurityRefresh:
+            StartSecurityAudit();
+            return true;
+        case HitKind::SecuritySubTab:
+            securitySub_ = static_cast<SecuritySubMode>(hit.indexA);
+            securityScroll_ = 0.0f;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return true;
+        case HitKind::SecurityRemediate:
+            if (hit.indexA >= 0 && hit.indexA < static_cast<int>(securityReport_.findings.size())) {
+                auto& f = securityReport_.findings[hit.indexA];
+                std::wstring backupFile, err;
+                if (RemediateSecurityFinding(f, Engine::DefaultBackupDirectory(), backupFile, err)) {
+                    securityStatus_ = L"已修复/解除: " + f.title + (backupFile.empty() ? L"" : L"（已备份 .reg）");
+                } else {
+                    securityStatus_ = L"无法修复: " + err;
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return true;
+        default:
+            return false;
+    }
+}
+
+void MainWindow::DrawSecurityHeader(float w, float centerLeft, float centerRight) {
+    if (securityScanning_) {
+        DrawTextLine(L"正在体检按键 Hook、浏览器策略与远控驻留...", D2D1::RectF(centerLeft, 24.0f, centerRight, 48.0f), fmtTitle_, palette_.textPrimary);
+        D2D1_RECT_F track = D2D1::RectF(centerLeft, 68.0f, centerRight, 76.0f);
+        FillRounded(track, 4.0f, palette_.trackBg);
+        FillRounded(D2D1::RectF(track.left, track.top, track.left + (track.right - track.left) * 0.65f, track.bottom), 4.0f, palette_.accent);
+    } else {
+        size_t hi = securityReport_.HighRiskCount();
+        Color hc = hi > 0 ? palette_.deep : palette_.safe;
+        std::wstring hero = hi > 0 ? (L"发现 " + std::to_wstring(hi) + L" 项高风险") : L"未见高风险篡改";
+        DrawTextLine(hero, D2D1::RectF(centerLeft, 18.0f, centerRight, 52.0f), fmtHero_, hc);
+        std::wstring gov = securityReport_.governance.IsEnterpriseManaged()
+                               ? L"企业域/MDM 受管设备（策略项只读透明展示）"
+                               : L"个人独立电脑（非系统恶意策略支持备份后解除）";
+        DrawTextLine(gov, D2D1::RectF(centerLeft, 55.0f, centerRight, 76.0f), fmtCaption_, palette_.textSecondary);
+    }
+
+    D2D1_RECT_F cta = D2D1::RectF(w - 22.0f - 192.0f, 22.0f, w - 22.0f, 62.0f);
+    int idx = static_cast<int>(hits_.size());
+    hits_.push_back({cta, HitKind::SecurityRefresh, -1, -1});
+    DrawButton(cta, securityScanning_ ? L"正在体检..." : L"开始安全体检", true, false, hoveredHit_ == idx, fmtCenterBtn_, securityScanning_);
+}
+
+void MainWindow::DrawSecuritySidebar(float h) {
+    D2D1_RECT_F sb = D2D1::RectF(0.0f, kHeaderHeight + 1.0f, kSidebarWidth, h - kStatusBarHeight);
+    brush_->SetColor(palette_.sidebarBg.ToD2D());
+    rt_->FillRectangle(sb, brush_);
+    brush_->SetColor(palette_.divider.ToD2D());
+    rt_->DrawLine(D2D1::Point2F(kSidebarWidth, kHeaderHeight), D2D1::Point2F(kSidebarWidth, h - kStatusBarHeight), brush_, 1.0f);
+
+    float y = kHeaderHeight + 16.0f;
+    // Governance card
+    D2D1_RECT_F gCard = D2D1::RectF(12.0f, y, kSidebarWidth - 12.0f, y + 60.0f);
+    bool ent = securityReport_.governance.IsEnterpriseManaged();
+    FillRounded(gCard, 8.0f, ent ? palette_.accentSoft : palette_.safeSoft);
+    StrokeRounded(gCard, 8.0f, ent ? palette_.accent : palette_.safe, 1.0f);
+    DrawTextLine(ent ? L"企业域 / MDM 受管" : L"个人独立设备", D2D1::RectF(gCard.left + 14, gCard.top + 8, gCard.right - 14, gCard.top + 28),
+                 fmtBodyBold_, ent ? palette_.accent : palette_.safe);
+    DrawTextLine(ent ? L"严格遵循只读审计，不修改企业策略" : L"异常限制支持备份 .reg 后解除",
+                 D2D1::RectF(gCard.left + 14, gCard.top + 30, gCard.right - 14, gCard.top + 50), fmtCaption_, palette_.textSecondary);
+    y += 72.0f;
+
+    struct DimSpec { SecuritySubMode m; AuditDimension d; const wchar_t* title; };
+    const DimSpec dims[3] = {
+        {SecuritySubMode::InputHooks, AuditDimension::InputAndHooks, L"按键、截图与 Hook"},
+        {SecuritySubMode::BrowserOsPolicies, AuditDimension::BrowserAndOsPolicies, L"浏览器与系统限制"},
+        {SecuritySubMode::RemotePersistence, AuditDimension::RemoteCertsAndPersistence, L"远控、根证书与驻留"}
+    };
+    for (int i = 0; i < 3; ++i) {
+        D2D1_RECT_F card = D2D1::RectF(12.0f, y, kSidebarWidth - 12.0f, y + 54.0f);
+        bool active = (securitySub_ == dims[i].m);
+        int idx = static_cast<int>(hits_.size());
+        hits_.push_back({card, HitKind::SecuritySubTab, static_cast<int>(dims[i].m), -1});
+        FillRounded(card, 8.0f, active ? palette_.cardActiveBg : (hoveredHit_ == idx ? palette_.cardHoverBg : palette_.cardBg));
+        if (active) FillRounded(D2D1::RectF(card.left + 2, card.top + 10, card.left + 5.5f, card.bottom - 10), 2.0f, palette_.accent);
+        DrawTextLine(dims[i].title, D2D1::RectF(card.left + 16, card.top + 8, card.right - 56, card.top + 30), fmtBodyBold_, palette_.textPrimary);
+        DrawTextLine(std::to_wstring(securityReport_.CountByDimension(dims[i].d)) + L" 项",
+                     D2D1::RectF(card.right - 64, card.top, card.right - 12, card.bottom),
+                     fmtRightBody_, active ? palette_.accent : palette_.textMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        y += 62.0f;
+    }
+}
+
+void MainWindow::DrawSecurityInspector(float w, float h) {
+    float left = kSidebarWidth + 1.0f;
+    float top = kHeaderHeight + 1.0f;
+    float bottom = h - kStatusBarHeight;
+
+    D2D1_RECT_F tb = D2D1::RectF(left, top, w, top + kToolbarHeight);
+    brush_->SetColor(palette_.windowBg.ToD2D());
+    rt_->FillRectangle(tb, brush_);
+    brush_->SetColor(palette_.divider.ToD2D());
+    rt_->DrawLine(D2D1::Point2F(left, tb.bottom), D2D1::Point2F(w, tb.bottom), brush_, 1.0f);
+
+    AuditDimension activeDim = static_cast<AuditDimension>(static_cast<int>(securitySub_));
+    const wchar_t* title = (securitySub_ == SecuritySubMode::InputHooks) ? L"注入 DLL、全局热键抢占、剪贴板与键位映射" :
+                           (securitySub_ == SecuritySubMode::BrowserOsPolicies) ? L"浏览器“由贵组织管理”、系统限制与 Defender 排除项" :
+                           L"远控服务、活跃外联 TCP、Root CA 证书、PAC/IFEO/WMI";
+    DrawTextLine(title, D2D1::RectF(left + 20.0f, tb.top, w - 20.0f, tb.bottom), fmtTitle_, palette_.textPrimary);
+
+    D2D1_RECT_F view = D2D1::RectF(left, tb.bottom, w, bottom);
+    rt_->PushAxisAlignedClip(view, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+    float padX = 20.0f;
+    float cardW = (w - left) - padX * 2.0f - 8.0f;
+    float startY = view.top + 14.0f;
+    float y = startY - securityScroll_;
+    size_t shown = 0;
+
+    for (size_t i = 0; i < securityReport_.findings.size(); ++i) {
+        const auto& f = securityReport_.findings[i];
+        if (f.dimension != activeDim || f.remediated) continue;
+        ++shown;
+        D2D1_RECT_F row = D2D1::RectF(left + padX, y, left + padX + cardW, y + 60.0f);
+        if (row.bottom >= view.top - 16 && row.top <= view.bottom + 16) {
+            FillRounded(row, 8.0f, palette_.cardBg);
+            StrokeRounded(row, 8.0f, f.risk == AuditRisk::High ? palette_.deep : palette_.border, 1.0f);
+
+            Color fg = f.risk == AuditRisk::High ? palette_.deep : (f.risk == AuditRisk::Notice ? palette_.moderate : palette_.accent);
+            Color bg = f.risk == AuditRisk::High ? palette_.deepSoft : (f.risk == AuditRisk::Notice ? palette_.moderateSoft : palette_.accentSoft);
+            const wchar_t* rLabel = f.risk == AuditRisk::High ? L"高风险" : (f.risk == AuditRisk::Notice ? L"注意" : L"信息");
+
+            float px = row.left + 14.0f;
+            DrawPillBadge(px, row.top + 20.0f, rLabel, fg, bg, true);
+            DrawPillBadge(px, row.top + 20.0f, f.categoryLabel.c_str(), palette_.textSecondary, palette_.lockedSoft, true);
+
+            DrawTextLine(f.title, D2D1::RectF(px + 2.0f, row.top + 8, row.right - 120, row.top + 30), fmtBodyBold_, palette_.textPrimary);
+            DrawTextLine(f.detail.empty() ? f.targetPath : f.detail, D2D1::RectF(row.left + 14, row.top + 34, row.right - 120, row.top + 52),
+                         fmtCaption_, palette_.textMuted);
+
+            if (f.canRemediate) {
+                D2D1_RECT_F rb = D2D1::RectF(row.right - 102, row.top + 16, row.right - 14, row.bottom - 16);
+                int ri = static_cast<int>(hits_.size());
+                hits_.push_back({rb, HitKind::SecurityRemediate, static_cast<int>(i), -1});
+                DrawButton(rb, L"备份并解除", false, false, hoveredHit_ == ri, fmtBadge_);
+            }
+        }
+        y += 66.0f;
+    }
+
+    if (shown == 0 && !securityScanning_) {
+        DrawTextLine(L"当前审计维度未发现异常项目", D2D1::RectF(view.left + 20, view.top + 120, view.right - 20, view.top + 160),
+                     fmtTitle_, palette_.safe, DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+
+    securityContentH_ = (y + securityScroll_) - startY;
+    rt_->PopAxisAlignedClip();
+}
+
+} // namespace sysclean::ui

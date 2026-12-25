@@ -1,5 +1,9 @@
+#include "sysclean/dup_finder.hpp"
 #include "sysclean/engine.hpp"
+#include "sysclean/security_audit.hpp"
 #include "sysclean/space_diff.hpp"
+#include "sysclean/startup_mgr.hpp"
+#include "sysclean/wsl_manager.hpp"
 #include "engine/win_utils.hpp"
 #include "ui/main_window.hpp"
 
@@ -67,6 +71,10 @@ const char* kHelpText =
     "  SysClean.exe --clean [--dry-run] [--recycle] [--include-moderate] [--json] [--category=<slug>]\n"
     "  SysClean.exe --snapshot [--target=<path>] [--json]\n"
     "  SysClean.exe --diff <old.scsnap> <new.scsnap> [--json]\n"
+    "  SysClean.exe --duplicates [--target=<path>] [--json]\n"
+    "  SysClean.exe --startup [--json]\n"
+    "  SysClean.exe --security-audit [--json]\n"
+    "  SysClean.exe --wsl-info [--json]\n"
     "  SysClean.exe --self-test           Run isolated sandbox verification suite\n"
     "  SysClean.exe --smoke-ui            Verify Direct2D/DirectWrite dark+light rendering\n"
     "  SysClean.exe --allow-non-admin     Allow non-elevated CLI run (for diagnostics)\n"
@@ -93,6 +101,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     bool allowNonAdmin = false;
     bool doSnapshot = false;
     bool doDiff = false;
+    bool doDuplicates = false;
+    bool doStartup = false;
+    bool doSecurityAudit = false;
+    bool doWslInfo = false;
     std::wstring snapTarget;
     std::wstring diffOldPath;
     std::wstring diffNewPath;
@@ -110,6 +122,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         if (arg == L"--scan") doScan = true;
         else if (arg == L"--clean") doClean = true;
         else if (arg == L"--snapshot") doSnapshot = true;
+        else if (arg == L"--duplicates") doDuplicates = true;
+        else if (arg == L"--startup") doStartup = true;
+        else if (arg == L"--security-audit") doSecurityAudit = true;
+        else if (arg == L"--wsl-info") doWslInfo = true;
         else if (arg == L"--diff") {
             doDiff = true;
             if (i + 2 < argc && argv) {
@@ -185,6 +201,36 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         int rc = sysclean::RunSelfTest(&log);
         WriteCliUtf8(log);
         return rc;
+    }
+
+    if (doDuplicates) {
+        std::wstring target = snapTarget.empty() ? sysclean::util::GetSystemDriveRoot() : snapTarget;
+        std::atomic<bool> cancel{false};
+        sysclean::DupScanOptions opts;
+        auto rep = sysclean::ScanDuplicatesAndLargeFiles(target, opts, cancel);
+        WriteCliUtf8(sysclean::DupReportToJson(rep));
+        return 0;
+    }
+
+    if (doStartup) {
+        std::atomic<bool> cancel{false};
+        auto rep = sysclean::ScanStartupAndComponents(cancel);
+        WriteCliUtf8(sysclean::StartupMgrReportToJson(rep));
+        return 0;
+    }
+
+    if (doSecurityAudit) {
+        std::atomic<bool> cancel{false};
+        auto rep = sysclean::RunSecurityAudit(cancel);
+        WriteCliUtf8(sysclean::SecurityAuditToJson(rep));
+        return 0;
+    }
+
+    if (doWslInfo) {
+        std::atomic<bool> cancel{false};
+        auto rep = sysclean::GatherWslInfoReport(L"", cancel);
+        WriteCliUtf8(sysclean::WslInfoReportToJson(rep));
+        return 0;
     }
 
     if (doSnapshot) {

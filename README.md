@@ -1,56 +1,58 @@
-# SysClean — Windows 原生深度系统清理模块
+# SysClean v2.0 — Windows + WSL 原生深度系统维护套件
 
-基于 **C++20 + Win32 + COM + MSI + Direct2D + DirectWrite + DWM** 构建的纯原生、零运行时依赖 Windows 深度系统清理工具与可复用清理引擎。
+基于 **C++20 + Win32 + COM + MSI + CNG + VirtDisk + WMI + Direct2D + DirectWrite + DWM** 构建的纯原生、零第三方运行时依赖单文件维护工具（约 3 MB）。
 
-## 核心特性
+## 五大核心模块（顶部五标签页）
 
-1. **纯原生单文件 EXE**：静态链接 C++ 运行时，仅依赖 Windows 系统自带 DLL（`KERNEL32`/`USER32`/`d2d1`/`dwrite`/`dwmapi`/`msi`/`ole32`/`SHELL32` 等）。
-2. **现代简约 Fluent UI**：硬件加速 Direct2D + DirectWrite 渲染，`PerMonitorV2` DPI 自适应，原生 DWM 圆角与标题栏同步，支持浅色 / 深色主题切换、7 色空间占比条、分类分组列表、`Ctrl+F` 实时关键字搜索过滤、分类/规则/条目三级多选与 `Shift+点击` 连续多选、实时扫描/清理进度面板、清理完成摘要保留未选条目及一键打开所在目录。
-3. **七大深度清理维度**：
-   - **系统临时与缓存 (`sys_temp`)**：用户/系统临时文件（1 小时年龄保护）、未锁定缩略图/图标缓存、GPU 着色器缓存、旧 Prefetch、回收站。
-   - **Windows 深层空间 (`win_deep`)**：Windows Update 下载缓存、传递优化缓存、崩溃转储与旧 CBS/DISM 日志、原生 `msi.dll` + 注册表双校验孤立 `Windows\Installer` 安装包、`Windows.old`、WinSxS (`DISM`)、`hiberfil.sys` (`powercfg`)。
-   - **安装残留与孤立配置 (`install_leftovers`)**：Program Files 无可执行组件空壳残留目录、30 天未活动且未匹配已安装软件的孤立 `AppData`/`ProgramData` 配置、InstallShield 孤立 `{GUID}` 缓存与解压临时目录。
-   - **残留注册表与配置项 (`registry_leftovers`)**：失效卸载项、死链 `App Paths`、失效开机启动项、陈旧 `MuiCache`/`AppCompatFlags`、空置 `HKCU\Software` 分支。**清理前自动导出 UTF-16LE `.reg` 备份至 `%LOCALAPPDATA%\SysClean\Backups\`。**
-   - **无效快捷方式 (`broken_shortcuts`)**：通过 COM `IShellLinkW` + `IShellLinkDataList` 校验，自动跳过 Office/MSI 广告快捷方式、UWP 虚拟 PIDL、网络路径与可移动磁盘目标。
-   - **浏览器与软件缓存 (`app_caches`)**：Edge / Chrome / Brave / Firefox / VS Code / Teams / Electron / 腾讯客户端纯缓存与日志，100% 保留登录态、历史记录、书签与聊天记录。
-   - **开发与包管理缓存 (`dev_caches`)**：WinGet、pip、npm、NuGet、Yarn、Cargo `.crate`、Go 编译缓存与 JetBrains 日志。
-4. **空间快照与增减比对（双标签页）**：
-   - 支持对任意固定磁盘（默认 `C:\`）或通过系统原生文件夹选择器指定的目录进行多线程高速快照扫描。
-   - 完整记录目录层级与 `>= 8 MB` 大文件节点，并汇总目录内 `< 8 MB` 零散小文件，保证每一层级字节数 **100% 守恒、零重复计算**。
-   - 历史 `.scsnap` 二进制快照保存在 `%LOCALAPPDATA%\SysClean\Snapshots\`，支持随时切换基准快照进行差分比对。
-   - **根因热点归因**：自动折叠单链透传父目录，直接定位增长最快/减少最多的深层目录，支持面包屑导航、`Backspace` 返回上级、排序切换及一键在资源管理器中定位。
-5. **多重安全防线**：永不穿透 NTFS Junction/Symlink 重解析点、跳过 OneDrive 云端占位符、内置核心厂商与系统目录白名单、基于已安装软件指纹库的防误删索引、清单 **`requireAdministrator`** 强制以管理员权限启动（并带运行时 UAC 兜底提权与拒绝提示）。
+### 1. 深度垃圾清理
+- **系统临时与缓存 (`sys_temp`)**：用户/系统临时文件（1 小时年龄保护）、未锁定缩略图/图标缓存、GPU 着色器缓存、旧 Prefetch、回收站。
+- **Windows 深层空间 (`win_deep`)**：Windows Update 下载缓存、传递优化缓存、崩溃转储与旧 CBS/DISM 日志、原生 `msi.dll` + 注册表双校验孤立 `Windows\Installer` 安装包、`Windows.old`、WinSxS (`DISM`)、`hiberfil.sys` (`powercfg`)。
+- **安装残留与孤立配置 (`install_leftovers`)**：Program Files 空壳残留目录、30 天未活动且未匹配已安装软件的孤立 `AppData`/`ProgramData` 配置、InstallShield 孤立 `{GUID}` 缓存。
+- **残留注册表与配置项 (`registry_leftovers`)**：失效卸载项、死链 `App Paths`、失效开机启动项、陈旧 `MuiCache`/`AppCompatFlags`、空置 `HKCU\Software` 分支。**清理前自动导出 UTF-16LE `.reg` 备份至 `%LOCALAPPDATA%\SysClean\Backups\`。**
+- **无效快捷方式 (`broken_shortcuts`)**：COM `IShellLinkW` + `IShellLinkDataList` 校验，排除 Office/MSI 广告快捷方式、UWP 虚拟 PIDL、网络与可移动磁盘目标。
+- **浏览器与软件缓存 (`app_caches`)**：Edge / Chrome / Brave / Firefox / VS Code / Teams / Electron / 腾讯客户端纯缓存与日志，保留登录态、历史记录与聊天记录。
+- **开发与包管理缓存 (`dev_caches`)**：WinGet、pip、npm、NuGet、Yarn、Cargo `.crate`、Go 编译缓存与 JetBrains 日志。
+- 支持 `Ctrl+F` 实时关键字搜索过滤、三级联动三态复选框、`Shift+点击` 连续区间多选与流式实时进度。
 
-## 构建
+### 2. 空间分析与去重
+- **目录快照与增减比对**：支持 Windows 任意固定磁盘、指定文件夹及 **`WSL: <Distro>`** 内部 Linux 根分区（`du -B1 -x`）快照（`.scsnap` 二进制格式，每层字节 100% 守恒），自动折叠透传父目录定位增长/缩减最快的根因热点，支持逐层下钻与面包屑导航。
+- **大文件与精准重复文件去重**：**三级漏斗去重**（大小筛选 -> 首尾 64 KB 指纹 -> Windows CNG `bcrypt.dll` SHA-256），自动排除 NTFS 硬链接（`GetFileInformationByHandle`），每组默认保留最早一份原始文件。
 
-需要 LLVM-MinGW (`clang++` + `windres`)：
+### 3. 自启与组件治理
+- **四大自启渠道**：注册表 `Run` + 启动文件夹（通过 `StartupApproved` 与任务管理器 100% 同步）、第三方计划任务（`ITaskService`）、第三方自启服务（`SCM`）。
+- **右键菜单与注册表排障**：`ContextMenuHandlers` 死链 DLL 检测与可逆启用/禁用、环境变量 `PATH` 死路径/重复项净化、防火墙死链规则与损坏文件关联修复（全部自动 `.reg` 备份）。
+- **强力卸载与占用解锁**：官方卸载后定向追杀残留目录；内置 **Restart Manager (`Rstrtmgr.dll`)** 占用进程检测与安全结束。
+
+### 4. 限制与安全体检
+- **合规红线**：自动检测企业域/MDM 托管状态（`NetGetJoinInformation` + `Enrollments`）；企业受管设备只读透明展示，个人独立电脑异常策略支持备份 `.reg` 后解除；绝不强行摘钩或绕过 DRM/`SetWindowDisplayAffinity`。
+- **按键、截图与 Hook 排查**：本进程加载第三方 DLL 审计（`CreateToolhelp32Snapshot` + `WinVerifyTrust`）、`AppInit_DLLs`、18 组全局热键抢占探测、`.lnk` 隐藏热键清理、`Scancode Map`/`NoWinKeys` 及剪贴板独占进程定位。
+- **浏览器与系统限制**：Chrome/Edge/Brave/Firefox “由贵组织管理”策略翻译与解除、禁用任务管理器/注册表/CMD/自定义 `WUServer` 检查、Windows Defender 排除项只读审计。
+- **远控、根证书与驻留**：RDP/WinRM/第三方远控服务、活跃外部 `ESTABLISHED` TCP 连接（`GetExtendedTcpTable`）、代理/抓包自定义 Root CA 证书审计（`Crypt32.dll`）、PAC 代理脚本 (`AutoConfigURL`)、`IFEO` 映像劫持、WMI 永久事件订阅 (`root\subscription`) 与本地管理员组成员审计。
+
+### 5. WSL 专项管家
+- 零唤醒发现所有 WSL 发行版（读取 `Lxss` 注册表），并排对比 **Linux 内部已用空间 vs Windows `ext4.vhdx` 物理大小与虚胖可回收空间**。
+- **双层启动参数调优**：可视化读写 `%USERPROFILE%\.wslconfig` 与发行版 `/etc/wsl.conf`（保留注释与未知键，自动 `.bak` 备份，Linux 强制 LF 换行）。
+- **内部启动项与耗时**：`systemd` 服务列表 + `systemd-analyze blame` 启动耗时排序，标记 WSL 无需启用的冗余服务并支持一键启停。
+- **内部垃圾清理与虚拟盘压缩**：一键扫描清理远程 IDE（VS Code/Cursor/Antigravity/JetBrains）旧版本服务端（自动保留最新构建）、APT 缓存、`journald` 日志、`/tmp`、Linux 开发缓存与 Docker 可回收空间；提供 GUI 确认后的 `fstrim` + `wsl --shutdown` + 原生 **`VirtDisk.dll` (`CompactVirtualDisk`)** 物理压缩。
+
+## 构建与命令行
 
 ```bat
 build.bat
 ```
 
-产物：`build\SysClean.exe`。
-
-## 使用方式
-
-### 桌面图形界面
-直接双击 `build\SysClean.exe`。
-
-### 命令行与自动化接口
 ```bat
-SysClean.exe --scan --json
-SysClean.exe --scan --category=sys_temp
-SysClean.exe --clean --dry-run --json
-SysClean.exe --clean --include-moderate --recycle
+SysClean.exe --scan [--json] [--category=<slug>]
+SysClean.exe --clean [--dry-run] [--recycle] [--include-moderate] [--json]
 SysClean.exe --snapshot [--target=<path>] [--json]
 SysClean.exe --diff <old.scsnap> <new.scsnap> [--json]
+SysClean.exe --duplicates [--target=<path>] [--json]
+SysClean.exe --startup [--json]
+SysClean.exe --security-audit [--json]
+SysClean.exe --wsl-info [--json]
 SysClean.exe --self-test
 SysClean.exe --smoke-ui
-SysClean.exe --allow-non-admin --scan --category=win_deep
 SysClean.exe --help
 ```
 
-## 模块化集成
-
-- **C++20 引擎**：直接引入 `include/sysclean/engine.hpp` 与 `src/engine/*`（无任何 UI 依赖）。
-- **C-ABI 接口**：`include/sysclean/capi.h` 暴露 `sysclean_scan_json`、`sysclean_clean_json` 与 `sysclean_free_string`，方便外部宿主程序调用。
+> 清单使用 `requireAdministrator` 强制以管理员权限启动（双击自动弹出 UAC 确认）。CLI 诊断可附加 `--allow-non-admin`。
