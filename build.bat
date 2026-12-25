@@ -1,0 +1,32 @@
+@echo off
+setlocal
+if not exist build mkdir build
+taskkill /F /IM SysClean.exe >nul 2>nul
+
+windres res\resource.rc -O coff -o build\resource.o
+if errorlevel 1 exit /b 1
+
+clang++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter ^
+  -finput-charset=UTF-8 -fexec-charset=UTF-8 ^
+  -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 ^
+  -municode -mwindows -static ^
+  -Iinclude -Isrc ^
+  src\main.cpp ^
+  src\engine\win_utils.cpp ^
+  src\engine\installed_index.cpp ^
+  src\engine\scanners_system.cpp ^
+  src\engine\scanners_orphans.cpp ^
+  src\engine\scanners_registry.cpp ^
+  src\engine\scanners_shortcuts.cpp ^
+  src\engine\scanners_apps_dev.cpp ^
+  src\engine\engine.cpp ^
+  src\engine\space_diff.cpp ^
+  src\engine\self_test.cpp ^
+  src\ui\main_window.cpp ^
+  build\resource.o ^
+  -ld2d1 -ldwrite -ldwmapi -lmsi -lole32 -loleaut32 -luuid ^
+  -lshell32 -lshlwapi -ladvapi32 -luxtheme -lcomctl32 -lversion -lgdi32 -luser32 ^
+  -o build\SysClean.exe
+
+if errorlevel 1 exit /b 1
+echo [BUILD] Successfully built build\SysClean.exe
