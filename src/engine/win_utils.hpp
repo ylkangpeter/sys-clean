@@ -1,11 +1,17 @@
 #pragma once
 
+#include "sysclean/dup_finder.hpp"
 #include "sysclean/types.hpp"
 
 #include <windows.h>
 #include <objbase.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <knownfolders.h>
+
+#ifndef TSF_DELETE_RECYCLE_IF_POSSIBLE
+#define TSF_DELETE_RECYCLE_IF_POSSIBLE 0x0080
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -109,6 +115,129 @@ bool DeleteDirectoryContentsFast(
     DeleteStats& stats,
     bool removeRootDir,
     const std::function<void(const std::wstring& currentPath, uint64_t deltaBytes)>& onTick = nullptr);
+
+// Shared IFileOperation (FOFX_RECYCLEONDELETE) recycle-bin helpers with per-item sink verification
+enum class RecycleItemStatus : int {
+    Recycled = 0,
+    SkippedUnsupported = 1,
+    SkippedLocked = 2,
+    Cancelled = 3,
+    Failed = 4
+};
+
+struct RecycleRequest {
+    std::wstring path;
+    uint64_t estimatedBytes = 0;
+};
+
+struct RecycleItemResult {
+    std::wstring path;
+    RecycleItemStatus status = RecycleItemStatus::Failed;
+    uint64_t bytesRecycled = 0;
+    HRESULT hr = E_FAIL;
+};
+
+struct RecycleBatchResult {
+    std::vector<RecycleItemResult> items;
+    uint64_t bytesRecycled = 0;
+    size_t itemsRecycled = 0;
+    size_t itemsSkippedLocked = 0;
+    size_t itemsSkippedUnsupported = 0;
+    size_t errorsCount = 0;
+    bool cancelled = false;
+};
+
+using RecycleExecutorFn = std::function<HRESULT(
+    const std::vector<std::wstring>& paths,
+    const std::atomic<bool>& cancelFlag,
+    const std::function<void(size_t index, HRESULT hr, bool verifiedRecycled)>& onItemVerified)>;
+
+class ScopedRecycleExecutorOverride {
+public:
+    explicit ScopedRecycleExecutorOverride(RecycleExecutorFn fn);
+    ~ScopedRecycleExecutorOverride();
+    ScopedRecycleExecutorOverride(const ScopedRecycleExecutorOverride&) = delete;
+    ScopedRecycleExecutorOverride& operator=(const ScopedRecycleExecutorOverride&) = delete;
+
+private:
+    RecycleExecutorFn fn_;
+    void* prev_ = nullptr;
+};
+
+class RecycleProgressSink final : public IFileOperationProgressSink {
+public:
+    using VerifyFn = std::function<void(size_t index, HRESULT hr, bool verifiedRecycled)>;
+
+    RecycleProgressSink(size_t itemIndex, const std::atomic<bool>& cancelFlag, VerifyFn verifyFn = nullptr);
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override;
+    ULONG STDMETHODCALLTYPE AddRef() override;
+    ULONG STDMETHODCALLTYPE Release() override;
+
+    HRESULT STDMETHODCALLTYPE StartOperations() override;
+    HRESULT STDMETHODCALLTYPE FinishOperations(HRESULT hrResult) override;
+    HRESULT STDMETHODCALLTYPE PreRenameItem(DWORD dwFlags, IShellItem* psiItem, LPCWSTR pszNewName) override;
+    HRESULT STDMETHODCALLTYPE PostRenameItem(DWORD dwFlags, IShellItem* psiItem, LPCWSTR pszNewName, HRESULT hrRename, IShellItem* psiNewlyCreated) override;
+    HRESULT STDMETHODCALLTYPE PreMoveItem(DWORD dwFlags, IShellItem* psiItem, IShellItem* psiDestinationFolder, LPCWSTR pszNewName) override;
+    HRESULT STDMETHODCALLTYPE PostMoveItem(DWORD dwFlags, IShellItem* psiItem, IShellItem* psiDestinationFolder, LPCWSTR pszNewName, HRESULT hrMove, IShellItem* psiNewlyCreated) override;
+    HRESULT STDMETHODCALLTYPE PreCopyItem(DWORD dwFlags, IShellItem* psiItem, IShellItem* psiDestinationFolder, LPCWSTR pszNewName) override;
+    HRESULT STDMETHODCALLTYPE PostCopyItem(DWORD dwFlags, IShellItem* psiItem, IShellItem* psiDestinationFolder, LPCWSTR pszNewName, HRESULT hrCopy, IShellItem* psiNewlyCreated) override;
+    HRESULT STDMETHODCALLTYPE PreDeleteItem(DWORD dwFlags, IShellItem* psiItem) override;
+    HRESULT STDMETHODCALLTYPE PostDeleteItem(DWORD dwFlags, IShellItem* psiItem, HRESULT hrDelete, IShellItem* psiNewlyCreated) override;
+    HRESULT STDMETHODCALLTYPE PreNewItem(DWORD dwFlags, IShellItem* psiDestinationFolder, LPCWSTR pszNewName) override;
+    HRESULT STDMETHODCALLTYPE PostNewItem(DWORD dwFlags, IShellItem* psiDestinationFolder, LPCWSTR pszNewName, LPCWSTR pszTemplateName, DWORD dwFileAttributes, HRESULT hrNew, IShellItem* psiNewItem) override;
+    HRESULT STDMETHODCALLTYPE UpdateProgress(UINT iWorkTotal, UINT iWorkSoFar) override;
+    HRESULT STDMETHODCALLTYPE ResetTimer() override;
+    HRESULT STDMETHODCALLTYPE PauseTimer() override;
+    HRESULT STDMETHODCALLTYPE ResumeTimer() override;
+
+private:
+    LONG refCount_ = 1;
+    size_t itemIndex_ = SIZE_MAX;
+    const std::atomic<bool>& cancelFlag_;
+    VerifyFn verifyFn_;
+};
+
+bool IsPathSupportedForRecycleBin(
+    const std::wstring& path,
+    std::wstring& outShellPath,
+    RecycleItemStatus& outReason,
+    bool checkExistence = true);
+
+RecycleBatchResult RecycleItems(
+    const std::vector<RecycleRequest>& requests,
+    const std::atomic<bool>& cancelFlag,
+    const RecycleExecutorFn& executor = nullptr,
+    const std::function<void(const std::wstring& path, uint64_t deltaRecycledBytes)>& onProgress = nullptr);
+
+RecycleBatchResult RecycleDirectoryImmediateChildren(
+    const std::wstring& rootDir,
+    const std::atomic<bool>& cancelFlag,
+    const RecycleExecutorFn& executor = nullptr,
+    const std::function<void(const std::wstring& path, uint64_t deltaRecycledBytes)>& onProgress = nullptr);
+
+struct DuplicateRecycleResult {
+    uint64_t bytesRecycled = 0;
+    size_t itemsRecycled = 0;
+    size_t itemsSkippedLocked = 0;
+    size_t itemsSkippedUnsupported = 0;
+    size_t errorsCount = 0;
+    bool cancelled = false;
+};
+
+DuplicateRecycleResult RecycleDuplicateSelections(
+    DupScanReport& report,
+    const std::atomic<bool>& cancelFlag,
+    const RecycleExecutorFn& executor = nullptr);
+
+using EmptyRecycleBinFn = std::function<HRESULT()>;
+
+bool QueryRecycleBinStats(uint64_t& outBytes, uint64_t& outItems);
+bool EmptyRecycleBinSafe(
+    bool useRecycleBinMode,
+    uint64_t& outBytesFreed,
+    std::wstring& outError,
+    const EmptyRecycleBinFn& emptyFn = nullptr);
 
 // JSON serialization helper
 std::string JsonEscape(std::string_view s);

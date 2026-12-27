@@ -214,9 +214,13 @@ struct CleanOptions {
 
 struct CleanReport {
     uint64_t bytesFreed = 0;
+    uint64_t bytesRecycled = 0;
     size_t itemsCleaned = 0;
+    size_t itemsRecycled = 0;
     size_t itemsSkippedLocked = 0;
+    size_t itemsSkippedUnsupported = 0;
     size_t errorsCount = 0;
+    bool cancelled = false;
     double durationSeconds = 0.0;
     std::wstring registryBackupFile;
     std::vector<std::wstring> notes;

@@ -519,13 +519,31 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 report_.driveFreeBytes = avail.QuadPart;
                 report_.driveTotalBytes = total.QuadPart;
             }
-            wchar_t buf[256] = {};
-            swprintf(buf, 256, L"清理完成 · 释放 %s · 成功 %s 项 · 跳过占用 %s 项 · 剩余待选 %s 项",
-                     FormatBytes(lastClean_.bytesFreed).c_str(),
-                     FormatCount(lastClean_.itemsCleaned).c_str(),
-                     FormatCount(lastClean_.itemsSkippedLocked).c_str(),
-                     FormatCount(report_.TotalDiscoveredItems()).c_str());
-            statusText_ = buf;
+            bool hasIssues = (lastClean_.errorsCount > 0 ||
+                              lastClean_.itemsSkippedLocked > 0 ||
+                              lastClean_.itemsSkippedUnsupported > 0);
+            std::wstring st = lastClean_.cancelled
+                                  ? L"清理已取消"
+                                  : (hasIssues ? L"清理部分完成" : L"清理完成");
+            if (lastClean_.bytesFreed > 0 || lastClean_.itemsCleaned > 0) {
+                st += L" · 释放 " + FormatBytes(lastClean_.bytesFreed) +
+                      L" (" + FormatCount(lastClean_.itemsCleaned) + L" 项)";
+            }
+            if (lastClean_.bytesRecycled > 0 || lastClean_.itemsRecycled > 0) {
+                st += L" · 移入回收站 " + FormatBytes(lastClean_.bytesRecycled) +
+                      L" (" + FormatCount(lastClean_.itemsRecycled) + L" 项)";
+            }
+            if (lastClean_.itemsSkippedLocked > 0) {
+                st += L" · 跳过占用 " + FormatCount(lastClean_.itemsSkippedLocked) + L" 项";
+            }
+            if (lastClean_.itemsSkippedUnsupported > 0) {
+                st += L" · 不支持/超长路径 " + FormatCount(lastClean_.itemsSkippedUnsupported) + L" 项";
+            }
+            if (lastClean_.errorsCount > 0) {
+                st += L" · 错误 " + FormatCount(lastClean_.errorsCount) + L" 项";
+            }
+            st += L" · 剩余待选 " + FormatCount(report_.TotalDiscoveredItems()) + L" 项";
+            statusText_ = std::move(st);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -1035,6 +1053,9 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             useRecycleBin_ = !useRecycleBin_;
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
+        case HitKind::EmptyRecycleBinButton:
+            EmptyRecycleBinExplicit();
+            break;
         case HitKind::BackupButton:
         case HitKind::StatusBackupLink: {
             std::wstring dir = Engine::DefaultBackupDirectory();
@@ -1224,10 +1245,11 @@ void MainWindow::StartClean() {
 
     bool hasModOrDeep = report_.HasSelectedRisk(RiskLevel::Moderate);
     if (hasModOrDeep) {
-        std::wstring msg = L"即将清理 " + FormatCount(selCount) + L" 项（预计释放 " +
+        std::wstring msg = L"即将清理 " + FormatCount(selCount) +
+                           (useRecycleBin_ ? L" 项（预计移入回收站 " : L" 项（预计释放 ") +
                            FormatBytes(report_.TotalSelectedBytes()) + L"）。\n\n" +
                            L"当前勾选包含“建议确认”或“系统深层”条目。\n" +
-                           (useRecycleBin_ ? L"• 文件删除模式：移至回收站（可恢复）\n" : L"• 文件删除模式：永久快速清理\n") +
+                           (useRecycleBin_ ? L"• 文件删除模式：移至回收站（可恢复，不直接释放磁盘空间）\n" : L"• 文件删除模式：永久快速清理\n") +
                            L"• 注册表保护：删除前自动导出 UTF-16LE .reg 备份\n\n" +
                            L"是否立即执行清理？";
         int ans = MessageBoxW(hwnd_, msg.c_str(), L"SysClean 清理确认", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON1);
@@ -1236,11 +1258,12 @@ void MainWindow::StartClean() {
 
     JoinWorker();
     cancelFlag_.store(false);
+    cleaningUseRecycleBin_ = useRecycleBin_;
     phase_ = AppPhase::Cleaning;
     {
         std::lock_guard<std::mutex> lk(progressMutex_);
         progress_ = {};
-        progress_.phase = L"正在执行深度清理";
+        progress_.phase = useRecycleBin_ ? L"正在移至回收站" : L"正在执行深度清理";
         progress_.currentTarget = L"准备安全备份与清理队列...";
         progress_.progress01 = 0.02;
         progress_.totalCount = selCount;
@@ -1287,6 +1310,64 @@ void MainWindow::RelaunchAsAdmin() {
     if (ShellExecuteExW(&sei)) {
         PostMessageW(hwnd_, WM_CLOSE, 0, 0);
     }
+}
+
+void MainWindow::EmptyRecycleBinExplicit() {
+    if (phase_ == AppPhase::Scanning || phase_ == AppPhase::Cleaning) {
+        return;
+    }
+    if (useRecycleBin_) {
+        statusText_ = L"已拒绝：回收站模式下禁止清空回收站，请先关闭“回收站”开关";
+        MessageBoxW(
+            hwnd_,
+            L"当前已开启“回收站模式（回收站:开）”。\n\n为避免永久清除刚刚或此前回收的文件，系统已拒绝在回收站模式下执行“清空回收站”。\n如需清空回收站，请先将“回收站”切换为关闭状态。",
+            L"SysClean — 已拒绝清空回收站",
+            MB_ICONWARNING | MB_OK);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    uint64_t binBytes = 0;
+    uint64_t binItems = 0;
+    QueryRecycleBinStats(binBytes, binItems);
+    if (binBytes == 0 && binItems == 0) {
+        statusText_ = L"系统回收站当前为空，无需清空";
+        MessageBoxW(hwnd_, L"系统回收站当前为空，没有可清理的项目。", L"SysClean — 清空回收站", MB_ICONINFORMATION | MB_OK);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    std::wstring confirm1 = L"即将永久清空所有固定磁盘的系统回收站。\n\n当前回收站内容：约 " +
+                            FormatBytes(binBytes) + L"（" + FormatCount(static_cast<size_t>(binItems)) +
+                            L" 个项目）。\n\n是否继续进行二次确认？";
+    if (MessageBoxW(hwnd_, confirm1.c_str(), L"SysClean — 清空回收站（确认 1/2）",
+                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) {
+        return;
+    }
+
+    std::wstring confirm2 = L"最终确认：清空后，回收站内的全部 " +
+                            FormatCount(static_cast<size_t>(binItems)) + L" 个项目（约 " +
+                            FormatBytes(binBytes) + L"）将被永久删除且无法恢复！\n\n确定立即清空吗？";
+    if (MessageBoxW(hwnd_, confirm2.c_str(), L"SysClean — 清空回收站（最终确认 2/2）",
+                    MB_ICONEXCLAMATION | MB_YESNO | MB_DEFBUTTON2) != IDYES) {
+        return;
+    }
+
+    uint64_t freedBytes = 0;
+    std::wstring err;
+    if (EmptyRecycleBinSafe(useRecycleBin_, freedBytes, err)) {
+        std::wstring sysRoot = GetSystemDriveRoot();
+        ULARGE_INTEGER avail = {}, total = {};
+        if (GetDiskFreeSpaceExW(sysRoot.c_str(), &avail, &total, nullptr)) {
+            report_.driveFreeBytes = avail.QuadPart;
+            report_.driveTotalBytes = total.QuadPart;
+        }
+        statusText_ = L"已清空系统回收站 · 释放约 " + FormatBytes(freedBytes > 0 ? freedBytes : binBytes);
+    } else {
+        statusText_ = L"清空回收站失败: " + err;
+        MessageBoxW(hwnd_, statusText_.c_str(), L"SysClean — 清空回收站失败", MB_ICONERROR | MB_OK);
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void MainWindow::OpenPathInExplorer(const std::wstring& path, bool selectFile) {
@@ -1643,6 +1724,9 @@ void MainWindow::DrawHeader(float w) {
                      fmtCaption_, isAdmin_ ? palette_.safe : palette_.moderate, DWRITE_TEXT_ALIGNMENT_TRAILING);
         return;
     }
+    float trackRight = std::min(centerRight, w - 312.0f);
+    if (trackRight < centerLeft + 100.0f) trackRight = centerRight;
+
     if (phase_ == AppPhase::Scanning || phase_ == AppPhase::Cleaning) {
         ProgressEvent prog;
         {
@@ -1654,7 +1738,7 @@ void MainWindow::DrawHeader(float w) {
         std::wstring pctStr = std::to_wstring(pctInt) + L"%";
         std::wstring bytesLabel = (phase_ == AppPhase::Scanning)
                                       ? (L"已发现 " + FormatBytes(prog.liveBytes))
-                                      : (L"已释放 " + FormatBytes(prog.liveBytes));
+                                      : ((cleaningUseRecycleBin_ ? L"已移入回收站 " : L"已释放 ") + FormatBytes(prog.liveBytes));
         std::wstring countLabel = prog.totalCount > 0
                                       ? (L" · " + FormatCount(prog.processedCount) + L"/" + FormatCount(prog.totalCount))
                                       : L"";
@@ -1664,7 +1748,7 @@ void MainWindow::DrawHeader(float w) {
         DrawTextLine(bytesLabel + countLabel + L"  ·  " + prog.currentTarget,
                      D2D1::RectF(centerLeft, 48.0f, centerRight, 68.0f), fmtCaption_, palette_.textMuted);
 
-        D2D1_RECT_F track = D2D1::RectF(centerLeft, 78.0f, centerRight, 87.0f);
+        D2D1_RECT_F track = D2D1::RectF(centerLeft, 78.0f, trackRight, 87.0f);
         FillRounded(track, 4.5f, palette_.trackBg);
         float tw = track.right - track.left;
         D2D1_RECT_F bar = D2D1::RectF(track.left, track.top,
@@ -1683,7 +1767,7 @@ void MainWindow::DrawHeader(float w) {
                            FormatCount(report_.TotalSelectedItems()) + L" 项)";
         DrawTextLine(sub, D2D1::RectF(centerLeft, 53.0f, centerRight, 72.0f), fmtCaption_, palette_.textSecondary);
 
-        D2D1_RECT_F track = D2D1::RectF(centerLeft, 81.0f, centerRight, 89.0f);
+        D2D1_RECT_F track = D2D1::RectF(centerLeft, 81.0f, trackRight, 89.0f);
         FillRounded(track, 4.0f, palette_.trackBg);
         uint64_t total = report_.TotalDiscoveredBytes();
         if (total > 0) {
@@ -1701,10 +1785,40 @@ void MainWindow::DrawHeader(float w) {
             }
         }
     } else if (phase_ == AppPhase::Done) {
-        std::wstring hero = L"已释放 " + FormatBytes(lastClean_.bytesFreed);
-        DrawTextLine(hero, D2D1::RectF(centerLeft, 20.0f, centerRight, 54.0f), fmtHero_, palette_.safe);
-        std::wstring sub = L"全部所选项目已清理 · 成功 " + FormatCount(lastClean_.itemsCleaned) + L" 项 · 跳过占用 " +
-                           FormatCount(lastClean_.itemsSkippedLocked) + L" 项";
+        bool hasIssues = (lastClean_.errorsCount > 0 ||
+                          lastClean_.itemsSkippedLocked > 0 ||
+                          lastClean_.itemsSkippedUnsupported > 0);
+        std::wstring hero;
+        if (lastClean_.bytesFreed > 0 && lastClean_.bytesRecycled > 0) {
+            hero = L"释放 " + FormatBytes(lastClean_.bytesFreed) + L" · 回收 " + FormatBytes(lastClean_.bytesRecycled);
+        } else if (lastClean_.bytesRecycled > 0 || lastClean_.itemsRecycled > 0) {
+            hero = L"已移入回收站 " + FormatBytes(lastClean_.bytesRecycled);
+        } else {
+            hero = L"已释放 " + FormatBytes(lastClean_.bytesFreed);
+        }
+        Color heroCol = (lastClean_.cancelled || hasIssues)
+                            ? palette_.moderate
+                            : (lastClean_.bytesFreed > 0 ? palette_.safe : palette_.accent);
+        DrawTextLine(hero, D2D1::RectF(centerLeft, 20.0f, centerRight, 54.0f), fmtHero_, heroCol);
+
+        std::wstring sub = lastClean_.cancelled
+                               ? L"清理已取消"
+                               : (hasIssues ? L"存在未完成或跳过项" : L"所选项目已处理完毕");
+        if (lastClean_.itemsCleaned > 0 || lastClean_.itemsRecycled == 0) {
+            sub += L" · 永久清理 " + FormatCount(lastClean_.itemsCleaned) + L" 项";
+        }
+        if (lastClean_.itemsRecycled > 0) {
+            sub += L" · 移入回收站 " + FormatCount(lastClean_.itemsRecycled) + L" 项";
+        }
+        if (lastClean_.itemsSkippedLocked > 0) {
+            sub += L" · 跳过占用 " + FormatCount(lastClean_.itemsSkippedLocked) + L" 项";
+        }
+        if (lastClean_.itemsSkippedUnsupported > 0) {
+            sub += L" · 不支持 " + FormatCount(lastClean_.itemsSkippedUnsupported) + L" 项";
+        }
+        if (lastClean_.errorsCount > 0) {
+            sub += L" · 错误 " + FormatCount(lastClean_.errorsCount) + L" 项";
+        }
         DrawTextLine(sub, D2D1::RectF(centerLeft, 58.0f, centerRight, 78.0f), fmtCaption_, palette_.textSecondary);
     } else {
         DrawTextLine(L"搜索并分类清理系统缓存、安装残留与无效快捷方式", D2D1::RectF(centerLeft, 32.0f, centerRight, 56.0f), fmtTitle_, palette_.textPrimary);
@@ -1727,9 +1841,9 @@ void MainWindow::DrawHeader(float w) {
             ctaLabel = L"请勾选清理项";
             ctaDisabled = true;
         } else if (selBytes > 0) {
-            ctaLabel = L"立即清理 (" + FormatBytes(selBytes) + L")";
+            ctaLabel = (useRecycleBin_ ? L"移入回收站 (" : L"立即清理 (") + FormatBytes(selBytes) + L")";
         } else {
-            ctaLabel = L"立即清理 (" + FormatCount(selCount) + L" 项)";
+            ctaLabel = (useRecycleBin_ ? L"移入回收站 (" : L"立即清理 (") + FormatCount(selCount) + L" 项)";
         }
     } else if (phase_ == AppPhase::Done || (phase_ == AppPhase::Ready && report_.rules.empty())) {
         ctaLabel = L"重新搜索扫描";
@@ -1746,18 +1860,25 @@ void MainWindow::DrawHeader(float w) {
     D2D1_RECT_F themeBtn = D2D1::RectF(utilRight - 28.0f, 74.0f, utilRight, 100.0f);
     D2D1_RECT_F backupBtn = D2D1::RectF(themeBtn.left - 40.0f, 74.0f, themeBtn.left - 5.0f, 100.0f);
     D2D1_RECT_F recycleBtn = D2D1::RectF(backupBtn.left - 76.0f, 74.0f, backupBtn.left - 5.0f, 100.0f);
+    D2D1_RECT_F emptyBinBtn = D2D1::RectF(recycleBtn.left - 77.0f, 74.0f, recycleBtn.left - 5.0f, 100.0f);
 
     int thmIdx = static_cast<int>(hits_.size()); hits_.push_back({themeBtn, HitKind::ThemeToggle, -1, -1});
     int bkpIdx = static_cast<int>(hits_.size()); hits_.push_back({backupBtn, HitKind::BackupButton, -1, -1});
     int recIdx = static_cast<int>(hits_.size()); hits_.push_back({recycleBtn, HitKind::RecycleToggle, -1, -1});
+    int empIdx = -1;
+    if (!isBusy) {
+        empIdx = static_cast<int>(hits_.size());
+        hits_.push_back({emptyBinBtn, HitKind::EmptyRecycleBinButton, -1, -1});
+    }
 
     if (phase_ == AppPhase::Ready && !report_.rules.empty()) {
-        D2D1_RECT_F rescanBtn = D2D1::RectF(recycleBtn.left - 52.0f, 74.0f, recycleBtn.left - 5.0f, 100.0f);
+        D2D1_RECT_F rescanBtn = D2D1::RectF(emptyBinBtn.left - 57.0f, 74.0f, emptyBinBtn.left - 5.0f, 100.0f);
         int rsIdx = static_cast<int>(hits_.size());
         hits_.push_back({rescanBtn, HitKind::RescanButton, -1, -1});
         DrawButton(rescanBtn, L"↻ 重扫", false, false, hoveredHit_ == rsIdx, fmtBadge_);
     }
 
+    DrawButton(emptyBinBtn, L"清空回收站", false, false, empIdx >= 0 && hoveredHit_ == empIdx, fmtBadge_, isBusy || useRecycleBin_);
     DrawButton(recycleBtn, useRecycleBin_ ? L"回收站:开" : L"回收站:关", false, false, hoveredHit_ == recIdx, fmtBadge_);
     DrawButton(backupBtn, L"备份", false, false, hoveredHit_ == bkpIdx, fmtBadge_);
     DrawButton(themeBtn, palette_.isDark ? L"☀" : L"☾", false, false, hoveredHit_ == thmIdx, fmtBadge_);
@@ -1907,18 +2028,19 @@ void MainWindow::DrawCleanProgressCard(const D2D1_RECT_F& view, const ProgressEv
 
     double pct = std::clamp(prog.progress01, 0.0, 1.0);
     std::wstring pctStr = std::to_wstring(static_cast<int>(pct * 100.0 + 0.5)) + L"%";
+    Color progColor = cleaningUseRecycleBin_ ? palette_.accent : palette_.safe;
     DrawTextLine(pctStr, D2D1::RectF(card.left + 26.0f, card.top + 20.0f, card.left + 130.0f, card.top + 60.0f),
-                 fmtHero_, palette_.safe);
-    DrawTextLine(L"已释放 " + FormatBytes(prog.liveBytes),
-                 D2D1::RectF(card.right - 220.0f, card.top + 24.0f, card.right - 26.0f, card.top + 56.0f),
-                 fmtTitle_, palette_.safe, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                 fmtHero_, progColor);
+    DrawTextLine((cleaningUseRecycleBin_ ? L"已移入回收站 " : L"已释放 ") + FormatBytes(prog.liveBytes),
+                 D2D1::RectF(card.right - 260.0f, card.top + 24.0f, card.right - 26.0f, card.top + 56.0f),
+                 fmtTitle_, progColor, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
     D2D1_RECT_F track = D2D1::RectF(card.left + 26.0f, card.top + 72.0f, card.right - 26.0f, card.top + 84.0f);
     FillRounded(track, 6.0f, palette_.trackBg);
     float tw = track.right - track.left;
     D2D1_RECT_F bar = D2D1::RectF(track.left, track.top,
                                   track.left + static_cast<float>(tw * std::max(0.03, pct)), track.bottom);
-    FillRounded(bar, 6.0f, palette_.safe);
+    FillRounded(bar, 6.0f, progColor);
     float sweepSpan = std::max(40.0f, bar.right - bar.left);
     float sweepX = track.left + std::fmod(animPhase_ * 160.0f, sweepSpan);
     D2D1_RECT_F glow = D2D1::RectF(sweepX, track.top, std::min(bar.right, sweepX + 64.0f), track.bottom);
@@ -2213,17 +2335,56 @@ void MainWindow::DrawInspector(float w, float h) {
 
     // Post-clean summary banner
     if (hasCleanSummary_) {
+        bool hasIssues = (lastClean_.errorsCount > 0 ||
+                          lastClean_.itemsSkippedLocked > 0 ||
+                          lastClean_.itemsSkippedUnsupported > 0);
+        Color bannerBg = (lastClean_.cancelled || hasIssues) ? palette_.moderateSoft : palette_.safeSoft;
+        Color bannerFg = (lastClean_.cancelled || hasIssues) ? palette_.moderate : palette_.safe;
+
         D2D1_RECT_F banner = D2D1::RectF(left + padX, y, left + padX + cardW, y + 60.0f);
-        FillRounded(banner, 10.0f, palette_.safeSoft);
-        StrokeRounded(banner, 10.0f, palette_.safe, 1.0f);
-        std::wstring summary = L"✓ 本次清理完成：共释放 " + FormatBytes(lastClean_.bytesFreed) +
-                               L"（成功 " + FormatCount(lastClean_.itemsCleaned) + L" 项，跳过占用 " +
-                               FormatCount(lastClean_.itemsSkippedLocked) + L" 项）";
+        FillRounded(banner, 10.0f, bannerBg);
+        StrokeRounded(banner, 10.0f, bannerFg, 1.0f);
+
+        std::wstring summary = lastClean_.cancelled
+                                   ? L"⚠ 本次清理已取消："
+                                   : (hasIssues ? L"⚠ 本次清理部分完成：" : L"✓ 本次清理完成：");
+        bool addedMetric = false;
+        if (lastClean_.bytesFreed > 0 || lastClean_.itemsCleaned > 0) {
+            summary += L"释放 " + FormatBytes(lastClean_.bytesFreed) +
+                       L"（" + FormatCount(lastClean_.itemsCleaned) + L" 项）";
+            addedMetric = true;
+        }
+        if (lastClean_.bytesRecycled > 0 || lastClean_.itemsRecycled > 0) {
+            if (addedMetric) summary += L"，";
+            summary += L"移入回收站 " + FormatBytes(lastClean_.bytesRecycled) +
+                       L"（" + FormatCount(lastClean_.itemsRecycled) + L" 项）";
+            addedMetric = true;
+        }
+        if (!addedMetric) {
+            summary += L"未处理任何项目";
+        }
+        if (lastClean_.itemsSkippedLocked > 0) {
+            summary += L"，跳过占用 " + FormatCount(lastClean_.itemsSkippedLocked) + L" 项";
+        }
+        if (lastClean_.itemsSkippedUnsupported > 0) {
+            summary += L"，不支持/超长路径 " + FormatCount(lastClean_.itemsSkippedUnsupported) + L" 项";
+        }
+        if (lastClean_.errorsCount > 0) {
+            summary += L"，失败 " + FormatCount(lastClean_.errorsCount) + L" 项";
+        }
         DrawTextLine(summary, D2D1::RectF(banner.left + 16.0f, banner.top + 8.0f, banner.right - 170.0f, banner.top + 32.0f),
-                     fmtBodyBold_, palette_.safe);
-        std::wstring subTip = report_.rules.empty()
-                                  ? L"所有已选项目已清理完毕，可点击右上角重新搜索扫描"
-                                  : (L"下方保留其余 " + FormatCount(report_.TotalDiscoveredItems()) + L" 项未清理条目，可继续多选清理");
+                     fmtBodyBold_, bannerFg);
+
+        std::wstring subTip;
+        if (lastClean_.cancelled) {
+            subTip = L"操作已取消，未处理项目已保留在下方列表（共 " + FormatCount(report_.TotalDiscoveredItems()) + L" 项）";
+        } else if (report_.rules.empty() && !hasIssues) {
+            subTip = L"所有已选项目已清理完毕，可点击右上角重新搜索扫描";
+        } else if (hasIssues) {
+            subTip = L"未完成或跳过的条目已保留在下方列表（共 " + FormatCount(report_.TotalDiscoveredItems()) + L" 项），请检查后处理";
+        } else {
+            subTip = L"下方保留其余 " + FormatCount(report_.TotalDiscoveredItems()) + L" 项未清理条目，可继续多选清理";
+        }
         DrawTextLine(subTip, D2D1::RectF(banner.left + 16.0f, banner.top + 32.0f, banner.right - 170.0f, banner.top + 52.0f),
                      fmtCaption_, palette_.textSecondary);
 
@@ -2941,37 +3102,33 @@ void MainWindow::CancelDupScan() {
 void MainWindow::CleanSelectedDuplicates() {
     size_t selCount = dupReport_.TotalSelectedCount();
     if (selCount == 0) return;
-    std::wstring msg = L"即将把选中的 " + std::to_wstring(selCount) + L" 个重复副本移至回收站（预计释放 " +
-                       FormatBytes(dupReport_.TotalSelectedBytes()) + L"）。\n每组最早的原始文件默认保留。是否继续？";
+    std::wstring msg = L"即将把选中的 " + std::to_wstring(selCount) + L" 个重复副本移至回收站（总计 " +
+                       FormatBytes(dupReport_.TotalSelectedBytes()) + L"，移入回收站后需清空回收站才会实际释放磁盘空间）。\n" +
+                       L"每组最早的原始文件默认保留，失败或不支持的项目将保留勾选。是否继续？";
     if (MessageBoxW(hwnd_, msg.c_str(), L"SysClean 重复文件清理", MB_ICONQUESTION | MB_YESNO) != IDYES) return;
 
-    std::wstring multi;
-    for (const auto& g : dupReport_.duplicateGroups) {
-        for (const auto& f : g.files) {
-            if (f.selected && f.path.size() < MAX_PATH - 4) {
-                multi += NormalizeSlashes(f.path);
-                multi.push_back(L'\0');
-            }
-        }
-    }
-    multi.push_back(L'\0');
-    if (multi.size() <= 2) return;
-
-    SHFILEOPSTRUCTW op = {};
-    op.wFunc = FO_DELETE;
-    op.pFrom = multi.c_str();
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
-    if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted) {
-        uint64_t freed = dupReport_.TotalSelectedBytes();
-        for (auto& g : dupReport_.duplicateGroups) {
-            g.files.erase(std::remove_if(g.files.begin(), g.files.end(), [](const DuplicateFileItem& f) { return f.selected; }), g.files.end());
-        }
-        dupReport_.duplicateGroups.erase(
-            std::remove_if(dupReport_.duplicateGroups.begin(), dupReport_.duplicateGroups.end(), [](const DuplicateGroup& g) { return g.files.size() < 2; }),
-            dupReport_.duplicateGroups.end());
-        spaceStatusText_ = L"已将重复副本移至回收站，释放 " + FormatBytes(freed);
+    DuplicateRecycleResult res = RecycleDuplicateSelections(dupReport_, dupCancelFlag_);
+    bool hasIssues = (res.itemsSkippedLocked > 0 || res.itemsSkippedUnsupported > 0 ||
+                      res.errorsCount > 0 || res.cancelled);
+    if (!hasIssues) {
+        spaceStatusText_ = L"已将 " + FormatCount(res.itemsRecycled) + L" 个重复副本移至回收站（" +
+                           FormatBytes(res.bytesRecycled) + L"），清空回收站后将释放对应空间";
     } else {
-        spaceStatusText_ = L"部分重复文件无法移至回收站（可能正被占用）";
+        spaceStatusText_ = L"重复文件移入回收站部分完成：成功 " + FormatCount(res.itemsRecycled) + L" 项（" +
+                           FormatBytes(res.bytesRecycled) + L"）";
+        if (res.itemsSkippedLocked > 0) {
+            spaceStatusText_ += L" · 跳过占用 " + FormatCount(res.itemsSkippedLocked) + L" 项";
+        }
+        if (res.itemsSkippedUnsupported > 0) {
+            spaceStatusText_ += L" · 不支持/超长路径 " + FormatCount(res.itemsSkippedUnsupported) + L" 项";
+        }
+        if (res.errorsCount > 0) {
+            spaceStatusText_ += L" · 失败 " + FormatCount(res.errorsCount) + L" 项";
+        }
+        if (res.cancelled) {
+            spaceStatusText_ += L" · 已取消";
+        }
+        spaceStatusText_ += L"（失败项已保留勾选）";
     }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }

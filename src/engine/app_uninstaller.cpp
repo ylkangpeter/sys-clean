@@ -247,24 +247,449 @@ bool CheckUninstallerBinaryMissing(const std::wstring& cmd, bool isMsi, AppSourc
     return !PathExistsWithWow64Check(exe);
 }
 
+bool IsSafePackageFullName(const std::wstring& pkgId) {
+    if (pkgId.empty() || pkgId.size() > 260) return false;
+    for (wchar_t c : pkgId) {
+        bool ok = (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
+                  (c >= L'0' && c <= L'9') || c == L'.' || c == L'_' ||
+                  c == L'-' || c == L'+' || c == L'~';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+std::wstring EscapePsSingleQuoted(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size() + 4);
+    for (wchar_t c : s) {
+        if (c == L'\'') out += L"''";
+        else out.push_back(c);
+    }
+    return out;
+}
+
+bool HasReparsePointOnSelfOrAncestor(const std::wstring& rawPath, std::wstring& outReparseAt) {
+    outReparseAt.clear();
+    std::wstring cur = TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(rawPath))));
+    if (cur.size() < 3 || !IsFixedLocalPath(cur)) return false;
+    while (cur.size() > 3) {
+        DWORD attrs = GetFileAttributesW(ToLongPath(cur).c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && IsReparsePoint(attrs)) {
+            outReparseAt = cur;
+            return true;
+        }
+        std::wstring parent = GetParentDir(cur);
+        if (parent.empty() || parent == cur) break;
+        cur = parent;
+    }
+    return false;
+}
+
+std::wstring ResolveFinalPathCanonical(const std::wstring& rawPath) {
+    std::wstring clean = TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(rawPath))));
+    if (clean.empty() || !IsFixedLocalPath(clean)) return {};
+    HANDLE h = CreateFileW(
+        ToLongPath(clean).c_str(),
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    wchar_t buf[1024] = {};
+    DWORD len = GetFinalPathNameByHandleW(h, buf, 1024, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(h);
+    if (len == 0 || len >= 1024) return {};
+    std::wstring resolved(buf, len);
+    std::wstring canon = CanonicalKey(resolved);
+    return IsFixedLocalPath(canon) ? canon : std::wstring{};
+}
+
+std::wstring NormalizeRegKeyForCompare(const std::wstring& fullRegPath, bool isWow32) {
+    std::wstring explicitPath = FormatExplicitRegistryPath(fullRegPath, isWow32);
+    if (explicitPath.empty()) return {};
+    HKEY root = nullptr;
+    std::wstring sub;
+    if (!ParseRegistryPath(explicitPath, root, sub)) return {};
+    sub = TrimTrailingSlash(NormalizeSlashes(sub));
+    while (!sub.empty() && sub.front() == L'\\') sub.erase(sub.begin());
+    std::wstring prefix;
+    if (root == HKEY_LOCAL_MACHINE) prefix = L"hklm";
+    else if (root == HKEY_CURRENT_USER) prefix = L"hkcu";
+    else if (root == HKEY_CLASSES_ROOT) prefix = L"hkcr";
+    else if (root == HKEY_USERS) prefix = L"hku";
+    else return {};
+    return prefix + L"\\" + ToLower(sub);
+}
+
+bool RegistryPathsOverlap(const std::wstring& normA, const std::wstring& normB) {
+    if (normA.empty() || normB.empty()) return false;
+    if (normA == normB) return true;
+    return StartsWithI(normB, normA + L"\\") || StartsWithI(normA, normB + L"\\");
+}
+
+bool IsSafeUninstallRegistryPath(const std::wstring& fullRegPath, std::wstring& outReason) {
+    if (fullRegPath.empty()) return true;
+    HKEY root = nullptr;
+    std::wstring sub;
+    if (!ParseRegistryPath(fullRegPath, root, sub)) {
+        outReason = L"无效的注册表路径: " + fullRegPath;
+        return false;
+    }
+    sub = TrimTrailingSlash(NormalizeSlashes(sub));
+    while (!sub.empty() && sub.front() == L'\\') sub.erase(sub.begin());
+    if (sub.find(L'\\') == std::wstring::npos) {
+        outReason = L"受保护的顶层注册表键: " + fullRegPath;
+        return false;
+    }
+    std::wstring lowSub = ToLower(sub);
+    static const wchar_t* kProtectedSubKeys[] = {
+        L"software",
+        L"software\\classes",
+        L"software\\microsoft",
+        L"software\\microsoft\\windows",
+        L"software\\microsoft\\windows\\currentversion",
+        L"software\\microsoft\\windows\\currentversion\\uninstall",
+        L"software\\wow6432node",
+        L"software\\wow6432node\\microsoft",
+        L"software\\wow6432node\\microsoft\\windows",
+        L"software\\wow6432node\\microsoft\\windows\\currentversion",
+        L"software\\wow6432node\\microsoft\\windows\\currentversion\\uninstall",
+        L"software\\microsoft\\windows\\currentversion\\appx",
+        L"software\\microsoft\\windows\\currentversion\\appx\\appxalluserstore",
+        L"software\\microsoft\\windows\\currentversion\\appx\\appxalluserstore\\applications"
+    };
+    for (const wchar_t* pk : kProtectedSubKeys) {
+        if (lowSub == pk) {
+            outReason = L"受保护的公共注册表容器键: " + fullRegPath;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool PathsConflict(const std::wstring& canonA, const std::wstring& canonB, std::wstring& outRelation) {
+    if (canonA.empty() || canonB.empty()) return false;
+    if (canonA == canonB) {
+        outRelation = L"路径完全相同";
+        return true;
+    }
+    std::wstring prefA = (canonA.back() == L'\\') ? canonA : (canonA + L"\\");
+    std::wstring prefB = (canonB.back() == L'\\') ? canonB : (canonB + L"\\");
+    if (StartsWithI(canonB, prefA)) {
+        outRelation = L"目标路径包含其他已安装应用的子目录(父目录冲突)";
+        return true;
+    }
+    if (StartsWithI(canonA, prefB)) {
+        outRelation = L"目标路径位于其他已安装应用目录内(子目录冲突)";
+        return true;
+    }
+    return false;
+}
+
+size_t CountBackslashes(const std::wstring& canon) {
+    size_t slashes = 0;
+    for (wchar_t c : canon) {
+        if (c == L'\\') ++slashes;
+    }
+    return slashes;
+}
+
+bool IsCriticalProcessName(const std::wstring& exePath) {
+    std::wstring exe = ToLower(GetFileName(exePath));
+    static const std::unordered_set<std::wstring> kCritical = {
+        L"csrss.exe", L"smss.exe", L"lsass.exe", L"services.exe",
+        L"wininit.exe", L"winlogon.exe", L"svchost.exe", L"dwm.exe",
+        L"explorer.exe", L"system", L"fontdrvhost.exe", L"sihost.exe"
+    };
+    return kCritical.count(exe) > 0;
+}
+
+bool IsSafeTargetPath(
+    const std::wstring& rawPath,
+    bool isDirectoryTarget,
+    const ForceUninstallHooks* hooks,
+    std::wstring& outReason,
+    bool& outIsReparse) {
+    outIsReparse = false;
+    std::wstring clean = TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(rawPath))));
+    if (clean.empty() || !IsFixedLocalPath(clean)) {
+        outReason = L"目标路径不是有效的本地固定磁盘路径: " + rawPath;
+        return false;
+    }
+
+    if (hooks && hooks->customReparseOrSafetyCheck) {
+        std::wstring hookReason;
+        if (!hooks->customReparseOrSafetyCheck(clean, hookReason)) {
+            outIsReparse = (hookReason.find(L"重解析") != std::wstring::npos ||
+                            hookReason.find(L"reparse") != std::wstring::npos ||
+                            hookReason.find(L"符号链接") != std::wstring::npos);
+            outReason = hookReason.empty() ? (L"安全策略拒绝路径: " + clean) : hookReason;
+            return false;
+        }
+    }
+
+    std::wstring reparseAt;
+    if (HasReparsePointOnSelfOrAncestor(clean, reparseAt)) {
+        outIsReparse = true;
+        outReason = L"检测到重解析点/符号链接/联接点，已中止以防跨目录误删: " + reparseAt;
+        return false;
+    }
+
+    std::wstring canon = CanonicalKey(clean);
+    std::wstring winDir = GetWindowsDir();
+    std::wstring winCanon = winDir.empty() ? L"" : CanonicalKey(winDir);
+    auto checkNotWindowsOrShallow = [&](const std::wstring& c) -> bool {
+        if (c.size() <= 3 || CountBackslashes(c) < 2) {
+            outReason = L"路径层级过浅，拒绝操作根目录或顶层目录: " + clean;
+            return false;
+        }
+        if (!winCanon.empty() && (c == winCanon || StartsWithI(c, winCanon + L"\\"))) {
+            outReason = L"禁止操作 Windows 系统目录内路径: " + clean;
+            return false;
+        }
+        return true;
+    };
+
+    if (!checkNotWindowsOrShallow(canon)) return false;
+
+    std::wstring resolved = ResolveFinalPathCanonical(clean);
+    if (!resolved.empty() && resolved != canon) {
+        if (!checkNotWindowsOrShallow(resolved)) return false;
+        if (isDirectoryTarget && !IsSafeDedicatedAppDir(resolved)) {
+            outReason = L"解析后的真实目录属于受保护路径: " + resolved;
+            return false;
+        }
+    }
+
+    if (isDirectoryTarget) {
+        if (!IsSafeDedicatedAppDir(clean)) {
+            outReason = L"目标目录属于受保护的系统或公共容器目录: " + clean;
+            return false;
+        }
+    } else {
+        if (IsSystemHostBinary(clean) || IsCriticalProcessName(clean)) {
+            outReason = L"禁止删除系统关键可执行文件: " + clean;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CheckNestedReparsePointConflict(
+    const std::wstring& dirPath,
+    const std::vector<std::wstring>& otherCanonPaths,
+    std::wstring& outReason) {
+    if (dirPath.empty() || !IsDirectoryRaw(dirPath)) return false;
+    std::wstring selfCanon = CanonicalKey(dirPath);
+    std::wstring selfPrefix = (selfCanon.back() == L'\\') ? selfCanon : (selfCanon + L"\\");
+    std::wstring winDir = GetWindowsDir();
+    std::wstring winCanon = winDir.empty() ? L"" : CanonicalKey(winDir);
+
+    struct Frame { std::wstring path; int depth; };
+    std::vector<Frame> stack;
+    stack.push_back({dirPath, 0});
+    size_t visited = 0;
+
+    while (!stack.empty() && visited < 1500) {
+        Frame f = std::move(stack.back());
+        stack.pop_back();
+        if (f.depth > 6) continue;
+
+        WIN32_FIND_DATAW wfd = {};
+        FindGuard fg(FindFirstFileW(JoinPath(ToLongPath(f.path), L"*").c_str(), &wfd));
+        if (!fg.valid()) continue;
+
+        do {
+            const wchar_t* n = wfd.cFileName;
+            if (n[0] == L'.' && (n[1] == L'\0' || (n[1] == L'.' && n[2] == L'\0'))) continue;
+            if (++visited >= 1500) break;
+            std::wstring child = JoinPath(f.path, n);
+            if (IsReparsePoint(wfd.dwFileAttributes)) {
+                std::wstring resolved = ResolveFinalPathCanonical(child);
+                if (!resolved.empty()) {
+                    if (!winCanon.empty() && (resolved == winCanon || StartsWithI(resolved, winCanon + L"\\"))) {
+                        outReason = L"目录内包含指向 Windows 系统目录的重解析点: " + child;
+                        return true;
+                    }
+                    std::wstring rel;
+                    for (const auto& op : otherCanonPaths) {
+                        if (PathsConflict(resolved, op, rel)) {
+                            outReason = L"目录内重解析点指向其他应用路径 (" + child + L" -> " + resolved + L")";
+                            return true;
+                        }
+                    }
+                    if (!StartsWithI(resolved, selfPrefix) && resolved != selfCanon && !IsSafeDedicatedAppDir(resolved)) {
+                        outReason = L"目录内包含指向受保护目录的重解析点: " + child;
+                        return true;
+                    }
+                }
+                continue;
+            }
+            if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                stack.push_back({std::move(child), f.depth + 1});
+            }
+        } while (FindNextFileW(fg, &wfd));
+    }
+    return false;
+}
+
+MsixCommandOutcome RunSystemMsixRemove(
+    const InstalledAppInfo& app,
+    uint32_t timeoutMs,
+    std::atomic<bool>& cancelFlag,
+    const ForceUninstallHooks* hooks) {
+    if (hooks && hooks->removeMsixPackage) {
+        return hooks->removeMsixPackage(app, app.isMachineScope, timeoutMs, cancelFlag);
+    }
+
+    MsixCommandOutcome out;
+    if (!IsSafePackageFullName(app.packageId)) {
+        out.stillPresentAfter = true;
+        out.errorMessage = L"MSIX 包完整名称非法或为空: " + app.packageId;
+        return out;
+    }
+
+    auto parsed = ParseMsixFullName(app.packageId);
+    std::wstring escapedFull = EscapePsSingleQuoted(app.packageId);
+    std::wstring scopeFlag = app.isMachineScope ? L"-AllUsers " : L"";
+
+    std::wstring getCmd = L"Get-AppxPackage " + scopeFlag;
+    if (parsed.valid && IsSafePackageFullName(parsed.name)) {
+        getCmd += L"-Name '" + EscapePsSingleQuoted(parsed.name) + L"' ";
+    }
+    getCmd += L"-ErrorAction Stop | Where-Object { $_.PackageFullName -eq '" + escapedFull + L"' }";
+
+    wchar_t sysBuf[MAX_PATH] = {};
+    UINT sysLen = GetSystemDirectoryW(sysBuf, MAX_PATH);
+    if (sysLen == 0 || sysLen >= MAX_PATH) {
+        out.launched = false;
+        out.stillPresentAfter = true;
+        out.errorMessage = L"无法获取 Windows 系统目录路径以定位 PowerShell";
+        return out;
+    }
+    std::wstring psExe = JoinPath(std::wstring(sysBuf, sysLen), L"WindowsPowerShell\\v1.0\\powershell.exe");
+    if (!PathExistsRaw(psExe)) {
+        out.launched = false;
+        out.stillPresentAfter = true;
+        out.errorMessage = L"未找到系统 PowerShell 可执行文件: " + psExe;
+        return out;
+    }
+
+    std::wstring cmd =
+        L"\"" + psExe + L"\" -NoProfile -NonInteractive -WindowStyle Hidden -Command \""
+        L"$ErrorActionPreference = 'Stop'; "
+        L"Remove-AppxPackage " + scopeFlag + L"-Package '" + escapedFull + L"' -ErrorAction Stop; "
+        L"$rem = @(" + getCmd + L"); "
+        L"if ($rem.Count -gt 0) { exit 2 }\"";
+
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(psExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        DWORD err = GetLastError();
+        out.launched = false;
+        out.stillPresentAfter = true;
+        out.errorMessage = L"无法启动系统包管理命令 Remove-AppxPackage，错误码 " + std::to_wstring(err);
+        return out;
+    }
+
+    out.launched = true;
+    ULONGLONG startMs = GetTickCount64();
+    bool waitFailed = false;
+    bool exitCodeReadFailed = false;
+    while (true) {
+        DWORD wait = WaitForSingleObject(pi.hProcess, 100);
+        if (wait == WAIT_OBJECT_0) {
+            DWORD code = 0;
+            if (!GetExitCodeProcess(pi.hProcess, &code)) {
+                exitCodeReadFailed = true;
+                out.exitCode = static_cast<uint32_t>(-1);
+                out.errorMessage = L"无法读取 MSIX 系统包管理器退出码，状态未明（已按失败中止）";
+            } else {
+                out.exitCode = code;
+            }
+            break;
+        }
+        if (wait == WAIT_FAILED) {
+            DWORD werr = GetLastError();
+            waitFailed = true;
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1500);
+            out.exitCode = static_cast<uint32_t>(-1);
+            out.errorMessage = L"等待 MSIX 系统包管理器进程失败，错误码 " + std::to_wstring(werr);
+            break;
+        }
+        if (cancelFlag.load(std::memory_order_relaxed)) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1500);
+            out.cancelled = true;
+            out.exitCode = 1;
+            out.errorMessage = L"MSIX 卸载已取消";
+            break;
+        }
+        if (timeoutMs > 0 && (GetTickCount64() - startMs) >= timeoutMs) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1500);
+            out.timedOut = true;
+            out.exitCode = 1;
+            out.errorMessage = L"MSIX 系统包管理器执行超时（已超过 " + std::to_wstring(timeoutMs / 1000) + L" 秒）";
+            break;
+        }
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    // Fail closed unless Remove-AppxPackage AND Get-AppxPackage verification both exited 0 without errors
+    if (out.cancelled || out.timedOut || waitFailed || exitCodeReadFailed || out.exitCode != 0) {
+        out.stillPresentAfter = true;
+        if (out.errorMessage.empty()) {
+            if (out.exitCode == 2) {
+                out.errorMessage = L"Remove-AppxPackage 已运行，但 Get-AppxPackage 校验发现目标完整包仍存在于指定作用域中";
+            } else {
+                out.errorMessage = L"MSIX 系统包管理器卸载或 Get-AppxPackage 校验失败（退出码 " + std::to_wstring(out.exitCode) + L"）";
+            }
+        }
+    } else {
+        out.stillPresentAfter = false;
+    }
+    return out;
+}
+
 bool CheckAppStillPresent(const InstalledAppInfo& app) {
     if (app.source == AppSourceKind::MsixAppx) {
-        if (!app.installLocation.empty() && IsDirectoryRaw(app.installLocation)) return true;
-        HKEY root = nullptr;
-        std::wstring sub;
-        if (!app.regPath.empty() && ParseRegistryPath(app.regPath, root, sub)) {
-            HKeyGuard h;
-            if (RegOpenKeyExW(root, sub.c_str(), 0, KEY_READ, &h) == ERROR_SUCCESS) return true;
+        if (!app.packageId.empty()) {
+            const std::wstring hkcuPkg =
+                L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\" +
+                app.packageId;
+            HKeyGuard hCu;
+            LSTATUS stCu = RegOpenKeyExW(HKEY_CURRENT_USER, hkcuPkg.c_str(), 0, KEY_READ, &hCu);
+            if (stCu == ERROR_SUCCESS || stCu == ERROR_ACCESS_DENIED) return true;
+            if (app.isMachineScope) {
+                const std::wstring hklmPkg =
+                    L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx\\AppxAllUserStore\\Applications\\" +
+                    app.packageId;
+                HKeyGuard hLm;
+                LSTATUS stLm = RegOpenKeyExW(HKEY_LOCAL_MACHINE, hklmPkg.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hLm);
+                if (stLm == ERROR_SUCCESS || stLm == ERROR_ACCESS_DENIED) return true;
+            }
         }
-        return false;
+        return !app.installLocation.empty() && IsDirectoryRaw(app.installLocation);
     }
     if (!app.regPath.empty()) {
         HKEY root = nullptr;
         std::wstring sub;
         if (ParseRegistryPath(app.regPath, root, sub)) {
             REGSAM wow = app.isWow32 ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
+            if (ToLower(app.regPath).find(L"\\wow6432node\\") != std::wstring::npos) {
+                wow = KEY_WOW64_64KEY;
+            }
             HKeyGuard h;
-            if (RegOpenKeyExW(root, sub.c_str(), 0, KEY_READ | wow, &h) == ERROR_SUCCESS) return true;
+            LSTATUS st = RegOpenKeyExW(root, sub.c_str(), 0, KEY_READ | wow, &h);
+            if (st == ERROR_SUCCESS || st == ERROR_ACCESS_DENIED) return true;
         }
     }
     if (!app.installLocation.empty() && PathExistsRaw(app.installLocation)) {
@@ -298,16 +723,6 @@ void ClearReadOnlyAttributesRecursive(const std::wstring& path, const std::atomi
             ClearReadOnlyAttributesRecursive(child, cancelFlag, depth + 1);
         }
     } while (FindNextFileW(fg, &wfd));
-}
-
-bool IsCriticalProcessName(const std::wstring& exePath) {
-    std::wstring exe = ToLower(GetFileName(exePath));
-    static const std::unordered_set<std::wstring> kCritical = {
-        L"csrss.exe", L"smss.exe", L"lsass.exe", L"services.exe",
-        L"wininit.exe", L"winlogon.exe", L"svchost.exe", L"dwm.exe",
-        L"explorer.exe", L"system", L"fontdrvhost.exe", L"sihost.exe"
-    };
-    return kCritical.count(exe) > 0;
 }
 
 size_t TerminateProcessesFromTarget(const std::wstring& targetPath, bool isSingleFile) {
@@ -460,7 +875,7 @@ void CollectWin32AppsFromHive(
         info.isWow32 = isWow32;
         info.displayName = Trim(displayName);
         info.packageId = keyName;
-        info.regPath = (isMachine ? L"HKLM\\" : L"HKCU\\") + fullSub;
+        info.regPath = FormatExplicitRegistryPath((isMachine ? L"HKLM\\" : L"HKCU\\") + fullSub, isWow32);
         info.uniqueId = std::wstring(isMachine ? L"HKLM:" : L"HKCU:") + (isWow32 ? L"32:" : L"64:") + ToLower(keyName);
 
         std::wstring rawUninst;
@@ -614,17 +1029,17 @@ void CollectMsixApps(const std::atomic<bool>& cancelFlag, std::vector<InstalledA
         size_t dot = parsed.name.find(L'.');
         info.publisher = (dot != std::wstring::npos) ? parsed.name.substr(0, dot) : L"Store / MSIX";
 
-        if (!parsed.pubId.empty() && !localPkgsRoot.empty()) {
+        if (!info.installLocation.empty() && IsDirectoryRaw(info.installLocation)) {
+            TreeStats st = MeasureDirectoryTree(info.installLocation, cancelFlag, 3, 1000);
+            info.estimatedBytes = st.totalBytes;
+        }
+        // Only measure shared family data folder for display fallback; never add to extraPaths to prevent shared family data loss
+        if (info.estimatedBytes == 0 && !parsed.pubId.empty() && !localPkgsRoot.empty()) {
             std::wstring dataDir = JoinPath(localPkgsRoot, parsed.name + L"_" + parsed.pubId);
             if (IsDirectoryRaw(dataDir)) {
-                info.extraPaths.push_back(dataDir);
                 TreeStats st = MeasureDirectoryTree(dataDir, cancelFlag, 4, 1500);
                 info.estimatedBytes = st.totalBytes;
             }
-        }
-        if (info.estimatedBytes == 0 && !info.installLocation.empty() && IsDirectoryRaw(info.installLocation)) {
-            TreeStats st = MeasureDirectoryTree(info.installLocation, cancelFlag, 3, 1000);
-            info.estimatedBytes = st.totalBytes;
         }
         out.push_back(std::move(info));
     };
@@ -822,6 +1237,43 @@ void CollectNpmAndCodexCli(const std::atomic<bool>& cancelFlag, std::vector<Inst
 
 // ---------- Public API ----------
 
+bool HasParseableVersion(const std::wstring& version) {
+    std::wstring t = Trim(version);
+    if (t.empty()) return false;
+    if (StartsWithI(t, L"app-")) t = t.substr(4);
+    else if ((t[0] == L'v' || t[0] == L'V') && t.size() > 1) t = t.substr(1);
+    for (wchar_t c : t) {
+        if (c >= L'0' && c <= L'9') return true;
+    }
+    return false;
+}
+
+std::wstring FormatExplicitRegistryPath(const std::wstring& regPath, bool isWow32) {
+    std::wstring clean = Trim(regPath);
+    if (clean.empty()) return {};
+    HKEY root = nullptr;
+    std::wstring sub;
+    if (!ParseRegistryPath(clean, root, sub)) return clean;
+    sub = TrimTrailingSlash(NormalizeSlashes(sub));
+    while (!sub.empty() && sub.front() == L'\\') sub.erase(sub.begin());
+
+    if (root == HKEY_LOCAL_MACHINE && isWow32) {
+        std::wstring low = ToLower(sub);
+        if (StartsWithI(low, L"software\\") && !StartsWithI(low, L"software\\wow6432node\\") &&
+            low.find(L"\\wow6432node\\") == std::wstring::npos) {
+            sub = L"SOFTWARE\\WOW6432Node\\" + sub.substr(9);
+        }
+    }
+
+    std::wstring hivePrefix;
+    if (root == HKEY_LOCAL_MACHINE) hivePrefix = L"HKLM\\";
+    else if (root == HKEY_CURRENT_USER) hivePrefix = L"HKCU\\";
+    else if (root == HKEY_CLASSES_ROOT) hivePrefix = L"HKCR\\";
+    else if (root == HKEY_USERS) hivePrefix = L"HKU\\";
+    else return clean;
+    return hivePrefix + sub;
+}
+
 int CompareVersionStrings(const std::wstring& a, const std::wstring& b) {
     auto parse = [](const std::wstring& v, std::vector<unsigned long long>& nums, bool& pre) {
         pre = false;
@@ -855,8 +1307,8 @@ bool IsSafeDedicatedAppDir(const std::wstring& path) {
     std::wstring clean = TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(path))));
     if (clean.empty() || !IsFixedLocalPath(clean)) return false;
 
-    DWORD attrs = GetFileAttributesW(ToLongPath(clean).c_str());
-    if (attrs != INVALID_FILE_ATTRIBUTES && IsReparsePoint(attrs)) return false;
+    std::wstring reparseAt;
+    if (HasReparsePointOnSelfOrAncestor(clean, reparseAt)) return false;
 
     // Must not be a drive root (e.g. "C:") or shallow top-level dir like "C:\Users"
     std::wstring canon = CanonicalKey(clean);
@@ -950,12 +1402,14 @@ AppInventoryReport ScanAllInstalledApps(std::atomic<bool>& cancelFlag) {
                 auto it = sigToIdx.find(sig);
                 if (it != sigToIdx.end()) {
                     auto& existing = deduped[it->second];
-                    if (!a.regPath.empty() && !EqualsI(a.regPath, existing.regPath)) {
+                    std::wstring expReg = FormatExplicitRegistryPath(a.regPath, a.isWow32);
+                    std::wstring expExisting = FormatExplicitRegistryPath(existing.regPath, existing.isWow32);
+                    if (!expReg.empty() && !EqualsI(expReg, expExisting)) {
                         bool already = false;
                         for (const auto& er : existing.extraRegPaths) {
-                            if (EqualsI(er, a.regPath)) { already = true; break; }
+                            if (EqualsI(er, expReg)) { already = true; break; }
                         }
-                        if (!already) existing.extraRegPaths.push_back(a.regPath);
+                        if (!already) existing.extraRegPaths.push_back(expReg);
                     }
                     continue;
                 }
@@ -1016,8 +1470,433 @@ AppInventoryReport ScanAllInstalledApps(std::atomic<bool>& cancelFlag) {
     return report;
 }
 
-OfficialUninstallResult RunOfficialUninstall(const InstalledAppInfo& app, std::atomic<bool>& cancelFlag) {
+ForcePreflightResult PreflightForceUninstall(
+    const InstalledAppInfo& app,
+    const std::vector<InstalledAppInfo>& fullInventory,
+    const ForceUninstallHooks* hooks) {
+    ForcePreflightResult pf;
+
+    auto isSelf = [&](const InstalledAppInfo& other) -> bool {
+        if (&other == &app) return true;
+        if (!app.uniqueId.empty() && !other.uniqueId.empty()) {
+            return EqualsI(app.uniqueId, other.uniqueId);
+        }
+        if (app.uniqueId.empty() && other.uniqueId.empty()) {
+            return other.source == app.source &&
+                   EqualsI(other.displayName, app.displayName) &&
+                   EqualsI(other.displayVersion, app.displayVersion) &&
+                   EqualsI(other.packageId, app.packageId) &&
+                   CanonicalKey(other.installLocation) == CanonicalKey(app.installLocation) &&
+                   EqualsI(other.regPath, app.regPath);
+        }
+        return false;
+    };
+
+    if (app.source == AppSourceKind::MsixAppx) {
+        if (!IsSafePackageFullName(app.packageId)) {
+            pf.hasUnsafePath = true;
+            pf.reason = L"MSIX 包完整标识为空或包含非法字符，无法调用系统包管理器";
+            return pf;
+        }
+        for (const auto& other : fullInventory) {
+            if (isSelf(other)) continue;
+            if (other.source == AppSourceKind::MsixAppx && !other.packageId.empty() &&
+                EqualsI(other.packageId, app.packageId)) {
+                pf.hasPathConflict = true;
+                pf.conflictAppId = other.displayName;
+                pf.conflictTarget = other.packageId;
+                pf.reason = L"发现重复的 MSIX 包盘点项「" + other.displayName + L"」，已中止以免误操作";
+                return pf;
+            }
+        }
+        pf.safe = true;
+        return pf;
+    }
+
+    if (app.source == AppSourceKind::Win32Msi && !app.uniqueId.empty()) {
+        auto normalizePathSet = [](const std::vector<std::wstring>& paths) {
+            std::vector<std::wstring> out;
+            out.reserve(paths.size());
+            for (const auto& p : paths) {
+                if (p.empty()) continue;
+                std::wstring clean = TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(p))));
+                if (!clean.empty()) out.push_back(CanonicalKey(clean));
+            }
+            std::sort(out.begin(), out.end());
+            out.erase(std::unique(out.begin(), out.end()), out.end());
+            return out;
+        };
+        auto regKeyOrRaw = [](const std::wstring& r, bool wow32) {
+            if (Trim(r).empty()) return std::wstring{};
+            std::wstring nr = NormalizeRegKeyForCompare(r, wow32);
+            return nr.empty() ? ToLower(Trim(r)) : nr;
+        };
+        auto normalizeRegSet = [&](const std::vector<std::wstring>& regs, bool wow32) {
+            std::vector<std::wstring> out;
+            out.reserve(regs.size());
+            for (const auto& r : regs) {
+                std::wstring k = regKeyOrRaw(r, wow32);
+                if (!k.empty()) out.push_back(std::move(k));
+            }
+            std::sort(out.begin(), out.end());
+            out.erase(std::unique(out.begin(), out.end()), out.end());
+            return out;
+        };
+
+        std::wstring appLocKey = app.installLocation.empty()
+                                     ? L""
+                                     : CanonicalKey(TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(app.installLocation)))));
+        std::wstring appRegKey = regKeyOrRaw(app.regPath, app.isWow32);
+        std::vector<std::wstring> appExtraPaths = normalizePathSet(app.extraPaths);
+        std::vector<std::wstring> appExtraRegs = normalizeRegSet(app.extraRegPaths, app.isWow32);
+
+        for (const auto& other : fullInventory) {
+            if (&other == &app) continue;
+            if (other.uniqueId.empty() || !EqualsI(app.uniqueId, other.uniqueId)) continue;
+
+            std::wstring otherLocKey = other.installLocation.empty()
+                                           ? L""
+                                           : CanonicalKey(TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(other.installLocation)))));
+            std::wstring otherRegKey = regKeyOrRaw(other.regPath, other.isWow32);
+            bool verMismatch = !EqualsI(Trim(other.displayVersion), Trim(app.displayVersion));
+            bool locMismatch = (otherLocKey != appLocKey);
+            bool regMismatch = (otherRegKey != appRegKey);
+            bool extraPathMismatch = (normalizePathSet(other.extraPaths) != appExtraPaths);
+            bool extraRegMismatch = (normalizeRegSet(other.extraRegPaths, other.isWow32) != appExtraRegs);
+
+            if (other.source != app.source || verMismatch || locMismatch || regMismatch ||
+                extraPathMismatch || extraRegMismatch) {
+                pf.hasPathConflict = locMismatch || extraPathMismatch;
+                pf.hasRegistryConflict = regMismatch || extraRegMismatch;
+                pf.hasUnsafePath = (!pf.hasPathConflict && !pf.hasRegistryConflict);
+                pf.conflictAppId = other.displayName;
+                pf.conflictTarget = other.uniqueId;
+                pf.reason = L"实时盘点显示同 ID 的 Win32 应用条目已变更（版本/安装目录/卸载键或附加目标不一致），已拒绝陈旧卸载目标";
+                return pf;
+            }
+        }
+    }
+
+    if (app.installLocation.empty() && app.regPath.empty() && app.extraPaths.empty() && app.extraRegPaths.empty()) {
+        pf.hasUnsafePath = true;
+        pf.reason = L"缺少可清理的安装路径或卸载注册表项";
+        return pf;
+    }
+
+    std::vector<std::wstring> myCanonPaths;
+    auto validateAndCollectPath = [&](const std::wstring& raw, bool expectDir) -> bool {
+        if (raw.empty()) return true;
+        std::wstring reason;
+        bool isRep = false;
+        if (!IsSafeTargetPath(raw, expectDir, hooks, reason, isRep)) {
+            pf.hasReparseConflict = isRep;
+            pf.hasUnsafePath = !isRep;
+            pf.conflictTarget = raw;
+            pf.reason = reason;
+            return false;
+        }
+        std::wstring clean = TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(raw))));
+        myCanonPaths.push_back(CanonicalKey(clean));
+        std::wstring resolved = ResolveFinalPathCanonical(clean);
+        if (!resolved.empty() && resolved != myCanonPaths.back()) {
+            myCanonPaths.push_back(resolved);
+        }
+        return true;
+    };
+
+    if (!validateAndCollectPath(app.installLocation, !app.isSingleFileTarget)) return pf;
+    for (const auto& extra : app.extraPaths) {
+        if (!validateAndCollectPath(extra, IsDirectoryRaw(extra))) return pf;
+    }
+
+    std::vector<std::wstring> myRegs;
+    auto validateAndCollectReg = [&](const std::wstring& rawReg) -> bool {
+        if (rawReg.empty()) return true;
+        std::wstring exp = FormatExplicitRegistryPath(rawReg, app.isWow32);
+        std::wstring reason;
+        if (!IsSafeUninstallRegistryPath(exp, reason)) {
+            pf.hasUnsafePath = true;
+            pf.conflictTarget = exp;
+            pf.reason = reason;
+            return false;
+        }
+        std::wstring norm = NormalizeRegKeyForCompare(exp, app.isWow32);
+        if (norm.empty()) {
+            pf.hasUnsafePath = true;
+            pf.conflictTarget = rawReg;
+            pf.reason = L"无法解析注册表路径: " + rawReg;
+            return false;
+        }
+        myRegs.push_back(norm);
+        return true;
+    };
+
+    if (!validateAndCollectReg(app.regPath)) return pf;
+    for (const auto& er : app.extraRegPaths) {
+        if (!validateAndCollectReg(er)) return pf;
+    }
+
+    std::vector<std::wstring> allOtherCanonPaths;
+    for (const auto& other : fullInventory) {
+        if (isSelf(other)) continue;
+
+        std::vector<std::wstring> otherPaths;
+        auto pushOtherPath = [&](const std::wstring& raw) {
+            if (raw.empty()) return;
+            std::wstring clean = TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(raw))));
+            if (!IsFixedLocalPath(clean)) return;
+            std::wstring ck = CanonicalKey(clean);
+            otherPaths.push_back(ck);
+            allOtherCanonPaths.push_back(ck);
+            std::wstring res = ResolveFinalPathCanonical(clean);
+            if (!res.empty() && res != ck) {
+                otherPaths.push_back(res);
+                allOtherCanonPaths.push_back(res);
+            }
+        };
+
+        pushOtherPath(other.installLocation);
+        for (const auto& ox : other.extraPaths) pushOtherPath(ox);
+
+        for (const auto& mp : myCanonPaths) {
+            for (const auto& op : otherPaths) {
+                std::wstring rel;
+                if (PathsConflict(mp, op, rel)) {
+                    pf.hasPathConflict = true;
+                    pf.conflictAppId = other.displayName;
+                    pf.conflictTarget = op;
+                    pf.reason = rel + L"：与「" + other.displayName + L"」(" + op + L") 冲突";
+                    return pf;
+                }
+            }
+        }
+
+        if (other.source != AppSourceKind::MsixAppx && !myRegs.empty()) {
+            std::vector<std::wstring> otherRegs;
+            auto pushOtherReg = [&](const std::wstring& r) {
+                std::wstring nr = NormalizeRegKeyForCompare(r, other.isWow32);
+                if (!nr.empty()) otherRegs.push_back(nr);
+            };
+            pushOtherReg(other.regPath);
+            for (const auto& oer : other.extraRegPaths) pushOtherReg(oer);
+
+            for (const auto& mr : myRegs) {
+                for (const auto& orReg : otherRegs) {
+                    if (RegistryPathsOverlap(mr, orReg)) {
+                        pf.hasRegistryConflict = true;
+                        pf.conflictAppId = other.displayName;
+                        pf.conflictTarget = orReg;
+                        pf.reason = L"卸载注册表项与「" + other.displayName + L"」重叠: " + orReg;
+                        return pf;
+                    }
+                }
+            }
+        }
+    }
+
+    std::wstring nestedReason;
+    if (!app.installLocation.empty() && !app.isSingleFileTarget &&
+        CheckNestedReparsePointConflict(app.installLocation, allOtherCanonPaths, nestedReason)) {
+        pf.hasReparseConflict = true;
+        pf.conflictTarget = app.installLocation;
+        pf.reason = nestedReason;
+        return pf;
+    }
+    for (const auto& extra : app.extraPaths) {
+        if (!extra.empty() && IsDirectoryRaw(extra) &&
+            CheckNestedReparsePointConflict(extra, allOtherCanonPaths, nestedReason)) {
+            pf.hasReparseConflict = true;
+            pf.conflictTarget = extra;
+            pf.reason = nestedReason;
+            return pf;
+        }
+    }
+
+    pf.safe = true;
+    return pf;
+}
+
+BatchOldVersionPlan PlanBatchVersionsOnly(const std::vector<InstalledAppInfo>& familyMembers) {
+    BatchOldVersionPlan plan;
+    if (familyMembers.empty()) return plan;
+    plan.familyKey = familyMembers[0].familyKey;
+    plan.roles.assign(familyMembers.size(), VersionRole::Unknown);
+
+    for (const auto& m : familyMembers) {
+        if (!HasParseableVersion(m.displayVersion)) continue;
+        if (!plan.hasKnownNewest || CompareVersionStrings(m.displayVersion, plan.newestVersion) > 0) {
+            plan.newestVersion = m.displayVersion;
+            plan.hasKnownNewest = true;
+        }
+    }
+
+    size_t primaryNewestIdx = static_cast<size_t>(-1);
+    if (plan.hasKnownNewest) {
+        for (size_t i = 0; i < familyMembers.size(); ++i) {
+            if (!HasParseableVersion(familyMembers[i].displayVersion)) continue;
+            if (CompareVersionStrings(familyMembers[i].displayVersion, plan.newestVersion) == 0) {
+                if (primaryNewestIdx == static_cast<size_t>(-1) ||
+                    (familyMembers[primaryNewestIdx].source == AppSourceKind::OrphanVersion &&
+                     familyMembers[i].source != AppSourceKind::OrphanVersion)) {
+                    primaryNewestIdx = i;
+                }
+            }
+        }
+    }
+
+    for (size_t i = 0; i < familyMembers.size(); ++i) {
+        const auto& m = familyMembers[i];
+        if (!HasParseableVersion(m.displayVersion) || !plan.hasKnownNewest) {
+            plan.roles[i] = VersionRole::Unknown;
+            plan.guardedIndices.push_back(i);
+            plan.skippedIndices.push_back({i, m.displayName + L": 版本号未知，受保护不自动清理"});
+            continue;
+        }
+
+        int cmp = CompareVersionStrings(m.displayVersion, plan.newestVersion);
+        if (cmp >= 0) {
+            if (i == primaryNewestIdx) {
+                plan.roles[i] = VersionRole::Newest;
+                plan.guardedIndices.push_back(i);
+            } else {
+                plan.roles[i] = VersionRole::TiedNewest;
+                plan.guardedIndices.push_back(i);
+                plan.skippedIndices.push_back({i, m.displayName + L" (v" + m.displayVersion + L"): 与最新版版本并列，受保护不自动清理"});
+            }
+            continue;
+        }
+
+        plan.roles[i] = VersionRole::Older;
+        plan.cleanableIndices.push_back(i);
+    }
+    return plan;
+}
+
+BatchOldVersionPlan PlanBatchOldVersionCleanup(
+    const std::vector<InstalledAppInfo>& familyMembers,
+    const std::vector<InstalledAppInfo>& fullInventory,
+    const ForceUninstallHooks* hooks) {
+    BatchOldVersionPlan plan = PlanBatchVersionsOnly(familyMembers);
+    if (plan.cleanableIndices.empty()) return plan;
+
+    std::vector<size_t> safeIndices;
+    safeIndices.reserve(plan.cleanableIndices.size());
+    for (size_t idx : plan.cleanableIndices) {
+        const auto& m = familyMembers[idx];
+        ForcePreflightResult pf = PreflightForceUninstall(m, fullInventory, hooks);
+        if (!pf.safe) {
+            plan.skippedIndices.push_back({idx, m.displayName + L" (v" + m.displayVersion + L"): " + pf.reason});
+        } else {
+            safeIndices.push_back(idx);
+        }
+    }
+    plan.cleanableIndices = std::move(safeIndices);
+    return plan;
+}
+
+BatchLiveValidationResult ValidateBatchTargetInLiveInventory(
+    const InstalledAppInfo& target,
+    const std::vector<InstalledAppInfo>& plannedBatchTargets,
+    const std::vector<InstalledAppInfo>& liveInventory) {
+    BatchLiveValidationResult out;
+    if (!HasParseableVersion(target.displayVersion)) {
+        out.reason = L"目标版本号未知，受保护跳过";
+        return out;
+    }
+
+    auto matchesIdentity = [](const InstalledAppInfo& a, const InstalledAppInfo& b) -> bool {
+        if (!a.uniqueId.empty() && !b.uniqueId.empty()) {
+            return EqualsI(a.uniqueId, b.uniqueId);
+        }
+        return a.source == b.source &&
+               EqualsI(a.displayName, b.displayName) &&
+               EqualsI(a.displayVersion, b.displayVersion) &&
+               CanonicalKey(a.installLocation) == CanonicalKey(b.installLocation) &&
+               EqualsI(a.regPath, b.regPath);
+    };
+
+    if (target.source == AppSourceKind::Win32Msi) {
+        const InstalledAppInfo* liveSelf = nullptr;
+        for (const auto& entry : liveInventory) {
+            if (!target.uniqueId.empty() && !entry.uniqueId.empty()) {
+                if (EqualsI(target.uniqueId, entry.uniqueId)) {
+                    liveSelf = &entry;
+                    break;
+                }
+            } else if (matchesIdentity(target, entry)) {
+                liveSelf = &entry;
+                break;
+            }
+        }
+        if (!liveSelf) {
+            out.reason = L"实时盘点中未找到该 Win32 条目（可能已被卸载或替换），已跳过";
+            return out;
+        }
+        if (!EqualsI(liveSelf->displayVersion, target.displayVersion) ||
+            CanonicalKey(liveSelf->installLocation) != CanonicalKey(target.installLocation) ||
+            NormalizeRegKeyForCompare(liveSelf->regPath, liveSelf->isWow32) !=
+                NormalizeRegKeyForCompare(target.regPath, target.isWow32)) {
+            out.reason = L"实时盘点显示该 Win32 条目的版本或安装路径已变更，已跳过陈旧条目";
+            return out;
+        }
+    }
+
+    bool hasNewerRetained = false;
+    for (const auto& entry : liveInventory) {
+        if (entry.familyKey != target.familyKey) continue;
+        bool inBatch = false;
+        for (const auto& b : plannedBatchTargets) {
+            if (matchesIdentity(entry, b)) {
+                inBatch = true;
+                break;
+            }
+        }
+        if (inBatch) continue;
+        if (!HasParseableVersion(entry.displayVersion)) continue;
+        if (CompareVersionStrings(entry.displayVersion, target.displayVersion) > 0) {
+            hasNewerRetained = true;
+            break;
+        }
+    }
+
+    if (!hasNewerRetained) {
+        out.reason = L"实时盘点中已无更的新保留版本，当前版本不再满足旧版清理条件，已保护跳过";
+        return out;
+    }
+
+    out.valid = true;
+    return out;
+}
+
+OfficialUninstallResult RunOfficialUninstall(
+    const InstalledAppInfo& app,
+    std::atomic<bool>& cancelFlag,
+    const ForceUninstallHooks* hooks) {
     OfficialUninstallResult res;
+    if (app.source == AppSourceKind::MsixAppx) {
+        uint32_t timeoutMs = hooks ? hooks->msixTimeoutMs : 30000;
+        MsixCommandOutcome msix = RunSystemMsixRemove(app, timeoutMs, cancelFlag, hooks);
+        res.launched = msix.launched;
+        res.exitCode = msix.exitCode;
+        res.timedOut = msix.timedOut;
+        res.cancelled = msix.cancelled;
+        res.stillPresent = msix.stillPresentAfter;
+        if (!msix.launched) {
+            res.message = msix.errorMessage.empty() ? L"无法启动系统包管理卸载命令" : msix.errorMessage;
+        } else if (msix.cancelled) {
+            res.message = L"MSIX 官方卸载已取消";
+        } else if (msix.timedOut) {
+            res.message = msix.errorMessage;
+        } else if (msix.exitCode == 0 && !msix.stillPresentAfter) {
+            res.message = L"MSIX 官方卸载已完成并通过 Get-AppxPackage 校验移除";
+        } else {
+            res.message = msix.errorMessage.empty()
+                              ? (L"MSIX 官方卸载或校验失败（退出码 " + std::to_wstring(msix.exitCode) + L"）")
+                              : msix.errorMessage;
+        }
+        return res;
+    }
+
     std::wstring cmd = ExpandEnv(Trim(app.uninstallCommand));
     if (cmd.empty()) {
         res.launched = false;
@@ -1029,9 +1908,7 @@ OfficialUninstallResult RunOfficialUninstall(const InstalledAppInfo& app, std::a
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-                        app.source == AppSourceKind::MsixAppx ? CREATE_NO_WINDOW : 0,
-                        nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
         DWORD err = GetLastError();
         res.launched = false;
         res.stillPresent = CheckAppStillPresent(app);
@@ -1040,14 +1917,43 @@ OfficialUninstallResult RunOfficialUninstall(const InstalledAppInfo& app, std::a
     }
 
     res.launched = true;
-    while (!cancelFlag.load(std::memory_order_relaxed)) {
-        if (WaitForSingleObject(pi.hProcess, 200) == WAIT_OBJECT_0) break;
+    bool waitFailed = false;
+    DWORD waitErr = 0;
+    while (true) {
+        DWORD wait = WaitForSingleObject(pi.hProcess, 200);
+        if (wait == WAIT_OBJECT_0) break;
+        if (wait == WAIT_FAILED) {
+            waitFailed = true;
+            waitErr = GetLastError();
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1500);
+            break;
+        }
+        if (cancelFlag.load(std::memory_order_relaxed)) {
+            res.cancelled = true;
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1500);
+            break;
+        }
     }
     DWORD exitCode = 0;
-    GetExitCodeProcess(pi.hProcess, &exitCode);
-    res.exitCode = exitCode;
+    bool gotExit = (GetExitCodeProcess(pi.hProcess, &exitCode) != FALSE);
+    res.exitCode = gotExit ? exitCode : static_cast<uint32_t>(-1);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+
+    if (res.cancelled) {
+        res.stillPresent = CheckAppStillPresent(app);
+        res.message = L"官方卸载已取消";
+        return res;
+    }
+    if (waitFailed || !gotExit) {
+        res.stillPresent = CheckAppStillPresent(app);
+        res.message = waitFailed
+                          ? (L"等待官方卸载进程失败，错误码 " + std::to_wstring(waitErr))
+                          : L"无法读取官方卸载进程退出码";
+        return res;
+    }
 
     // Wait up to 1.5s for async stub uninstallers to finish cleanup
     for (int i = 0; i < 6 && !cancelFlag.load(); ++i) {
@@ -1069,54 +1975,143 @@ ForceRemoveResult ForceManualUninstallApp(
     const InstalledAppInfo& app,
     const std::wstring& backupDir,
     std::atomic<bool>& cancelFlag) {
+    if (app.uniqueId.empty()) {
+        ForceRemoveResult res;
+        res.abortedByPreflight = true;
+        res.conflictReason = L"缺少有效的应用唯一标识，无法通过实时盘点安全核验目标";
+        res.message = L"安全预检未通过，已跳过清理: " + res.conflictReason;
+        return res;
+    }
+    AppInventoryReport inv = ScanAllInstalledApps(cancelFlag);
+    return ForceManualUninstallApp(app, backupDir, inv.apps, cancelFlag, nullptr);
+}
+
+ForceRemoveResult ForceManualUninstallApp(
+    const InstalledAppInfo& app,
+    const std::wstring& backupDir,
+    const std::vector<InstalledAppInfo>& fullInventory,
+    std::atomic<bool>& cancelFlag,
+    const ForceUninstallHooks* hooks) {
     ForceRemoveResult res;
     ComGuard com(COINIT_APARTMENTTHREADED);
 
-    // Step A: Terminate running processes holding files inside target
+    if (cancelFlag.load(std::memory_order_relaxed)) {
+        res.cancelled = true;
+        res.message = L"操作已取消";
+        return res;
+    }
+
+    // The UI uses this overload directly after refreshing the inventory.
+    if (!app.uniqueId.empty() && std::none_of(fullInventory.begin(), fullInventory.end(),
+            [&](const InstalledAppInfo& entry) {
+                return entry.source == app.source && EqualsI(entry.uniqueId, app.uniqueId);
+            })) {
+        res.abortedByPreflight = true;
+        res.conflictReason = L"实时盘点中已找不到该应用，请重新扫描";
+        res.message = res.conflictReason;
+        return res;
+    }
+
+    // Step 1: Full inventory preflight & safety validation BEFORE any side effects
+    ForcePreflightResult pf = PreflightForceUninstall(app, fullInventory, hooks);
+    if (!pf.safe) {
+        res.abortedByPreflight = true;
+        res.conflictReason = pf.reason;
+        res.message = L"安全预检未通过，已跳过清理: " + pf.reason;
+        return res;
+    }
+
+    // Step 2: MSIX uses ONLY system package management; never manually touch WindowsApps/data/registry
+    if (app.source == AppSourceKind::MsixAppx) {
+        uint32_t timeoutMs = hooks ? hooks->msixTimeoutMs : 30000;
+        MsixCommandOutcome msix = RunSystemMsixRemove(app, timeoutMs, cancelFlag, hooks);
+        res.cancelled = msix.cancelled;
+        res.timedOut = msix.timedOut;
+        res.succeeded = msix.launched && !msix.cancelled && !msix.timedOut &&
+                        msix.exitCode == 0 && !msix.stillPresentAfter;
+        if (res.succeeded) {
+            res.message = L"MSIX 包已通过系统包管理器卸载并经 Get-AppxPackage 校验移除（未手动触碰共享用户数据与 WindowsApps）";
+        } else if (!msix.errorMessage.empty()) {
+            res.message = msix.errorMessage;
+        } else {
+            res.message = L"MSIX 卸载或校验失败（退出码 " + std::to_wstring(msix.exitCode) + L"）";
+        }
+        return res;
+    }
+
+    // Step 3: Complete registry backup BEFORE process termination or any deletion
+    {
+        std::vector<CleanItem> bkpItems;
+        auto pushRegBackup = [&](const std::wstring& rawReg) {
+            if (rawReg.empty()) return;
+            CleanItem ci;
+            ci.path = FormatExplicitRegistryPath(rawReg, app.isWow32);
+            ci.actionKind = ItemActionKind::DeleteRegistryKey;
+            bkpItems.push_back(std::move(ci));
+        };
+        pushRegBackup(app.regPath);
+        for (const auto& er : app.extraRegPaths) {
+            pushRegBackup(er);
+        }
+        if (!bkpItems.empty()) {
+            res.regBackupAttempted = true;
+            std::wstring bkpErr;
+            bool ok = false;
+            if (hooks && hooks->exportRegistryBackup) {
+                ok = hooks->exportRegistryBackup(bkpItems, backupDir, res.regBackupFile, bkpErr);
+            } else {
+                ok = scanners::ExportRegistryBackup(bkpItems, backupDir, res.regBackupFile, bkpErr);
+            }
+
+            bool backupFileValid = ok && !res.regBackupFile.empty();
+            if (backupFileValid && !(hooks && hooks->skipRealMutations)) {
+                WIN32_FILE_ATTRIBUTE_DATA fad = {};
+                if (!GetFileAttributesExW(ToLongPath(res.regBackupFile).c_str(), GetFileExInfoStandard, &fad) ||
+                    CombineFileSize(fad.nFileSizeHigh, fad.nFileSizeLow) <= 2) {
+                    backupFileValid = false;
+                    if (bkpErr.empty()) bkpErr = L"生成的 .reg 备份文件为空或不可读取";
+                }
+            }
+
+            if (!backupFileValid) {
+                res.abortedByBackup = true;
+                res.regBackupSucceeded = false;
+                res.regBackupFile.clear();
+                res.succeeded = false;
+                res.message = L"注册表备份失败，已安全中止（未终止进程或删除任何文件）" +
+                              (bkpErr.empty() ? L"" : (L": " + bkpErr));
+                return res;
+            }
+            res.regBackupSucceeded = true;
+        }
+    }
+
+    if (cancelFlag.load(std::memory_order_relaxed)) {
+        res.cancelled = true;
+        res.message = L"操作已取消（已完成注册表备份，未执行删除）";
+        return res;
+    }
+
+    if (hooks && hooks->skipRealMutations) {
+        res.succeeded = true;
+        res.regKeyRemoved = !app.regPath.empty();
+        res.message = L"预检与备份校验通过（测试模式未执行真实删除）";
+        return res;
+    }
+
+    // Step 4: Terminate running processes holding files inside validated target
     if (!app.installLocation.empty() && PathExistsRaw(app.installLocation)) {
         res.processesTerminated = TerminateProcessesFromTarget(app.installLocation, app.isSingleFileTarget);
     }
 
-    // Step B: Auto-backup Uninstall registry key(s) to UTF-16LE .reg
-    {
-        std::vector<CleanItem> bkpItems;
-        if (!app.regPath.empty()) {
-            CleanItem ci;
-            ci.path = app.regPath;
-            ci.actionKind = ItemActionKind::DeleteRegistryKey;
-            bkpItems.push_back(std::move(ci));
-        }
-        for (const auto& er : app.extraRegPaths) {
-            if (er.empty()) continue;
-            CleanItem ci;
-            ci.path = er;
-            ci.actionKind = ItemActionKind::DeleteRegistryKey;
-            bkpItems.push_back(std::move(ci));
-        }
-        if (!bkpItems.empty()) {
-            std::wstring bkpErr;
-            scanners::ExportRegistryBackup(bkpItems, backupDir, res.regBackupFile, bkpErr);
-        }
+    if (cancelFlag.load(std::memory_order_relaxed)) {
+        res.cancelled = true;
+        res.message = L"操作已取消";
+        return res;
     }
 
-    // Step C: Delete target files/directories
-    std::wstring winAppsPrefix = CanonicalKey(JoinPath(GetEnvVar(L"ProgramFiles"), L"WindowsApps")) + L"\\";
-    bool isInWindowsApps = !app.installLocation.empty() && StartsWithI(CanonicalKey(app.installLocation), winAppsPrefix);
-
-    if (app.source == AppSourceKind::MsixAppx) {
-        std::wstring psCmd = L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command \"Remove-AppxPackage -Package '" +
-                             app.packageId + L"' -ErrorAction SilentlyContinue; Remove-AppxPackage -AllUsers -Package '" +
-                             app.packageId + L"' -ErrorAction SilentlyContinue\"";
-        STARTUPINFOW si = {};
-        si.cb = sizeof(si);
-        PROCESS_INFORMATION pi = {};
-        if (CreateProcessW(nullptr, psCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-            WaitForSingleObject(pi.hProcess, 15000);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-        }
-    }
-
+    // Step 5: Delete validated target files/directories & extra paths
+    bool targetCleanOrScheduled = true;
     if (app.isSingleFileTarget) {
         if (!app.installLocation.empty() && PathExistsRaw(app.installLocation)) {
             ClearReadOnlyAttributesRecursive(app.installLocation, cancelFlag);
@@ -1124,31 +2119,41 @@ ForceRemoveResult ForceManualUninstallApp(
             if (DeleteSingleFileFast(app.installLocation, ds)) {
                 res.filesRemoved += ds.filesDeleted;
                 res.bytesReclaimed += ds.bytesDeleted;
-            } else if (MoveFileExW(app.installLocation.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
+            } else if (MoveFileExW(ToLongPath(app.installLocation).c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
                 res.scheduledRebootDelete = true;
+            } else {
+                targetCleanOrScheduled = false;
             }
         }
-    } else if (!app.installLocation.empty() && IsDirectoryRaw(app.installLocation) && !isInWindowsApps &&
-               IsSafeDedicatedAppDir(app.installLocation)) {
+    } else if (!app.installLocation.empty() && IsDirectoryRaw(app.installLocation)) {
         ClearReadOnlyAttributesRecursive(app.installLocation, cancelFlag);
         DeleteStats ds;
         DeleteDirectoryContentsFast(app.installLocation, cancelFlag, ds, true);
         res.filesRemoved += ds.filesDeleted;
         res.bytesReclaimed += ds.bytesDeleted;
-        if (IsDirectoryRaw(app.installLocation)) {
-            ScheduleDeleteRemainingOnReboot(app.installLocation, cancelFlag, res.scheduledRebootDelete);
+        if (!cancelFlag.load(std::memory_order_relaxed) && IsDirectoryRaw(app.installLocation)) {
+            bool targetSched = false;
+            ScheduleDeleteRemainingOnReboot(app.installLocation, cancelFlag, targetSched);
+            if (targetSched) res.scheduledRebootDelete = true;
+            else targetCleanOrScheduled = false;
         }
     }
 
+    bool extrasCleanOrScheduled = true;
     for (const auto& extra : app.extraPaths) {
+        if (cancelFlag.load(std::memory_order_relaxed)) break;
         if (extra.empty() || !PathExistsRaw(extra)) continue;
         if (IsDirectoryRaw(extra)) {
-            if (IsSafeDedicatedAppDir(extra)) {
-                ClearReadOnlyAttributesRecursive(extra, cancelFlag);
-                DeleteStats ds;
-                DeleteDirectoryContentsFast(extra, cancelFlag, ds, true);
-                res.filesRemoved += ds.filesDeleted;
-                res.bytesReclaimed += ds.bytesDeleted;
+            ClearReadOnlyAttributesRecursive(extra, cancelFlag);
+            DeleteStats ds;
+            DeleteDirectoryContentsFast(extra, cancelFlag, ds, true);
+            res.filesRemoved += ds.filesDeleted;
+            res.bytesReclaimed += ds.bytesDeleted;
+            if (IsDirectoryRaw(extra)) {
+                bool extraSched = false;
+                ScheduleDeleteRemainingOnReboot(extra, cancelFlag, extraSched);
+                if (extraSched) res.scheduledRebootDelete = true;
+                else extrasCleanOrScheduled = false;
             }
         } else {
             ClearReadOnlyAttributesRecursive(extra, cancelFlag);
@@ -1156,19 +2161,24 @@ ForceRemoveResult ForceManualUninstallApp(
             if (DeleteSingleFileFast(extra, ds)) {
                 res.filesRemoved += ds.filesDeleted;
                 res.bytesReclaimed += ds.bytesDeleted;
+            } else if (MoveFileExW(ToLongPath(extra).c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
+                res.scheduledRebootDelete = true;
+            } else {
+                extrasCleanOrScheduled = false;
             }
         }
     }
 
-    // Step D: Delete Uninstall registry key(s) respecting WOW64 view
+    // Step 6: Delete Uninstall registry key(s) respecting WOW64 view
     auto deleteOneRegKey = [&](const std::wstring& fullRegPath) -> bool {
         if (fullRegPath.empty()) return false;
+        std::wstring explicitReg = FormatExplicitRegistryPath(fullRegPath, app.isWow32);
         HKEY root = nullptr;
         std::wstring sub;
-        if (!ParseRegistryPath(fullRegPath, root, sub)) return false;
-        REGSAM wow = app.isWow32 ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
-        if (ToLower(fullRegPath).find(L"\\wow6432node\\") != std::wstring::npos) {
-            wow = KEY_WOW64_64KEY;
+        if (!ParseRegistryPath(explicitReg, root, sub)) return false;
+        REGSAM wow = KEY_WOW64_64KEY;
+        if (ToLower(explicitReg).find(L"\\wow6432node\\") == std::wstring::npos && app.isWow32) {
+            wow = KEY_WOW64_32KEY;
         }
         size_t slash = sub.rfind(L'\\');
         if (slash == std::wstring::npos || slash + 1 >= sub.size()) return false;
@@ -1182,15 +2192,18 @@ ForceRemoveResult ForceManualUninstallApp(
         LSTATUS st2 = RegDeleteKeyExW(hParent, leafKey.c_str(), wow, 0);
         return (st1 == ERROR_SUCCESS || st2 == ERROR_SUCCESS || st2 == ERROR_FILE_NOT_FOUND);
     };
-    if (!app.regPath.empty()) {
+
+    if (!cancelFlag.load(std::memory_order_relaxed) && !app.regPath.empty()) {
         res.regKeyRemoved = deleteOneRegKey(app.regPath);
     }
+    bool extraRegsRemoved = true;
     for (const auto& er : app.extraRegPaths) {
-        if (!er.empty()) deleteOneRegKey(er);
+        if (cancelFlag.load(std::memory_order_relaxed)) break;
+        if (!er.empty() && !deleteOneRegKey(er)) extraRegsRemoved = false;
     }
 
-    // Step E: Clean orphaned Desktop & Start Menu shortcuts pointing into target
-    if (!app.installLocation.empty() && !isInWindowsApps) {
+    // Step 7: Clean orphaned Desktop & Start Menu shortcuts pointing into target
+    if (!cancelFlag.load(std::memory_order_relaxed) && !app.installLocation.empty()) {
         std::wstring prefixKey = CanonicalKey(app.installLocation);
         if (!app.isSingleFileTarget && !prefixKey.empty() && prefixKey.back() != L'\\') {
             prefixKey.push_back(L'\\');
@@ -1201,23 +2214,35 @@ ForceRemoveResult ForceManualUninstallApp(
         }
     }
 
-    bool targetGone = app.installLocation.empty() || isInWindowsApps || !PathExistsRaw(app.installLocation);
-    res.succeeded = (targetGone && (app.regPath.empty() || res.regKeyRemoved)) || res.scheduledRebootDelete;
-    if (res.scheduledRebootDelete) {
+    if (cancelFlag.load(std::memory_order_relaxed)) {
+        res.cancelled = true;
+        res.succeeded = false;
+        res.message = L"操作已取消，部分项可能未完成清理";
+        return res;
+    }
+
+    bool targetGone = app.installLocation.empty() || !PathExistsRaw(app.installLocation);
+    bool regsGone = (app.regPath.empty() || res.regKeyRemoved) && extraRegsRemoved;
+    res.succeeded = (targetGone || (targetCleanOrScheduled && res.scheduledRebootDelete)) &&
+                    extrasCleanOrScheduled && regsGone;
+    if (res.succeeded && res.scheduledRebootDelete) {
         res.message = L"已清理大部分文件，剩余被锁定组件已计划重启后自动删除";
     } else if (res.succeeded) {
         res.message = L"强力删除完成：移除 " + std::to_wstring(res.filesRemoved) + L" 个文件、释放 " +
                       FormatBytes(res.bytesReclaimed) + L"，清理快捷方式 " + std::to_wstring(res.shortcutsRemoved) + L" 个";
-    } else if (isInWindowsApps) {
-        res.message = L"WindowsApps 目录受 TrustedInstaller 保护，已尝试调用 Remove-AppxPackage 并清理用户数据";
+    } else if (res.scheduledRebootDelete && (!regsGone || !extrasCleanOrScheduled)) {
+        res.message = L"强力删除未完全成功：部分锁定文件已计划重启删除，但仍有附加路径或注册表项未能移除";
     } else {
-        res.message = L"强力删除部分完成，仍有文件或注册表项未能移除";
+        res.message = L"强力删除未完全成功，仍有目标文件或注册表项未能移除";
     }
     return res;
 }
 
 ScanReport ScanPostUninstallResidue(const InstalledAppInfo& app, std::atomic<bool>& cancelFlag) {
     ScanReport rep;
+    if (app.source == AppSourceKind::MsixAppx) {
+        return rep;
+    }
     std::wstring token = NormalizeAppToken(app.familyKey.empty() ? app.displayName : app.familyKey);
     if (token.size() < 4) return rep;
 

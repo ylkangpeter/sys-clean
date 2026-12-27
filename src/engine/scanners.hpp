@@ -4,6 +4,8 @@
 #include "sysclean/types.hpp"
 
 #include <atomic>
+#include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace sysclean::scanners {
@@ -34,6 +36,21 @@ bool ExportRegistryBackup(
     const std::wstring& backupDirectory,
     std::wstring& outBackupPath,
     std::wstring& outError);
+
+// Helper used by regression tests to verify unique GUID + CREATE_NEW creation and incomplete-write cleanup.
+using BackupWriteFn = std::function<bool(
+    void* fileHandle,
+    const void* data,
+    uint32_t bytesToWrite,
+    uint32_t& bytesWritten,
+    uint32_t& win32Error)>;
+
+bool WriteRegistryBackupFile(
+    const std::wstring& backupDirectory,
+    const std::wstring& utf16Text,
+    std::wstring& outBackupPath,
+    std::wstring& outError,
+    const BackupWriteFn& customWriteFn = nullptr);
 
 // Helper used by self-test for isolated directory scanning
 void CollectStaleTempFiles(

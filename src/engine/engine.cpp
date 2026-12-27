@@ -1,12 +1,12 @@
 #include "sysclean/engine.hpp"
 #include "sysclean/capi.h"
+#include "engine/category_filter.hpp"
 #include "engine/installed_index.hpp"
 #include "engine/scanners.hpp"
 #include "engine/win_utils.hpp"
 
 #include <windows.h>
 #include <knownfolders.h>
-#include <shellapi.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -43,33 +43,6 @@ std::string RiskSlug(RiskLevel r) {
         case RiskLevel::DeepSystem: return "deep_system";
     }
     return "safe";
-}
-
-bool DeleteBatchToRecycleBin(
-    const std::vector<std::wstring>& paths,
-    uint64_t estimatedBytes,
-    CleanReport& outReport) {
-    if (paths.empty()) return true;
-
-    std::wstring multi;
-    for (const auto& p : paths) {
-        multi += NormalizeSlashes(TrimTrailingSlash(p));
-        multi.push_back(L'\0');
-    }
-    // Double-null terminator strictly required by SHFileOperationW
-    multi.push_back(L'\0');
-
-    SHFILEOPSTRUCTW op = {};
-    op.wFunc = FO_DELETE;
-    op.pFrom = multi.c_str();
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
-    int rc = SHFileOperationW(&op);
-    if (rc == 0 && !op.fAnyOperationsAborted) {
-        outReport.bytesFreed += estimatedBytes;
-        outReport.itemsCleaned += paths.size();
-        return true;
-    }
-    return false;
 }
 
 std::wstring FormatElapsedZh(uint64_t seconds) {
@@ -124,22 +97,8 @@ bool RunHiddenCommand(
     }
 }
 
-std::set<CategoryId> ParseCategoryCsv(const char* csv) {
-    std::set<CategoryId> out;
-    if (!csv || csv[0] == '\0') return out;
-    std::string_view sv(csv);
-    size_t start = 0;
-    while (start < sv.size()) {
-        size_t comma = sv.find(',', start);
-        std::string_view token = (comma == std::string_view::npos) ? sv.substr(start) : sv.substr(start, comma - start);
-        CategoryId cat = CategoryId::SysTemp;
-        if (TryParseCategorySlug(token, cat)) {
-            out.insert(cat);
-        }
-        if (comma == std::string_view::npos) break;
-        start = comma + 1;
-    }
-    return out;
+CategoryParseResult ParseCategoryCsv(const char* csv) {
+    return ValidateAndParseCategoryCsv(csv ? std::string_view(csv) : std::string_view{}, true);
 }
 
 char* DuplicateUtf8CString(const std::string& s) {
@@ -283,12 +242,85 @@ CleanReport Engine::Clean(
     }
 
     if (options.dryRun) {
+        bool notedBinReject = false;
         for (const auto& rule : report.rules) {
             if (rule.lockedByPrivilege) continue;
             for (const auto& item : rule.items) {
                 if (!item.selected) continue;
-                out.bytesFreed += item.sizeBytes;
-                ++out.itemsCleaned;
+                if (options.useRecycleBin) {
+                    switch (item.actionKind) {
+                        case ItemActionKind::RemoveFile:
+                        case ItemActionKind::DeleteDirectoryTree: {
+                            std::wstring shellPath;
+                            RecycleItemStatus reason = RecycleItemStatus::Failed;
+                            if (IsPathSupportedForRecycleBin(item.path, shellPath, reason, false)) {
+                                out.bytesRecycled += item.sizeBytes;
+                                ++out.itemsRecycled;
+                            } else {
+                                ++out.itemsSkippedUnsupported;
+                            }
+                            break;
+                        }
+                        case ItemActionKind::ClearDirectoryContents: {
+                            std::wstring normRoot = TrimTrailingSlash(NormalizeSlashes(item.path));
+                            std::wstring shellPath;
+                            RecycleItemStatus reason = RecycleItemStatus::Failed;
+                            if (!IsPathSupportedForRecycleBin(item.path, shellPath, reason, false)) {
+                                ++out.itemsSkippedUnsupported;
+                            } else if (IsDirectoryRaw(normRoot)) {
+                                std::wstring search = JoinPath(ToLongPath(normRoot), L"*");
+                                WIN32_FIND_DATAW wfd = {};
+                                FindGuard fg(FindFirstFileExW(search.c_str(), FindExInfoBasic, &wfd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
+                                if (fg.valid()) {
+                                    do {
+                                        const wchar_t* name = wfd.cFileName;
+                                        if (name[0] == L'.' && (name[1] == L'\0' || (name[1] == L'.' && name[2] == L'\0'))) {
+                                            continue;
+                                        }
+                                        std::wstring child = JoinPath(shellPath, name);
+                                        if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) {
+                                            ++out.itemsSkippedUnsupported;
+                                            continue;
+                                        }
+                                        std::wstring childShell;
+                                        RecycleItemStatus childReason = RecycleItemStatus::Failed;
+                                        if (!IsPathSupportedForRecycleBin(child, childShell, childReason, false)) {
+                                            ++out.itemsSkippedUnsupported;
+                                            continue;
+                                        }
+                                        uint64_t est = (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                                                           ? MeasureDirectoryTree(child, cancelFlag, 10, 20000).totalBytes
+                                                           : CombineFileSize(wfd.nFileSizeHigh, wfd.nFileSizeLow);
+                                        out.bytesRecycled += est;
+                                        ++out.itemsRecycled;
+                                    } while (FindNextFileW(fg, &wfd));
+                                }
+                            } else {
+                                out.bytesRecycled += item.sizeBytes;
+                                ++out.itemsRecycled;
+                            }
+                            break;
+                        }
+                        case ItemActionKind::EmptyRecycleBin:
+                            ++out.itemsSkippedUnsupported;
+                            if (!notedBinReject) {
+                                notedBinReject = true;
+                                out.notes.push_back(L"回收站模式下已拒绝清空回收站操作");
+                            }
+                            break;
+                        case ItemActionKind::DeleteRegistryKey:
+                        case ItemActionKind::DeleteRegistryValue:
+                            ++out.itemsCleaned;
+                            break;
+                        case ItemActionKind::RunSystemCommand:
+                            out.bytesFreed += item.sizeBytes;
+                            ++out.itemsCleaned;
+                            break;
+                    }
+                } else {
+                    out.bytesFreed += item.sizeBytes;
+                    ++out.itemsCleaned;
+                }
             }
         }
         out.notes.push_back(L"演练模式 (Dry-Run)：未执行任何实际删除操作");
@@ -345,23 +377,84 @@ CleanReport Engine::Clean(
     double currentPct = 0.0;
 
     // Step 2: Execute deletions
-    // For Recycle Bin mode, batch short RemoveFile/DeleteDirectoryTree paths
-    std::vector<std::wstring> recycleBatch;
+    // For Recycle Bin mode, batch RemoveFile/DeleteDirectoryTree paths via shared IFileOperation helper
+    std::vector<RecycleRequest> recycleBatch;
     std::vector<CleanItem*> recycleBatchItems;
     uint64_t recycleBatchBytes = 0;
+    bool notedRecycleSkipped = false;
+    bool notedRecycleUnsupported = false;
+    bool notedRecycleError = false;
+    bool notedBinRejected = false;
+    bool operationCancelled = false;
+    auto isCancelled = [&]() {
+        return operationCancelled || cancelFlag.load(std::memory_order_relaxed);
+    };
     auto flushRecycleBatch = [&]() {
         if (recycleBatch.empty()) return;
         emitClean(
             L"正在移至回收站",
             L"批量移入 " + FormatCount(recycleBatch.size()) + L" 项 (" + FormatBytes(recycleBatchBytes) + L")...",
-            currentPct, processed, out.bytesFreed, true);
-        if (DeleteBatchToRecycleBin(recycleBatch, recycleBatchBytes, out)) {
-            for (auto* ptr : recycleBatchItems) {
-                if (ptr) ptr->cleaned = true;
+            currentPct, processed, out.bytesFreed + out.bytesRecycled, true);
+
+        uint64_t liveBatchRecycled = 0;
+        RecycleBatchResult batchRes = RecycleItems(
+            recycleBatch,
+            cancelFlag,
+            nullptr,
+            [&](const std::wstring& curPath, uint64_t deltaBytes) {
+                liveBatchRecycled += deltaBytes;
+                emitClean(L"正在移至回收站", curPath, currentPct, processed,
+                          out.bytesFreed + out.bytesRecycled + liveBatchRecycled, false);
+            });
+
+        if (batchRes.cancelled || cancelFlag.load(std::memory_order_relaxed)) {
+            operationCancelled = true;
+        }
+
+        for (size_t i = 0; i < recycleBatchItems.size() && i < batchRes.items.size(); ++i) {
+            CleanItem* ptr = recycleBatchItems[i];
+            const auto& r = batchRes.items[i];
+            switch (r.status) {
+                case RecycleItemStatus::Recycled:
+                    if (ptr) {
+                        ptr->cleaned = true;
+                        ptr->selected = false;
+                    }
+                    out.bytesRecycled += r.bytesRecycled;
+                    ++out.itemsRecycled;
+                    break;
+                case RecycleItemStatus::SkippedUnsupported:
+                    if (ptr) ptr->selected = false;
+                    ++out.itemsSkippedUnsupported;
+                    if (!notedRecycleUnsupported) {
+                        notedRecycleUnsupported = true;
+                        out.notes.push_back(L"部分项目路径不支持回收站（超长路径/网络路径/重解析点），已安全跳过且未永久删除");
+                    }
+                    break;
+                case RecycleItemStatus::SkippedLocked:
+                    if (ptr) ptr->selected = false;
+                    ++out.itemsSkippedLocked;
+                    if (!notedRecycleSkipped) {
+                        notedRecycleSkipped = true;
+                        out.notes.push_back(L"部分项目正被占用或权限受限，无法移至回收站，已跳过");
+                    }
+                    break;
+                case RecycleItemStatus::Cancelled:
+                    operationCancelled = true;
+                    if (ptr) {
+                        ptr->cleaned = false;
+                        ptr->selected = true;
+                    }
+                    break;
+                case RecycleItemStatus::Failed:
+                    if (ptr) ptr->selected = false;
+                    ++out.errorsCount;
+                    if (!notedRecycleError) {
+                        notedRecycleError = true;
+                        out.notes.push_back(L"部分项目移至回收站失败，已保留原位并记录错误");
+                    }
+                    break;
             }
-        } else {
-            out.itemsSkippedLocked += recycleBatch.size();
-            out.notes.push_back(L"部分项目无法移至回收站（可能正被占用或路径受限），已跳过");
         }
         recycleBatch.clear();
         recycleBatchItems.clear();
@@ -369,12 +462,12 @@ CleanReport Engine::Clean(
     };
 
     for (auto& rule : report.rules) {
-        if (cancelFlag.load(std::memory_order_relaxed)) break;
+        if (isCancelled()) break;
         if (rule.lockedByPrivilege) continue;
 
         bool ruleFirstItem = true;
         for (auto& item : rule.items) {
-            if (cancelFlag.load(std::memory_order_relaxed)) break;
+            if (isCancelled()) break;
             if (!item.selected) continue;
 
             ++processed;
@@ -385,16 +478,18 @@ CleanReport Engine::Clean(
                                      item.actionKind == ItemActionKind::EmptyRecycleBin);
             bool forceEmit = (processed == 1 || processed == totalToProcess || ruleFirstItem || isBlockingAction);
             ruleFirstItem = false;
-            emitClean(L"正在清理: " + rule.name, item.path, currentPct, processed, out.bytesFreed, forceEmit);
+            emitClean(L"正在清理: " + rule.name, item.path, currentPct, processed, out.bytesFreed + out.bytesRecycled, forceEmit);
 
             switch (item.actionKind) {
                 case ItemActionKind::RemoveFile: {
-                    if (options.useRecycleBin && item.path.size() < MAX_PATH - 4) {
-                        recycleBatch.push_back(item.path);
+                    if (options.useRecycleBin) {
+                        recycleBatch.push_back({item.path, item.sizeBytes});
                         recycleBatchItems.push_back(&item);
                         recycleBatchBytes += item.sizeBytes;
-                        item.selected = false;
-                        if (recycleBatch.size() >= 64) flushRecycleBatch();
+                        if (recycleBatch.size() >= 64) {
+                            flushRecycleBatch();
+                            if (isCancelled()) break;
+                        }
                     } else {
                         DeleteStats st;
                         if (DeleteSingleFileFast(item.path, st)) {
@@ -411,15 +506,17 @@ CleanReport Engine::Clean(
                     break;
                 }
                 case ItemActionKind::DeleteDirectoryTree: {
-                    if (options.useRecycleBin && item.path.size() < MAX_PATH - 4) {
-                        recycleBatch.push_back(item.path);
+                    if (options.useRecycleBin) {
+                        recycleBatch.push_back({item.path, item.sizeBytes});
                         recycleBatchItems.push_back(&item);
                         recycleBatchBytes += item.sizeBytes;
-                        item.selected = false;
-                        if (recycleBatch.size() >= 32) flushRecycleBatch();
+                        if (recycleBatch.size() >= 32) {
+                            flushRecycleBatch();
+                            if (isCancelled()) break;
+                        }
                     } else {
                         DeleteStats st;
-                        uint64_t liveCounter = out.bytesFreed;
+                        uint64_t liveCounter = out.bytesFreed + out.bytesRecycled;
                         DeleteDirectoryContentsFast(
                             item.path, cancelFlag, st, true,
                             [&](const std::wstring& curPath, uint64_t deltaBytes) {
@@ -429,43 +526,107 @@ CleanReport Engine::Clean(
                         out.bytesFreed += st.bytesDeleted;
                         out.itemsSkippedLocked += st.skippedLocked;
                         out.errorsCount += st.errors;
-                        if (st.filesDeleted > 0 || !PathExistsRaw(item.path)) {
-                            ++out.itemsCleaned;
-                            item.cleaned = true;
+                        if (cancelFlag.load(std::memory_order_relaxed)) {
+                            operationCancelled = true;
+                            item.cleaned = false;
+                        } else {
+                            if (st.skippedLocked == 0 && st.errors == 0 && !PathExistsRaw(item.path)) {
+                                ++out.itemsCleaned;
+                                item.cleaned = true;
+                            }
+                            item.selected = false;
                         }
-                        item.selected = false;
                     }
                     break;
                 }
                 case ItemActionKind::ClearDirectoryContents: {
-                    DeleteStats st;
-                    uint64_t liveCounter = out.bytesFreed;
-                    DeleteDirectoryContentsFast(
-                        item.path, cancelFlag, st, false,
-                        [&](const std::wstring& curPath, uint64_t deltaBytes) {
-                            liveCounter += deltaBytes;
-                            emitClean(L"正在清理: " + rule.name, curPath, currentPct, processed, liveCounter, false);
-                        });
-                    out.bytesFreed += st.bytesDeleted;
-                    out.itemsSkippedLocked += st.skippedLocked;
-                    out.errorsCount += st.errors;
-                    if (st.filesDeleted > 0 || st.skippedLocked == 0) {
-                        ++out.itemsCleaned;
-                        item.cleaned = true;
+                    if (options.useRecycleBin) {
+                        flushRecycleBatch();
+                        if (isCancelled()) break;
+                        uint64_t liveCounter = out.bytesFreed + out.bytesRecycled;
+                        RecycleBatchResult dirRes = RecycleDirectoryImmediateChildren(
+                            item.path,
+                            cancelFlag,
+                            nullptr,
+                            [&](const std::wstring& curPath, uint64_t deltaBytes) {
+                                liveCounter += deltaBytes;
+                                emitClean(L"正在移至回收站: " + rule.name, curPath, currentPct, processed, liveCounter, false);
+                            });
+                        out.bytesRecycled += dirRes.bytesRecycled;
+                        out.itemsRecycled += dirRes.itemsRecycled;
+                        out.itemsSkippedLocked += dirRes.itemsSkippedLocked;
+                        out.itemsSkippedUnsupported += dirRes.itemsSkippedUnsupported;
+                        out.errorsCount += dirRes.errorsCount;
+                        if (dirRes.itemsSkippedUnsupported > 0 && !notedRecycleUnsupported) {
+                            notedRecycleUnsupported = true;
+                            out.notes.push_back(L"部分目录子项路径不支持回收站（超长路径/网络路径/重解析点），已安全跳过且未永久删除");
+                        }
+                        if (dirRes.itemsSkippedLocked > 0 && !notedRecycleSkipped) {
+                            notedRecycleSkipped = true;
+                            out.notes.push_back(L"部分目录子项正被占用或权限受限，无法移至回收站，已跳过");
+                        }
+                        if (dirRes.errorsCount > 0 && !notedRecycleError) {
+                            notedRecycleError = true;
+                            out.notes.push_back(L"部分目录子项移至回收站失败，已保留原位并记录错误");
+                        }
+                        if (dirRes.cancelled || cancelFlag.load(std::memory_order_relaxed)) {
+                            operationCancelled = true;
+                            item.cleaned = false;
+                            item.selected = true;
+                        } else {
+                            if (dirRes.itemsSkippedLocked == 0 &&
+                                dirRes.itemsSkippedUnsupported == 0 &&
+                                dirRes.errorsCount == 0) {
+                                item.cleaned = true;
+                            }
+                            item.selected = false;
+                        }
+                    } else {
+                        DeleteStats st;
+                        uint64_t liveCounter = out.bytesFreed + out.bytesRecycled;
+                        DeleteDirectoryContentsFast(
+                            item.path, cancelFlag, st, false,
+                            [&](const std::wstring& curPath, uint64_t deltaBytes) {
+                                liveCounter += deltaBytes;
+                                emitClean(L"正在清理: " + rule.name, curPath, currentPct, processed, liveCounter, false);
+                            });
+                        out.bytesFreed += st.bytesDeleted;
+                        out.itemsSkippedLocked += st.skippedLocked;
+                        out.errorsCount += st.errors;
+                        if (cancelFlag.load(std::memory_order_relaxed)) {
+                            operationCancelled = true;
+                            item.cleaned = false;
+                        } else {
+                            if (st.skippedLocked == 0 && st.errors == 0) {
+                                ++out.itemsCleaned;
+                                item.cleaned = true;
+                            }
+                            item.selected = false;
+                        }
                     }
-                    item.selected = false;
                     break;
                 }
                 case ItemActionKind::EmptyRecycleBin: {
                     flushRecycleBatch();
-                    HRESULT hr = SHEmptyRecycleBinW(nullptr, nullptr, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
-                    if (SUCCEEDED(hr) || hr == S_FALSE || hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
-                        out.bytesFreed += item.sizeBytes;
+                    if (isCancelled()) break;
+                    if (options.useRecycleBin) {
+                        ++out.itemsSkippedUnsupported;
+                        if (!notedBinRejected) {
+                            notedBinRejected = true;
+                            out.notes.push_back(L"回收站模式下已拒绝清空回收站操作");
+                        }
+                        item.selected = false;
+                        break;
+                    }
+                    uint64_t dummyFreed = 0;
+                    std::wstring binErr;
+                    if (EmptyRecycleBinSafe(false, dummyFreed, binErr)) {
+                        out.bytesFreed += item.sizeBytes > 0 ? item.sizeBytes : dummyFreed;
                         ++out.itemsCleaned;
                         item.cleaned = true;
                     } else {
                         ++out.errorsCount;
-                        out.notes.push_back(L"清空回收站返回非零状态");
+                        out.notes.push_back(binErr);
                     }
                     item.selected = false;
                     break;
@@ -517,44 +678,71 @@ CleanReport Engine::Clean(
                 }
                 case ItemActionKind::RunSystemCommand: {
                     flushRecycleBatch();
+                    if (isCancelled()) break;
                     emitClean(
                         L"正在执行系统命令: " + rule.name,
                         item.path + L"（系统后台处理中，请稍候...）",
-                        currentPct, processed, out.bytesFreed, true);
+                        currentPct, processed, out.bytesFreed + out.bytesRecycled, true);
                     DWORD exitCode = 0;
                     if (RunHiddenCommand(item.path, cancelFlag, exitCode, [&](uint64_t elapsedSec) {
                             emitClean(
                                 L"正在执行系统命令: " + rule.name,
                                 item.path + L"（已运行 " + FormatElapsedZh(elapsedSec) + L"，系统后台处理中...）",
-                                currentPct, processed, out.bytesFreed, true);
+                                currentPct, processed, out.bytesFreed + out.bytesRecycled, true);
                         }) && exitCode == 0) {
                         out.bytesFreed += item.sizeBytes;
                         ++out.itemsCleaned;
                         item.cleaned = true;
                         out.notes.push_back(L"系统命令执行成功: " + item.path);
+                        item.selected = false;
+                    } else if (cancelFlag.load(std::memory_order_relaxed)) {
+                        operationCancelled = true;
+                        item.cleaned = false;
                     } else {
                         ++out.errorsCount;
                         out.notes.push_back(L"系统命令未完成或返回错误: " + item.path);
+                        item.selected = false;
                     }
-                    item.selected = false;
                     break;
                 }
             }
         }
         flushRecycleBatch();
+        if (isCancelled()) break;
     }
 
-    flushRecycleBatch();
+    if (!isCancelled()) {
+        flushRecycleBatch();
+    }
+
+    out.cancelled = isCancelled();
+    if (out.cancelled) {
+        out.notes.push_back(L"清理已取消，未处理项目已保留");
+    }
 
     auto t1 = std::chrono::steady_clock::now();
     out.durationSeconds = std::chrono::duration<double>(t1 - t0).count();
 
+    std::wstring finalPhase = out.cancelled
+                                  ? L"清理已取消"
+                                  : ((out.errorsCount > 0 || out.itemsSkippedLocked > 0 || out.itemsSkippedUnsupported > 0)
+                                         ? L"清理部分完成"
+                                         : L"清理完成");
+    std::wstring finalDetail;
+    if (out.bytesRecycled > 0 || out.itemsRecycled > 0) {
+        finalDetail = L"已移入回收站 " + FormatBytes(out.bytesRecycled) + L" · 回收 " + FormatCount(out.itemsRecycled) + L" 项";
+        if (out.bytesFreed > 0 || out.itemsCleaned > 0) {
+            finalDetail += L" · 释放 " + FormatBytes(out.bytesFreed) + L" (" + FormatCount(out.itemsCleaned) + L" 项)";
+        }
+    } else {
+        finalDetail = L"已释放 " + FormatBytes(out.bytesFreed) + L" · 成功 " + FormatCount(out.itemsCleaned) + L" 项";
+    }
     emitClean(
-        cancelFlag.load() ? L"清理已取消" : L"清理完成",
-        L"已释放 " + FormatBytes(out.bytesFreed) + L" · 成功 " + FormatCount(out.itemsCleaned) + L" 项",
+        finalPhase,
+        finalDetail,
         1.0,
         processed,
-        out.bytesFreed,
+        out.bytesFreed + out.bytesRecycled,
         true);
     return out;
 }
@@ -614,9 +802,13 @@ std::string Engine::ToJson(const CleanReport& report) {
     std::ostringstream oss;
     oss << "{\n";
     oss << "  \"bytesFreed\": " << report.bytesFreed << ",\n";
+    oss << "  \"bytesRecycled\": " << report.bytesRecycled << ",\n";
     oss << "  \"itemsCleaned\": " << report.itemsCleaned << ",\n";
+    oss << "  \"itemsRecycled\": " << report.itemsRecycled << ",\n";
     oss << "  \"itemsSkippedLocked\": " << report.itemsSkippedLocked << ",\n";
+    oss << "  \"itemsSkippedUnsupported\": " << report.itemsSkippedUnsupported << ",\n";
     oss << "  \"errorsCount\": " << report.errorsCount << ",\n";
+    oss << "  \"cancelled\": " << (report.cancelled ? "true" : "false") << ",\n";
     oss << "  \"durationSeconds\": " << report.durationSeconds << ",\n";
     oss << "  \"registryBackupFile\": \"" << JsonEscape(WideToUtf8(report.registryBackupFile)) << "\",\n";
     oss << "  \"notes\": [";
@@ -635,22 +827,36 @@ std::string Engine::ToJson(const CleanReport& report) {
 extern "C" {
 
 char* sysclean_scan_json(const char* categoryFilterCsv) {
+    auto parsed = sysclean::ParseCategoryCsv(categoryFilterCsv);
+    if (!parsed.ok) {
+        return sysclean::DuplicateUtf8CString(
+            sysclean::BuildCliOrApiErrorJson("invalid_category", parsed.errorMessage, parsed.invalidTokens));
+    }
+
     sysclean::Engine engine;
     std::atomic<bool> cancel{false};
-    auto filter = sysclean::ParseCategoryCsv(categoryFilterCsv);
-    auto report = engine.Scan(cancel, nullptr, filter);
+    auto report = engine.Scan(cancel, nullptr, parsed.categories);
     return sysclean::DuplicateUtf8CString(sysclean::Engine::ToJson(report));
 }
 
 char* sysclean_clean_json(const char* categoryFilterCsv, int flags) {
+    auto parsed = sysclean::ParseCategoryCsv(categoryFilterCsv);
+    if (!parsed.ok) {
+        return sysclean::DuplicateUtf8CString(
+            sysclean::BuildCliOrApiErrorJson("invalid_category", parsed.errorMessage, parsed.invalidTokens));
+    }
+    if ((flags & ~0x7) != 0) {
+        return sysclean::DuplicateUtf8CString(
+            sysclean::BuildCliOrApiErrorJson("invalid_flags", "Unsupported flags bit(s) in sysclean_clean_json."));
+    }
+
     const bool includeModerate = (flags & 1) != 0;
     const bool useRecycleBin = (flags & 2) != 0;
     const bool dryRun = (flags & 4) != 0;
 
     sysclean::Engine engine;
     std::atomic<bool> cancel{false};
-    auto filter = sysclean::ParseCategoryCsv(categoryFilterCsv);
-    auto report = engine.Scan(cancel, nullptr, filter);
+    auto report = engine.Scan(cancel, nullptr, parsed.categories);
     for (auto& rule : report.rules) {
         if (rule.lockedByPrivilege) continue;
         bool want = (rule.risk == sysclean::RiskLevel::Safe) ||

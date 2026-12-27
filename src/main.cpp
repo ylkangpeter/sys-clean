@@ -5,6 +5,7 @@
 #include "sysclean/space_diff.hpp"
 #include "sysclean/startup_mgr.hpp"
 #include "sysclean/wsl_manager.hpp"
+#include "engine/category_filter.hpp"
 #include "engine/win_utils.hpp"
 #include "ui/main_window.hpp"
 
@@ -16,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -68,8 +70,8 @@ const char* kHelpText =
     "SysClean - Windows Native Deep System Cleaner (C++20 / Win32 / Direct2D)\n\n"
     "Usage:\n"
     "  SysClean.exe                       Launch Fluent Direct2D GUI\n"
-    "  SysClean.exe --scan [--json] [--category=<slug>]\n"
-    "  SysClean.exe --clean [--dry-run] [--recycle] [--include-moderate] [--json] [--category=<slug>]\n"
+    "  SysClean.exe --scan [--json] [--category=<slug[,slug...]>]\n"
+    "  SysClean.exe --clean [--dry-run] [--recycle] [--include-moderate] [--json] [--category=<slug[,slug...]>]\n"
     "  SysClean.exe --snapshot [--target=<path>] [--json]\n"
     "  SysClean.exe --diff <old.scsnap> <new.scsnap> [--json]\n"
     "  SysClean.exe --duplicates [--target=<path>] [--json]\n"
@@ -90,82 +92,46 @@ const char* kHelpText =
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-
-    bool doScan = false;
-    bool doClean = false;
-    bool doJson = false;
-    bool doSelfTest = false;
-    bool doSmokeUi = false;
-    bool doHelp = false;
-    bool dryRun = false;
-    bool useRecycle = false;
-    bool includeModerate = false;
-    bool allowNonAdmin = false;
-    bool doSnapshot = false;
-    bool doDiff = false;
-    bool doDuplicates = false;
-    bool doApps = false;
-    bool doStartup = false;
-    bool doSecurityAudit = false;
-    bool doWslInfo = false;
-    std::wstring snapTarget;
-    std::wstring appFilter;
-    std::wstring diffOldPath;
-    std::wstring diffNewPath;
-    std::set<sysclean::CategoryId> filterCats;
-    std::wstring forwardedArgs;
-
-    for (int i = 1; i < argc; ++i) {
-        std::wstring arg = argv ? argv[i] : L"";
-        if (i > 1) forwardedArgs.push_back(L' ');
-        if (arg.find(L' ') != std::wstring::npos) {
-            forwardedArgs += L"\"" + arg + L"\"";
-        } else {
-            forwardedArgs += arg;
-        }
-        if (arg == L"--scan") doScan = true;
-        else if (arg == L"--clean") doClean = true;
-        else if (arg == L"--snapshot") doSnapshot = true;
-        else if (arg == L"--duplicates") doDuplicates = true;
-        else if (arg == L"--apps") doApps = true;
-        else if (arg == L"--startup") doStartup = true;
-        else if (arg == L"--security-audit") doSecurityAudit = true;
-        else if (arg == L"--wsl-info") doWslInfo = true;
-        else if (arg == L"--diff") {
-            doDiff = true;
-            if (i + 2 < argc && argv) {
-                diffOldPath = argv[i + 1];
-                diffNewPath = argv[i + 2];
-            }
-        }
-        else if (arg == L"--json") doJson = true;
-        else if (arg == L"--self-test") doSelfTest = true;
-        else if (arg == L"--smoke-ui") doSmokeUi = true;
-        else if (arg == L"--allow-non-admin") allowNonAdmin = true;
-        else if (arg == L"--help" || arg == L"-h" || arg == L"/?") doHelp = true;
-        else if (arg == L"--dry-run") dryRun = true;
-        else if (arg == L"--recycle") useRecycle = true;
-        else if (arg == L"--include-moderate") includeModerate = true;
-        else if (sysclean::util::StartsWithI(arg, L"--target=")) {
-            snapTarget = arg.substr(9);
-        }
-        else if (sysclean::util::StartsWithI(arg, L"--filter=")) {
-            appFilter = arg.substr(9);
-        }
-        else if (sysclean::util::StartsWithI(arg, L"--category=")) {
-            std::string slug = sysclean::util::WideToUtf8(arg.substr(11));
-            sysclean::CategoryId cat;
-            if (sysclean::TryParseCategorySlug(slug, cat)) {
-                filterCats.insert(cat);
-            }
-        }
-    }
-    bool isGuiMode = (!argv || argc <= 1);
+    auto cli = sysclean::ParseAndValidateCliArgs(argc, argv);
     if (argv) LocalFree(argv);
 
-    if (doHelp) {
+    const bool doScan = cli.doScan;
+    const bool doClean = cli.doClean;
+    const bool doJson = cli.doJson;
+    const bool doSelfTest = cli.doSelfTest;
+    const bool doSmokeUi = cli.doSmokeUi;
+    const bool doHelp = cli.doHelp;
+    const bool dryRun = cli.dryRun;
+    const bool useRecycle = cli.useRecycle;
+    const bool includeModerate = cli.includeModerate;
+    const bool allowNonAdmin = cli.allowNonAdmin;
+    const bool doSnapshot = cli.doSnapshot;
+    const bool doDiff = cli.doDiff;
+    const bool doDuplicates = cli.doDuplicates;
+    const bool doApps = cli.doApps;
+    const bool doStartup = cli.doStartup;
+    const bool doSecurityAudit = cli.doSecurityAudit;
+    const bool doWslInfo = cli.doWslInfo;
+    const bool isGuiMode = cli.isGuiMode;
+    const std::wstring& snapTarget = cli.snapTarget;
+    const std::wstring& appFilter = cli.appFilter;
+    const std::wstring& diffOldPath = cli.diffOldPath;
+    const std::wstring& diffNewPath = cli.diffNewPath;
+    const std::set<sysclean::CategoryId>& filterCats = cli.filterCats;
+    const std::wstring& forwardedArgs = cli.forwardedArgs;
+
+    if (doHelp && cli.errCode.empty()) {
         WriteCliUtf8(kHelpText);
         return 0;
+    }
+
+    if (!cli.errCode.empty()) {
+        if (doJson) {
+            WriteCliUtf8(sysclean::BuildCliOrApiErrorJson(cli.errCode, cli.errMsg, cli.invalidTokens) + "\n");
+        } else {
+            WriteCliUtf8("[ERROR] " + cli.errMsg + "\n");
+        }
+        return 2;
     }
 
     // Enforce mandatory Administrator elevation (manifest + runtime fallback guard)
@@ -329,8 +295,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                 WriteCliUtf8(sysclean::Engine::ToJson(cleanRep));
             } else {
                 std::ostringstream oss;
-                oss << "Cleaned: " << cleanRep.itemsCleaned
+                oss << (dryRun ? "Dry run | " : "") << "Cleaned: " << cleanRep.itemsCleaned
                     << " items | Freed: " << sysclean::util::WideToUtf8(sysclean::util::FormatBytes(cleanRep.bytesFreed))
+                    << " | Recycled: " << cleanRep.itemsRecycled << " items ("
+                    << sysclean::util::WideToUtf8(sysclean::util::FormatBytes(cleanRep.bytesRecycled)) << ")"
+                    << " | Skipped(unsupported): " << cleanRep.itemsSkippedUnsupported
                     << " | Skipped(locked): " << cleanRep.itemsSkippedLocked
                     << " | Errors: " << cleanRep.errorsCount << "\n";
                 if (!cleanRep.registryBackupFile.empty()) {
@@ -341,7 +310,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                 }
                 WriteCliUtf8(oss.str());
             }
-            return cleanRep.errorsCount == 0 ? 0 : 1;
+            return cleanRep.errorsCount == 0 && !cleanRep.cancelled ? 0 : 1;
         }
 
         if (doJson) {

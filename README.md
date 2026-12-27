@@ -5,7 +5,7 @@
 ## 六大核心模块（顶部六标签页）
 
 ### 1. 深度垃圾清理
-- **系统临时与缓存 (`sys_temp`)**：用户/系统临时文件（1 小时年龄保护）、未锁定缩略图/图标缓存、GPU 着色器缓存、旧 Prefetch、回收站。
+- **系统临时与缓存 (`sys_temp`)**：用户/系统临时文件（1 小时年龄保护）、未锁定缩略图/图标缓存、GPU 着色器缓存、旧 Prefetch。清空回收站是独立操作，必须关闭回收模式并完成两次确认。
 - **Windows 深层空间 (`win_deep`)**：Windows Update 下载缓存、传递优化缓存、崩溃转储与旧 CBS/DISM 日志、原生 `msi.dll` + 注册表双校验孤立 `Windows\Installer` 安装包、`Windows.old`、WinSxS (`DISM`)、`hiberfil.sys` (`powercfg`)。
 - **安装残留与孤立配置 (`install_leftovers`)**：Program Files 空壳残留目录、30 天未活动且未匹配已安装软件的孤立 `AppData`/`ProgramData` 配置、InstallShield 孤立 `{GUID}` 缓存。
 - **残留注册表与配置项 (`registry_leftovers`)**：失效卸载项、死链 `App Paths`、失效开机启动项、陈旧 `MuiCache`/`AppCompatFlags`、空置 `HKCU\Software` 分支。**清理前自动导出 UTF-16LE `.reg` 备份至 `%LOCALAPPDATA%\SysClean\Backups\`。**
@@ -27,7 +27,7 @@
 ### 应用卸载（独立标签页，v2.1 新增）
 - **全渠道多版本盘点**：Win32/MSI（`HKLM`/`HKCU`，不再按名称折叠，镜像键自动去重）、MSIX/商店/运行库、npm 全局 CLI、Codex Sandbox Runner 等版本化二进制及同目录未登记旧版目录。
 - **严格同产品分组**：只有同一产品的不同版本才归为一张“多版本分组卡片”，默认展开、按版本从新到旧排列，标注“最新当前版/历史旧版本”。
-- **两阶段卸载**：先官方卸载；失效或残留时一键转“强力手动删除”（结束占用进程、`.reg` 备份、强制删除目录/快捷方式/注册表键，被锁文件重启后删除）；孤立旧版可“清理 N 个旧版”批量处理；全程停留当前页，保留滚动位置。
+- **两阶段卸载**：先官方卸载；失效或残留时一键转“强力手动删除”（校验路径和注册表归属、完成 `.reg` 备份后再结束占用进程并删除目标）；孤立旧版可“清理 N 个旧版”批量处理；全程停留当前页，保留滚动位置。
 - CLI：`SysClean.exe --apps [--filter=<keyword>] [--json]`
 
 ### 4. 限制与安全体检
@@ -42,6 +42,12 @@
 - **内部启动项与耗时（v2.2 升级）**：同时扫描系统级 `systemd` 与普通用户级 **`systemd --user`**（含 `.service`、`.timer` 及自定义伴随 `static` 单元），自动区分 **`用户手动添加`**、**`系统默认`** 与 **`计划任务/启动脚本 (cron / rc.local)`** 三大可折叠分组；任意单元可点击展开详情抽屉查看 `FragmentPath`、`ActiveState/SubState`、作用域、启动耗时与 `ExecStart`；开关自动分流至 `systemctl` / `systemctl --user`。
 - **内部垃圾清理与虚拟盘压缩**：一键扫描清理远程 IDE（VS Code/Cursor/Antigravity/JetBrains）旧版本服务端（自动保留最新构建）、APT 缓存、`journald` 日志、`/tmp`、Linux 开发缓存与 Docker 可回收空间；提供 GUI 确认后的 `fstrim` + `wsl --shutdown` + 原生 **`VirtDisk.dll` (`CompactVirtualDisk`)** 物理压缩。
 
+### 清理与卸载保护
+
+- 启用回收站模式后，普通文件与目录通过 Windows 回收站处理。清理目录内容时保留根目录。路径过长、无法回收或操作失败的项目不会改用永久删除。注册表操作与系统命令不受回收站保护。
+- 清理结果中的 `bytesRecycled` 和 `itemsRecycled` 统计已回收的容量和项目数，回收容量不计入 `bytesFreed`。`itemsSkippedUnsupported` 统计不支持的项目。`cancelled` 标记操作是否取消。演练模式只给出估算。
+- 强力卸载遇到共享目录或注册表目标冲突、备份失败时跳过该应用。批量清理保留并列最新和版本不明的条目。MSIX 使用系统包管理器卸载，无法确认卸载结果时不报告成功。
+
 ## 构建与命令行
 
 ```bat
@@ -50,7 +56,7 @@ build.bat
 
 ```bat
 SysClean.exe --scan [--json] [--category=<slug>]
-SysClean.exe --clean [--dry-run] [--recycle] [--include-moderate] [--json]
+SysClean.exe --clean [--dry-run] [--recycle] [--include-moderate] [--json] [--category=<slug>]
 SysClean.exe --snapshot [--target=<path>] [--json]
 SysClean.exe --diff <old.scsnap> <new.scsnap> [--json]
 SysClean.exe --duplicates [--target=<path>] [--json]
@@ -63,3 +69,8 @@ SysClean.exe --help
 ```
 
 > 清单使用 `requireAdministrator` 强制以管理员权限启动（双击自动弹出 UAC 确认）。CLI 诊断可附加 `--allow-non-admin`。
+
+
+`--scan` 和 `--clean` 省略分类时扫描全部分类。可以重复指定 `--category`，也可使用逗号分隔多个分类。显式空分类、拼写错误或混合无效分类会在扫描前返回退出码 2。`--json` 会输出包含 `error.code` 和 `error.message` 的错误对象。C API 保留空指针或空字符串表示全部分类的约定，非空列表中的无效项会使整次调用失败。
+
+建议先运行 `SysClean.exe --clean --dry-run --recycle --category=sys_temp,app_caches --json` 查看预计处理范围。

@@ -387,43 +387,6 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
         }
         FinalizeRule(ctx, std::move(rule), false, out);
     }
-
-    if (ctx.cancelFlag.load()) return;
-
-    // 6. Recycle Bin
-    ctx.Report(L"正在扫描系统临时与缓存", L"系统回收站", 0.16);
-    {
-        RuleResult rule;
-        rule.id = "recycle_bin";
-        rule.category = CategoryId::SysTemp;
-        rule.name = L"系统回收站";
-        rule.description = L"清空所有本地固定磁盘驱动器的回收站";
-        rule.risk = RiskLevel::Safe;
-
-        DWORD drives = GetLogicalDrives();
-        uint64_t totalBinBytes = 0;
-        uint64_t totalBinItems = 0;
-        for (int i = 0; i < 26; ++i) {
-            if (!(drives & (1U << i))) continue;
-            wchar_t root[4] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', L'\0'};
-            if (GetDriveTypeW(root) != DRIVE_FIXED) continue;
-            SHQUERYRBINFO info = {};
-            info.cbSize = sizeof(info);
-            if (SUCCEEDED(SHQueryRecycleBinW(root, &info))) {
-                totalBinBytes += static_cast<uint64_t>(info.i64Size);
-                totalBinItems += static_cast<uint64_t>(info.i64NumItems);
-            }
-        }
-        if (totalBinBytes > 0 || totalBinItems > 0) {
-            CleanItem item;
-            item.path = L"RecycleBin://AllFixedDrives";
-            item.sizeBytes = totalBinBytes;
-            item.actionKind = ItemActionKind::EmptyRecycleBin;
-            item.detail = L"共包含 " + FormatCount(static_cast<size_t>(totalBinItems)) + L" 个已删除项目";
-            rule.items.push_back(std::move(item));
-        }
-        FinalizeRule(ctx, std::move(rule), true, out);
-    }
 }
 
 void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {

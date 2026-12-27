@@ -103,6 +103,7 @@ private:
         IdleCenterScanButton,
         ThemeToggle,
         RecycleToggle,
+        EmptyRecycleBinButton,
         BackupButton,
         ElevatePill,
         SelectAllOverview,
@@ -225,6 +226,7 @@ private:
     void CancelOperation();
     void JoinWorker();
     void RelaunchAsAdmin();
+    void EmptyRecycleBinExplicit();
     void OpenPathInExplorer(const std::wstring& path, bool selectFile);
 
     // Tab 2: Space Diff & Duplicate Hunter
@@ -332,6 +334,7 @@ private:
     AppPhase phase_ = AppPhase::Idle;
     int selectedCategory_ = -1;
     bool useRecycleBin_ = false;
+    bool cleaningUseRecycleBin_ = false;
     bool isAdmin_ = false;
     bool hasCleanSummary_ = false;
     bool categoryCollapsed_[7] = {};

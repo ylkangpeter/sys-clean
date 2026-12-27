@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <mutex>
 #include <unordered_map>
 
 namespace sysclean::ui {
@@ -12,6 +13,37 @@ using namespace util;
 namespace {
 constexpr UINT WM_APP_UNINST_SCAN_DONE = WM_APP + 108;
 constexpr UINT WM_APP_UNINST_ACTION_DONE = WM_APP + 109;
+
+struct UninstUiSessionState {
+    std::mutex mtx;
+    std::wstring lastActionBanner;
+    size_t batchAttempted = 0;
+    size_t batchSucceeded = 0;
+    size_t batchAbortedPreflight = 0;
+    size_t batchAbortedBackup = 0;
+    size_t batchFailedOther = 0;
+    size_t batchBackupSucceeded = 0;
+    size_t batchBackupFailed = 0;
+    size_t batchGuardedSkipped = 0;
+    bool batchCancelled = false;
+    std::vector<std::wstring> batchIssues;
+
+    void ResetBatch(size_t guardedSkipped) {
+        std::lock_guard<std::mutex> lk(mtx);
+        batchAttempted = 0;
+        batchSucceeded = 0;
+        batchAbortedPreflight = 0;
+        batchAbortedBackup = 0;
+        batchFailedOther = 0;
+        batchBackupSucceeded = 0;
+        batchBackupFailed = 0;
+        batchGuardedSkipped = guardedSkipped;
+        batchCancelled = false;
+        batchIssues.clear();
+    }
+};
+
+UninstUiSessionState g_uninstUi;
 
 const wchar_t* SourceBadgeText(AppSourceKind src, bool isMsi) {
     switch (src) {
@@ -85,7 +117,8 @@ void MainWindow::StartUninstallerAction(size_t appIndex, bool forceMode) {
     std::wstring backupDir = Engine::DefaultBackupDirectory();
     uninstWorker_ = std::thread([this, appCopy, forceMode, backupDir]() {
         if (forceMode) {
-            pendingForceRes_ = ForceManualUninstallApp(appCopy, backupDir, uninstCancel_);
+            AppInventoryReport liveInv = ScanAllInstalledApps(uninstCancel_);
+            pendingForceRes_ = ForceManualUninstallApp(appCopy, backupDir, liveInv.apps, uninstCancel_);
         } else {
             pendingOfficialRes_ = RunOfficialUninstall(appCopy, uninstCancel_);
         }
@@ -105,15 +138,52 @@ void MainWindow::StartUninstallerBatchCleanOld(const std::wstring& familyKey) {
         if (c != 0) return c > 0;
         return (a.source == AppSourceKind::OrphanVersion) < (b.source == AppSourceKind::OrphanVersion);
     });
-    std::vector<InstalledAppInfo> olds(members.begin() + 1, members.end());
-    uint64_t bytes = 0;
-    for (const auto& o : olds) bytes += o.estimatedBytes;
 
-    std::wstring msg = L"\u5c06\u4fdd\u7559\u6700\u65b0\u7248\u672c v" + members[0].displayVersion +
-                       L"\uff0c\u5e76\u5f3a\u529b\u6e05\u7406\u5176\u4f59 " + std::to_wstring(olds.size()) +
-                       L" \u4e2a\u5386\u53f2\u65e7\u7248\u672c\uff08\u9884\u8ba1\u91ca\u653e " + FormatBytes(bytes) +
-                       L"\uff09\u3002\n\u5c06\u81ea\u52a8\u7ed3\u675f\u5360\u7528\u8fdb\u7a0b\u3001\u5907\u4efd .reg \u5e76\u5220\u9664\u8fd9\u4e9b\u7248\u672c\u3002\u662f\u5426\u7ee7\u7eed\uff1f";
-    if (MessageBoxW(hwnd_, msg.c_str(), L"SysClean \u2014 \u6e05\u7406\u5386\u53f2\u65e7\u7248\u672c",
+    BatchOldVersionPlan plan = PlanBatchOldVersionCleanup(members, uninstReport_.apps);
+    if (plan.cleanableIndices.empty()) {
+        std::wstring msg = L"当前系列中没有可安全批量清理的历史旧版本（已自动保护最新版、同版本并存及版本未知/存在冲突的条目）。";
+        if (!plan.skippedIndices.empty()) {
+            msg += L"\n\n跳过原因：";
+            size_t shown = 0;
+            for (const auto& sk : plan.skippedIndices) {
+                if (shown >= 6) {
+                    msg += L"\n• ... 等共 " + std::to_wstring(plan.skippedIndices.size()) + L" 项";
+                    break;
+                }
+                msg += L"\n• " + sk.second;
+                ++shown;
+            }
+        }
+        MessageBoxW(hwnd_, msg.c_str(), L"SysClean — 批量清理预检提示", MB_ICONINFORMATION | MB_OK);
+        return;
+    }
+
+    std::vector<InstalledAppInfo> olds;
+    olds.reserve(plan.cleanableIndices.size());
+    uint64_t bytes = 0;
+    for (size_t idx : plan.cleanableIndices) {
+        olds.push_back(members[idx]);
+        bytes += members[idx].estimatedBytes;
+    }
+
+    std::wstring newestDesc = plan.hasKnownNewest ? (L"v" + plan.newestVersion) : L"未知版本";
+    std::wstring msg = L"将保留最新版本 " + newestDesc +
+                       L"（含并列最新版与版本未知保护项），并强力清理 " + std::to_wstring(olds.size()) +
+                       L" 个确认旧版本（预计释放 " + FormatBytes(bytes) + L"）。";
+    if (!plan.skippedIndices.empty()) {
+        msg += L"\n另有 " + std::to_wstring(plan.skippedIndices.size()) + L" 个条目因版本保护或路径/注册表冲突已自动跳过。";
+    }
+    if (olds.front().source == AppSourceKind::MsixAppx) {
+        const auto machineCount = std::count_if(olds.begin(), olds.end(), [](const auto& app) {
+            return app.isMachineScope;
+        });
+        msg += L"\n仅通过系统包管理器卸载。";
+        if (machineCount) msg += L"其中 " + std::to_wstring(machineCount) + L" 个系统级包将为所有用户卸载。";
+        msg += L"是否继续？";
+    } else {
+        msg += L"\n\n将先执行全量盘点安全预检与 .reg 备份（备份失败将中止当前项），再清理文件与注册表。是否继续？";
+    }
+    if (MessageBoxW(hwnd_, msg.c_str(), L"SysClean — 清理历史旧版本",
                     MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
 
     if (uninstWorker_.joinable()) uninstWorker_.join();
@@ -121,20 +191,47 @@ void MainWindow::StartUninstallerBatchCleanOld(const std::wstring& familyKey) {
     activeBatchApps_ = olds;
     pendingBatchRemovedIds_.clear();
     pendingBatchFreed_ = 0;
+    g_uninstUi.ResetBatch(plan.skippedIndices.size());
     uninstCancel_.store(false);
     uninstBusy_ = true;
     activeUninstApp_ = members[0];
-    uninstStatus_ = L"\u6b63\u5728\u6e05\u7406 " + std::to_wstring(olds.size()) + L" \u4e2a\u5386\u53f2\u65e7\u7248\u672c: " + members[0].groupDisplayName;
+    uninstStatus_ = L"正在预检并清理 " + std::to_wstring(olds.size()) + L" 个历史旧版本: " + members[0].groupDisplayName;
     InvalidateRect(hwnd_, nullptr, FALSE);
 
     std::wstring backupDir = Engine::DefaultBackupDirectory();
     uninstWorker_ = std::thread([this, olds, backupDir]() {
+        AppInventoryReport liveInv = ScanAllInstalledApps(uninstCancel_);
         for (const auto& o : olds) {
-            if (uninstCancel_.load()) break;
-            ForceRemoveResult r = ForceManualUninstallApp(o, backupDir, uninstCancel_);
+            if (uninstCancel_.load()) {
+                std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+                g_uninstUi.batchCancelled = true;
+                break;
+            }
+            BatchLiveValidationResult liveVal = ValidateBatchTargetInLiveInventory(o, olds, liveInv.apps);
+            if (!liveVal.valid) {
+                std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+                ++g_uninstUi.batchAttempted;
+                ++g_uninstUi.batchAbortedPreflight;
+                g_uninstUi.batchIssues.push_back(o.displayName + L" (v" + o.displayVersion + L"): " + liveVal.reason);
+                continue;
+            }
+            ForceRemoveResult r = ForceManualUninstallApp(o, backupDir, liveInv.apps, uninstCancel_);
+            std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+            ++g_uninstUi.batchAttempted;
+            if (r.regBackupAttempted) {
+                if (r.regBackupSucceeded) ++g_uninstUi.batchBackupSucceeded;
+                else ++g_uninstUi.batchBackupFailed;
+            }
             if (r.succeeded) {
                 pendingBatchRemovedIds_.push_back(o.uniqueId);
                 pendingBatchFreed_ += r.bytesReclaimed;
+                ++g_uninstUi.batchSucceeded;
+            } else {
+                if (r.abortedByPreflight) ++g_uninstUi.batchAbortedPreflight;
+                else if (r.abortedByBackup) ++g_uninstUi.batchAbortedBackup;
+                else if (r.cancelled) g_uninstUi.batchCancelled = true;
+                else ++g_uninstUi.batchFailedOther;
+                g_uninstUi.batchIssues.push_back(o.displayName + L" (v" + o.displayVersion + L"): " + r.message);
             }
         }
         PostMessageW(hwnd_, WM_APP_UNINST_ACTION_DONE, 0, 0);
@@ -149,7 +246,12 @@ void MainWindow::OnUninstScanDone() {
     wchar_t buf[180] = {};
     swprintf(buf, 180, L"应用盘点完成 · 共 %zu 项 · 多版本并存系列 %zu 组 · 用时 %.2f 秒",
              uninstReport_.apps.size(), uninstReport_.multiVersionAppCount, uninstReport_.durationSeconds);
-    uninstStatus_ = buf;
+    std::wstring banner;
+    {
+        std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+        banner = g_uninstUi.lastActionBanner;
+    }
+    uninstStatus_ = banner.empty() ? std::wstring(buf) : (banner + L"  |  " + buf);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -160,6 +262,7 @@ void MainWindow::OnUninstActionDone() {
     if (activeUninstIsBatch_) {
         activeUninstIsBatch_ = false;
         size_t removed = pendingBatchRemovedIds_.size();
+        size_t totalPlanned = activeBatchApps_.size();
         uninstReport_.apps.erase(
             std::remove_if(uninstReport_.apps.begin(), uninstReport_.apps.end(), [&](const InstalledAppInfo& x) {
                 return std::find(pendingBatchRemovedIds_.begin(), pendingBatchRemovedIds_.end(), x.uniqueId) != pendingBatchRemovedIds_.end();
@@ -167,10 +270,57 @@ void MainWindow::OnUninstActionDone() {
             uninstReport_.apps.end());
         RecomputeFamilyCounts(uninstReport_);
         ClampScroll();
-        uninstStatus_ = L"\u5df2\u6e05\u7406 " + std::to_wstring(removed) + L"/" + std::to_wstring(activeBatchApps_.size()) +
-                        L" \u4e2a\u5386\u53f2\u65e7\u7248\u672c\uff0c\u91ca\u653e\u7ea6 " + FormatBytes(pendingBatchFreed_) +
-                        L"\uff08\u5df2\u5907\u4efd .reg\uff09";
+
+        size_t attempted = 0, abPreflight = 0, abBackup = 0, failedOther = 0, bkpOk = 0, bkpFail = 0, guardedSk = 0;
+        bool cancelled = false;
+        std::vector<std::wstring> issues;
+        {
+            std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+            attempted = g_uninstUi.batchAttempted;
+            abPreflight = g_uninstUi.batchAbortedPreflight;
+            abBackup = g_uninstUi.batchAbortedBackup;
+            failedOther = g_uninstUi.batchFailedOther;
+            bkpOk = g_uninstUi.batchBackupSucceeded;
+            bkpFail = g_uninstUi.batchBackupFailed;
+            guardedSk = g_uninstUi.batchGuardedSkipped;
+            cancelled = g_uninstUi.batchCancelled;
+            issues = g_uninstUi.batchIssues;
+        }
+
+        std::wstring summary = L"批量清理: 成功 " + std::to_wstring(removed) + L"/" + std::to_wstring(totalPlanned) +
+                               L" 项（执行 " + std::to_wstring(attempted) + L" 项），释放 " + FormatBytes(pendingBatchFreed_);
+        if (guardedSk > 0) summary += L"，预检保护跳过 " + std::to_wstring(guardedSk) + L" 项";
+        if (abPreflight > 0) summary += L"，冲突中止 " + std::to_wstring(abPreflight) + L" 项";
+        if (abBackup > 0) summary += L"，备份失败中止 " + std::to_wstring(abBackup) + L" 项";
+        if (failedOther > 0) summary += L"，失败 " + std::to_wstring(failedOther) + L" 项";
+        if (cancelled) summary += L"（已取消）";
+
+        if (bkpOk > 0 && bkpFail == 0) summary += L" · 已备份 " + std::to_wstring(bkpOk) + L" 份 .reg";
+        else if (bkpOk > 0 && bkpFail > 0) summary += L" · .reg 备份成功 " + std::to_wstring(bkpOk) + L"/失败 " + std::to_wstring(bkpFail);
+        else if (bkpFail > 0) summary += L" · .reg 备份失败";
+        else summary += L" · 无注册表项需备份";
+
+        {
+            std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+            g_uninstUi.lastActionBanner = summary;
+        }
+        uninstStatus_ = summary;
         activeBatchApps_.clear();
+
+        if (!issues.empty() || cancelled) {
+            std::wstring detail = summary + L"\n";
+            size_t shown = 0;
+            for (const auto& is : issues) {
+                if (shown >= 6) {
+                    detail += L"\n• ... 等共 " + std::to_wstring(issues.size()) + L" 条明细";
+                    break;
+                }
+                detail += L"\n• " + is;
+                ++shown;
+            }
+            MessageBoxW(hwnd_, detail.c_str(), L"SysClean — 批量清理结果", MB_ICONWARNING | MB_OK);
+        }
+
         InvalidateRect(hwnd_, nullptr, FALSE);
         StartUninstallerScan();
         return;
@@ -178,11 +328,33 @@ void MainWindow::OnUninstActionDone() {
 
     if (!activeUninstWasForce_) {
         const auto& res = pendingOfficialRes_;
-        if (!res.launched || res.stillPresent) {
+        if (res.cancelled) {
+            uninstStatus_ = L"已取消卸载: " + activeUninstApp_.displayName;
+            {
+                std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+                g_uninstUi.lastActionBanner = uninstStatus_;
+            }
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (activeUninstApp_.source == AppSourceKind::MsixAppx) {
+            if (!res.launched || res.stillPresent || res.timedOut || res.exitCode != 0) {
+                uninstStatus_ = res.message;
+                {
+                    std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+                    g_uninstUi.lastActionBanner = uninstStatus_;
+                }
+                MessageBoxW(hwnd_, res.message.c_str(), L"SysClean — MSIX 卸载提示", MB_ICONWARNING | MB_OK);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                StartUninstallerScan();
+                return;
+            }
+            uninstStatus_ = L"MSIX 官方卸载已完成并校验移除: " + activeUninstApp_.displayName;
+        } else if (!res.launched || res.stillPresent) {
             std::wstring msg = L"官方卸载未完成或已失效：\n" + res.message +
                                L"\n\n目标：" + activeUninstApp_.displayName +
                                (activeUninstApp_.displayVersion.empty() ? L"" : (L" v" + activeUninstApp_.displayVersion)) +
-                               L"\n\n是否立即对该版本执行「强力手动删除」？\n（将自动结束占用进程、备份 .reg、强制删除目标目录与残留快捷方式）";
+                               L"\n\n是否立即对该版本执行「强力手动删除」？\n（将先进行安全冲突预检与 .reg 备份，再结束占用进程并删除目标）";
             if (MessageBoxW(hwnd_, msg.c_str(), L"SysClean — 转入强力手动删除",
                             MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON1) == IDYES) {
                 auto it = std::find_if(uninstReport_.apps.begin(), uninstReport_.apps.end(),
@@ -193,15 +365,44 @@ void MainWindow::OnUninstActionDone() {
                 }
             }
             uninstStatus_ = res.message;
+            {
+                std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+                g_uninstUi.lastActionBanner = uninstStatus_;
+            }
             InvalidateRect(hwnd_, nullptr, FALSE);
             return;
+        } else if (res.exitCode != 0) {
+            uninstStatus_ = L"官方卸载返回非零退出码 " + std::to_wstring(res.exitCode) + L": " + activeUninstApp_.displayName;
+        } else {
+            uninstStatus_ = L"官方卸载已完成: " + activeUninstApp_.displayName;
         }
-        uninstStatus_ = L"官方卸载已完成: " + activeUninstApp_.displayName;
+        {
+            std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+            g_uninstUi.lastActionBanner = uninstStatus_;
+        }
     } else {
         const auto& fr = pendingForceRes_;
-        uninstStatus_ = fr.message + (fr.regBackupFile.empty() ? L"" : L"（已备份 .reg）");
+        std::wstring bkpSuffix;
+        if (!fr.regBackupFile.empty()) {
+            bkpSuffix = L"（已备份: " + GetFileName(fr.regBackupFile) + L"）";
+        } else if (fr.regBackupAttempted && !fr.regBackupSucceeded) {
+            bkpSuffix = L"（注册表备份失败，已中止）";
+        } else if (fr.abortedByPreflight) {
+            bkpSuffix = L"（预检保护拦截）";
+        } else if (activeUninstApp_.source == AppSourceKind::MsixAppx) {
+            bkpSuffix = L"（MSIX 系统包管理）";
+        } else {
+            bkpSuffix = L"（无注册表项需备份）";
+        }
+        uninstStatus_ = fr.message + bkpSuffix;
+        {
+            std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+            g_uninstUi.lastActionBanner = uninstStatus_;
+        }
         if (!fr.succeeded) {
-            MessageBoxW(hwnd_, fr.message.c_str(), L"SysClean 强力删除提示", MB_ICONINFORMATION | MB_OK);
+            MessageBoxW(hwnd_, uninstStatus_.c_str(), L"SysClean 强力删除提示", MB_ICONWARNING | MB_OK);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
         }
     }
 
@@ -231,8 +432,8 @@ void MainWindow::OnUninstActionDone() {
     }
     ClampScroll();
 
-    // Only prompt for residue cleanup when the LAST version of a family is removed, and clean in-place (never switch tabs!)
-    if (remainingSiblings == 0) {
+    // Only prompt for residue cleanup when the LAST non-MSIX version of a family is removed, and clean in-place (never switch tabs!)
+    if (remainingSiblings == 0 && activeUninstApp_.source != AppSourceKind::MsixAppx) {
         auto residue = ScanPostUninstallResidue(activeUninstApp_, uninstCancel_);
         if (!residue.rules.empty()) {
             std::wstring listPreview;
@@ -263,7 +464,10 @@ void MainWindow::OnUninstActionDone() {
                 opts.backupDirectory = Engine::DefaultBackupDirectory();
                 auto cr = Engine().Clean(residue, opts, uninstCancel_);
                 uninstStatus_ = L"已完成卸载并一并清理残留：释放 " + FormatBytes(cr.bytesFreed) +
-                                L"（成功 " + std::to_wstring(cr.itemsCleaned) + L" 项）";
+                                L"（成功 " + std::to_wstring(cr.itemsCleaned) + L" 项" +
+                                (cr.errorsCount > 0 ? (L"，失败 " + std::to_wstring(cr.errorsCount) + L" 项") : L"") + L"）";
+                std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+                g_uninstUi.lastActionBanner = uninstStatus_;
             }
         }
     }
@@ -275,6 +479,10 @@ void MainWindow::OnUninstActionDone() {
 bool MainWindow::HandleUninstallerClick(const HitRect& hit) {
     switch (hit.kind) {
         case HitKind::UninstRefresh:
+            {
+                std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
+                g_uninstUi.lastActionBanner.clear();
+            }
             StartUninstallerScan();
             return true;
         case HitKind::UninstFilterSelect:
@@ -307,7 +515,12 @@ bool MainWindow::HandleUninstallerClick(const HitRect& hit) {
                 std::wstring msg = L"即将启动官方卸载程序：\n" + app.displayName +
                                    (app.displayVersion.empty() ? L"" : (L" (v" + app.displayVersion + L")")) +
                                    L"\n\n若卸载器失效或卸载后仍有残留，SysClean 会提示您切换为「强力手动删除」。是否继续？";
-                if (MessageBoxW(hwnd_, msg.c_str(), L"SysClean 标准卸载", MB_ICONQUESTION | MB_YESNO) == IDYES) {
+                if (app.source == AppSourceKind::MsixAppx) {
+                    msg = L"将通过系统包管理器卸载 " + app.packageId +
+                          (app.isMachineScope ? L"\n此操作会影响所有用户。" : L"\n此操作仅影响当前用户。") +
+                          L"是否继续？";
+                }
+                if (MessageBoxW(hwnd_, msg.c_str(), L"SysClean 标准卸载", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) == IDYES) {
                     StartUninstallerAction(static_cast<size_t>(hit.indexA), false);
                 }
             }
@@ -315,16 +528,26 @@ bool MainWindow::HandleUninstallerClick(const HitRect& hit) {
         case HitKind::UninstForceDelete:
             if (hit.indexA >= 0 && hit.indexA < static_cast<int>(uninstReport_.apps.size())) {
                 const auto& app = uninstReport_.apps[hit.indexA];
-                std::wstring msg = L"⚠ 确认执行「强力手动删除」？\n\n"
-                                   L"目标：" + app.displayName +
-                                   (app.displayVersion.empty() ? L"" : (L" (v" + app.displayVersion + L")")) +
-                                   L"\n路径：" + (app.installLocation.empty() ? app.packageId : app.installLocation) +
-                                   L"\n\n将依次执行：\n"
-                                   L"1. 结束该目录下的占用进程\n"
-                                   L"2. 自动导出注册表 .reg 备份\n"
-                                   L"3. 强制删除目标目录/文件与相关快捷方式\n"
-                                   L"4. 清理卸载注册表键\n\n是否继续？";
-                if (MessageBoxW(hwnd_, msg.c_str(), L"SysClean — 强力手动删除确认",
+                std::wstring msg;
+                if (app.source == AppSourceKind::MsixAppx) {
+                    msg = L"确认通过系统包管理器卸载该 MSIX 应用？\n\n"
+                          L"目标：" + app.displayName +
+                          (app.displayVersion.empty() ? L"" : (L" (v" + app.displayVersion + L")")) +
+                          L"\n包标识：" + app.packageId +
+                          (app.isMachineScope ? L"\n此操作会影响所有用户。" : L"\n此操作仅影响当前用户。") +
+                          L"\n\n将仅调用系统包管理器 (Remove-AppxPackage) 并校验完整包已移除，不会手动删除 WindowsApps、用户共享数据或注册表。是否继续？";
+                } else {
+                    msg = L"⚠ 确认执行「强力手动删除」？\n\n"
+                          L"目标：" + app.displayName +
+                          (app.displayVersion.empty() ? L"" : (L" (v" + app.displayVersion + L")")) +
+                          L"\n路径：" + (app.installLocation.empty() ? app.packageId : app.installLocation) +
+                          L"\n\n将依次执行：\n"
+                          L"1. 全量盘点安全预检（检测路径/重解析点/注册表冲突）\n"
+                          L"2. 自动导出卸载注册表 .reg 备份（失败将自动中止）\n"
+                          L"3. 结束占用进程并强制删除目标与相关快捷方式\n"
+                          L"4. 清理卸载注册表键\n\n是否继续？";
+                }
+                if (MessageBoxW(hwnd_, msg.c_str(), L"SysClean — 强力删除确认",
                                 MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES) {
                     StartUninstallerAction(static_cast<size_t>(hit.indexA), true);
                 }
@@ -585,10 +808,16 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
             StrokeRounded(card, 10.0f, palette_.moderate, 1.2f);
             FillRounded(D2D1::RectF(card.left + 1.0f, card.top + 10.0f, card.left + 5.0f, card.bottom - 10.0f), 2.0f, palette_.moderate);
 
-            const auto& newest = uninstReport_.apps[g.idx[0]];
-            bool allOldOrphan = true;
-            for (size_t k = 1; k < g.idx.size(); ++k) {
-                if (uninstReport_.apps[g.idx[k]].source != AppSourceKind::OrphanVersion) { allOldOrphan = false; break; }
+            std::vector<InstalledAppInfo> members;
+            members.reserve(g.idx.size());
+            for (size_t idx : g.idx) members.push_back(uninstReport_.apps[idx]);
+            BatchOldVersionPlan plan = PlanBatchVersionsOnly(members);
+            bool allCleanableOrphan = !plan.cleanableIndices.empty();
+            for (size_t ci : plan.cleanableIndices) {
+                if (members[ci].source != AppSourceKind::OrphanVersion) {
+                    allCleanableOrphan = false;
+                    break;
+                }
             }
 
             D2D1_RECT_F hdr = D2D1::RectF(card.left, card.top, card.right, card.top + kHdrH);
@@ -601,16 +830,17 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
             DrawTextLine(collapsed ? L"▸" : L"▾", D2D1::RectF(card.left + 12, hdr.top, card.left + 30, hdr.bottom),
                          fmtCenterBtn_, palette_.moderate, DWRITE_TEXT_ALIGNMENT_CENTER);
             DrawTextLine(g.title, D2D1::RectF(card.left + 36, hdr.top + 6, hdr.right - 300, hdr.top + 29), fmtBodyBold_, palette_.textPrimary);
-            std::wstring subt = L"本机并存 " + std::to_wstring(g.idx.size()) + L" 个版本 · 最新 v" + newest.displayVersion +
+            std::wstring newestLabel = plan.hasKnownNewest ? (L"v" + plan.newestVersion) : L"版本未知";
+            std::wstring subt = L"本机并存 " + std::to_wstring(g.idx.size()) + L" 个版本 · 最新 " + newestLabel +
                                 L" · 共占用 " + FormatBytes(g.total);
             DrawTextLine(subt, D2D1::RectF(card.left + 36, hdr.top + 29, hdr.right - 300, hdr.top + 49), fmtCaption_, palette_.textSecondary);
 
             float hpx = hdr.right - 16.0f;
-            if (allOldOrphan && !busy) {
+            if (allCleanableOrphan && !busy) {
                 D2D1_RECT_F bb = D2D1::RectF(hdr.right - 150, hdr.top + 12, hdr.right - 14, hdr.bottom - 12);
                 int iB = static_cast<int>(hits_.size());
                 hits_.push_back({bb, HitKind::UninstBatchCleanOld, groupSlot, -1});
-                std::wstring lbl = L"清理 " + std::to_wstring(g.idx.size() - 1) + L" 个旧版";
+                std::wstring lbl = L"清理 " + std::to_wstring(plan.cleanableIndices.size()) + L" 个旧版";
                 DrawButton(bb, lbl.c_str(), true, true, hoveredHit_ == iB, fmtBadge_);
                 hpx = bb.left - 10.0f;
             }
@@ -636,8 +866,16 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
                                  fmtBodyBold_, palette_.textPrimary);
 
                     float px = row.right - 264.0f;
-                    if (k == 0) DrawPillBadge(px, row.top + 14.0f, L"最新当前版", palette_.safe, palette_.safeSoft, false);
-                    else DrawPillBadge(px, row.top + 14.0f, L"历史旧版本", palette_.moderate, palette_.moderateSoft, false);
+                    VersionRole role = (k < plan.roles.size()) ? plan.roles[k] : VersionRole::Unknown;
+                    if (role == VersionRole::Newest) {
+                        DrawPillBadge(px, row.top + 14.0f, L"最新当前版", palette_.safe, palette_.safeSoft, false);
+                    } else if (role == VersionRole::TiedNewest) {
+                        DrawPillBadge(px, row.top + 14.0f, L"同版并存·保护", palette_.safe, palette_.safeSoft, false);
+                    } else if (role == VersionRole::Unknown) {
+                        DrawPillBadge(px, row.top + 14.0f, L"版本未知·保护", palette_.moderate, palette_.moderateSoft, false);
+                    } else {
+                        DrawPillBadge(px, row.top + 14.0f, L"历史旧版本", palette_.moderate, palette_.moderateSoft, false);
+                    }
                     DrawPillBadge(px, row.top + 14.0f, SourceBadgeText(app.source, app.isMsi), palette_.accent, palette_.accentSoft, false);
                     if (app.uninstallerMissing) DrawPillBadge(px, row.top + 14.0f, L"卸载器失效", palette_.deep, palette_.deepSoft, false);
 

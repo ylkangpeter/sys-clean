@@ -7,6 +7,9 @@
 #include "sysclean/wsl_manager.hpp"
 #include "engine/installed_index.hpp"
 #include "engine/scanners.hpp"
+#include "engine/regression_A.hpp"
+#include "engine/regression_B.hpp"
+#include "engine/regression_C.hpp"
 #include "engine/win_utils.hpp"
 
 #include <windows.h>
@@ -100,12 +103,22 @@ int RunSelfTest(std::string* outLog) {
         log += line + "\n";
     };
 
-    DWORD pid = GetCurrentProcessId();
+    GUID guid{};
+    wchar_t id[40]{};
+    if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, id, 40)) {
+        if (outLog) *outLog = "[SELF-TEST] Cannot allocate a unique sandbox.";
+        return 1;
+    }
+    const std::wstring runId(id);
     std::wstring tempRoot = GetEnvVar(L"TEMP");
-    std::wstring sandbox = JoinPath(tempRoot, L"SysClean_SelfTest_" + std::to_wstring(pid));
-    std::wstring regSandbox = L"Software\\SysClean_SelfTest_" + std::to_wstring(pid);
+    std::wstring sandbox = JoinPath(tempRoot, L"SysClean_SelfTest_" + runId);
+    std::wstring regSandbox = L"Software\\SysClean_SelfTest_" + runId;
     std::wstring regOrphan = regSandbox + L"\\OrphanKey";
 
+    if (tempRoot.empty() || !CreateDirectoryW(sandbox.c_str(), nullptr)) {
+        if (outLog) *outLog = "[SELF-TEST] Cannot create isolated sandbox.";
+        return 1;
+    }
     struct CleanupGuard {
         std::wstring dir;
         std::wstring regKey;
@@ -131,7 +144,6 @@ int RunSelfTest(std::string* outLog) {
     std::wstring dirPortable = JoinPath(dirApps, L"PortableActiveApp");
     std::wstring dirBackups = JoinPath(sandbox, L"backups");
 
-    CreateDirectoryW(sandbox.c_str(), nullptr);
     CreateDirectoryW(dirTemp.c_str(), nullptr);
     CreateDirectoryW(dirShortcuts.c_str(), nullptr);
     CreateDirectoryW(dirApps.c_str(), nullptr);
@@ -588,7 +600,7 @@ int RunSelfTest(std::string* outLog) {
     fakeApp.installLocation = fakeVerDir;
     fakeApp.regPath = L"HKCU\\" + regFakeAppSub;
     fakeApp.extraPaths.push_back(fakeShim);
-    ForceRemoveResult fr = ForceManualUninstallApp(fakeApp, dirBackups, cancel);
+    ForceRemoveResult fr = ForceManualUninstallApp(fakeApp, dirBackups, {fakeApp}, cancel);
     HKeyGuard checkGone;
     bool regGone = (RegOpenKeyExW(HKEY_CURRENT_USER, regFakeAppSub.c_str(), 0, KEY_READ, &checkGone) != ERROR_SUCCESS);
     bool s11cOk = dirGuardOk && fakeFiles && fakeRegCreated && fr.succeeded &&
@@ -751,7 +763,29 @@ int RunSelfTest(std::string* outLog) {
     }
 
     Log("[SELF-TEST][PASS] Suite 12: Clean progress transition (MSI -> SystemCommand heartbeat) + locked-dir tick");
-    Log("[SELF-TEST] ALL 12 SUITES PASSED");
+    struct Regression {
+        const char* name;
+        bool (*run)(std::string&, const std::wstring&);
+    };
+    const Regression regressions[] = {
+        {"Recycle safety and duplicate accounting", RunRegressionA},
+        {"Category validation and registry backups", RunRegressionB},
+        {"Uninstall safety and MSIX verification", RunRegressionC},
+    };
+    int suite = 13;
+    for (const auto& test : regressions) {
+        std::string error;
+        bool passed = test.run(error, runId);
+        Log(std::string("[SELF-TEST]") + (passed ? "[PASS]" : "[FAIL]") +
+            " Suite " + std::to_string(suite) + ": " + test.name +
+            (error.empty() ? "" : " - " + error));
+        if (!passed) {
+            if (outLog) *outLog = log;
+            return suite;
+        }
+        ++suite;
+    }
+    Log("[SELF-TEST] ALL 15 SUITES PASSED");
     if (outLog) *outLog = log;
     return 0;
 }
