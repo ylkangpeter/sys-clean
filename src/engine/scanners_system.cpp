@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/scanners.hpp"
 #include "engine/win_utils.hpp"
 
@@ -55,7 +56,7 @@ void CollectFilesImpl(
             item.sizeBytes = size;
             item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
             item.actionKind = ItemActionKind::RemoveFile;
-            item.detail = detailTag ? detailTag : L"临时文件";
+            item.detail = detailTag ? detailTag : sysclean::i18n::Text(L"临时文件");
             outItems.push_back(std::move(item));
         }
     } while (FindNextFileW(fg, &wfd));
@@ -96,7 +97,7 @@ void CollectDirectoryChildren(
             item.sizeBytes = st.totalBytes;
             item.lastModifiedUnix = newest;
             item.actionKind = ItemActionKind::DeleteDirectoryTree;
-            item.detail = detailTag ? detailTag : L"缓存目录";
+            item.detail = detailTag ? detailTag : sysclean::i18n::Text(L"缓存目录");
             outItems.push_back(std::move(item));
         } else {
             if (minAgeSeconds > 0 && AgeSeconds(wfd.ftLastWriteTime) < minAgeSeconds) continue;
@@ -105,7 +106,7 @@ void CollectDirectoryChildren(
             item.sizeBytes = CombineFileSize(wfd.nFileSizeHigh, wfd.nFileSizeLow);
             item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
             item.actionKind = ItemActionKind::RemoveFile;
-            item.detail = detailTag ? detailTag : L"缓存文件";
+            item.detail = detailTag ? detailTag : sysclean::i18n::Text(L"缓存文件");
             outItems.push_back(std::move(item));
         }
     } while (FindNextFileW(fg, &wfd));
@@ -254,7 +255,7 @@ void CollectStaleTempFiles(
     const std::atomic<bool>& cancelFlag,
     std::vector<CleanItem>& outItems,
     size_t maxItems) {
-    CollectFilesImpl(rootDir, minAgeSeconds, cancelFlag, 0, 8, maxItems, false, L"超过安全时限的临时文件", outItems);
+    CollectFilesImpl(rootDir, minAgeSeconds, cancelFlag, 0, 8, maxItems, false, sysclean::i18n::Text(L"超过安全时限的临时文件"), outItems);
 }
 
 void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
@@ -262,13 +263,13 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
     std::wstring winDir = GetWindowsDir();
 
     // 1. User Temp (deduplicated)
-    ctx.Report(L"正在扫描系统临时与缓存", L"用户临时目录 (%TEMP%)", 0.04);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描系统临时与缓存"), sysclean::i18n::Text(L"用户临时目录 (%TEMP%)"), 0.04);
     {
         RuleResult rule;
         rule.id = "user_temp";
         rule.category = CategoryId::SysTemp;
-        rule.name = L"用户临时文件 (%TEMP%)";
-        rule.description = L"仅清理超过 1 小时未修改的临时文件，避免影响正在运行的程序";
+        rule.name = sysclean::i18n::Text(L"用户临时文件 (%TEMP%)");
+        rule.description = sysclean::i18n::Text(L"仅清理超过 1 小时未修改的临时文件，避免影响正在运行的程序");
         rule.risk = RiskLevel::Safe;
 
         std::unordered_set<std::wstring> seenRoots;
@@ -281,7 +282,7 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
             if (dir.empty() || !IsDirectoryRaw(dir)) continue;
             std::wstring key = CanonicalKey(dir);
             if (!seenRoots.insert(key).second) continue;
-            CollectFilesImpl(dir, 3600, ctx.cancelFlag, 0, 8, 4000, false, L"超过 1 小时的用户临时文件", rule.items);
+            CollectFilesImpl(dir, 3600, ctx.cancelFlag, 0, 8, 4000, false, sysclean::i18n::Text(L"超过 1 小时的用户临时文件"), rule.items);
         }
         FinalizeRule(ctx, std::move(rule), true, out);
     }
@@ -289,17 +290,17 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 2. Windows Temp
-    ctx.Report(L"正在扫描系统临时与缓存", L"Windows 系统临时目录", 0.07);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描系统临时与缓存"), sysclean::i18n::Text(L"Windows 系统临时目录"), 0.07);
     {
         RuleResult rule;
         rule.id = "win_temp";
         rule.category = CategoryId::SysTemp;
-        rule.name = L"Windows 系统临时文件";
-        rule.description = L"清理 C:\\Windows\\Temp 中超过 1 小时未修改的系统临时文件";
+        rule.name = sysclean::i18n::Text(L"Windows 系统临时文件");
+        rule.description = sysclean::i18n::Text(L"清理 C:\\Windows\\Temp 中超过 1 小时未修改的系统临时文件");
         rule.risk = RiskLevel::Safe;
         std::wstring wt = JoinPath(winDir, L"Temp");
         if (IsDirectoryRaw(wt)) {
-            CollectFilesImpl(wt, 3600, ctx.cancelFlag, 0, 6, 3000, false, L"系统临时文件", rule.items);
+            CollectFilesImpl(wt, 3600, ctx.cancelFlag, 0, 6, 3000, false, sysclean::i18n::Text(L"系统临时文件"), rule.items);
         }
         FinalizeRule(ctx, std::move(rule), true, out);
     }
@@ -307,13 +308,13 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 3. Explorer thumbnail & icon caches (only unlocked files!)
-    ctx.Report(L"正在扫描系统临时与缓存", L"资源管理器缩略图与图标缓存", 0.10);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描系统临时与缓存"), sysclean::i18n::Text(L"资源管理器缩略图与图标缓存"), 0.10);
     {
         RuleResult rule;
         rule.id = "explorer_thumb_icon";
         rule.category = CategoryId::SysTemp;
-        rule.name = L"缩略图与图标缓存";
-        rule.description = L"清理未被资源管理器占用的旧 thumbcache / iconcache 数据库文件";
+        rule.name = sysclean::i18n::Text(L"缩略图与图标缓存");
+        rule.description = sysclean::i18n::Text(L"清理未被资源管理器占用的旧 thumbcache / iconcache 数据库文件");
         rule.risk = RiskLevel::Safe;
         std::wstring expDir = JoinPath(localApp, L"Microsoft\\Windows\\Explorer");
         if (IsDirectoryRaw(expDir)) {
@@ -331,7 +332,7 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
                         item.sizeBytes = CombineFileSize(wfd.nFileSizeHigh, wfd.nFileSizeLow);
                         item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
                         item.actionKind = ItemActionKind::RemoveFile;
-                        item.detail = L"已释放句柄的旧缩略图/图标缓存";
+                        item.detail = sysclean::i18n::Text(L"已释放句柄的旧缩略图/图标缓存");
                         rule.items.push_back(std::move(item));
                     }
                 } while (FindNextFileW(fg, &wfd));
@@ -343,13 +344,13 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 4. GPU / DirectX Shader & Font Cache
-    ctx.Report(L"正在扫描系统临时与缓存", L"GPU 着色器与字体缓存", 0.12);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描系统临时与缓存"), sysclean::i18n::Text(L"GPU 着色器与字体缓存"), 0.12);
     {
         RuleResult rule;
         rule.id = "gpu_font_shader_cache";
         rule.category = CategoryId::SysTemp;
-        rule.name = L"DirectX / GPU 着色器与字体缓存";
-        rule.description = L"可安全重建的显卡着色器编译缓存（NVIDIA/AMD/Intel/D3D）";
+        rule.name = sysclean::i18n::Text(L"DirectX / GPU 着色器与字体缓存");
+        rule.description = sysclean::i18n::Text(L"可安全重建的显卡着色器编译缓存（NVIDIA/AMD/Intel/D3D）");
         rule.risk = RiskLevel::Safe;
 
         std::vector<std::wstring> shaderDirs = {
@@ -360,11 +361,11 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
             JoinPath(localApp, L"Intel\\ShaderCache")
         };
         for (const auto& dir : shaderDirs) {
-            CollectDirectoryChildren(dir, 3600, ctx.cancelFlag, L"GPU 着色器缓存（可自动重建）", rule.items);
+            CollectDirectoryChildren(dir, 3600, ctx.cancelFlag, sysclean::i18n::Text(L"GPU 着色器缓存（可自动重建）"), rule.items);
         }
         std::wstring fontCache = JoinPath(winDir, L"ServiceProfiles\\LocalService\\AppData\\Local\\FontCache");
         if (IsDirectoryRaw(fontCache)) {
-            CollectFilesImpl(fontCache, 86400, ctx.cancelFlag, 0, 2, 500, true, L"旧系统字体缓存", rule.items);
+            CollectFilesImpl(fontCache, 86400, ctx.cancelFlag, 0, 2, 500, true, sysclean::i18n::Text(L"旧系统字体缓存"), rule.items);
         }
         FinalizeRule(ctx, std::move(rule), true, out);
     }
@@ -372,18 +373,18 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 5. Stale Prefetch (> 30 days)
-    ctx.Report(L"正在扫描系统临时与缓存", L"陈旧 Prefetch 预读取文件", 0.14);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描系统临时与缓存"), sysclean::i18n::Text(L"陈旧 Prefetch 预读取文件"), 0.14);
     {
         RuleResult rule;
         rule.id = "stale_prefetch";
         rule.category = CategoryId::SysTemp;
-        rule.name = L"陈旧 Prefetch 预读取缓存";
-        rule.description = L"超过 30 天未访问的 .pf 预读取记录（通常来自已卸载程序）";
+        rule.name = sysclean::i18n::Text(L"陈旧 Prefetch 预读取缓存");
+        rule.description = sysclean::i18n::Text(L"超过 30 天未访问的 .pf 预读取记录（通常来自已卸载程序）");
         rule.risk = RiskLevel::Moderate;
         rule.requiresAdmin = true;
         std::wstring prefetchDir = JoinPath(winDir, L"Prefetch");
         if (IsDirectoryRaw(prefetchDir)) {
-            CollectFilesImpl(prefetchDir, 30LL * 86400, ctx.cancelFlag, 0, 1, 1000, false, L"超过 30 天未更新的 Prefetch", rule.items);
+            CollectFilesImpl(prefetchDir, 30LL * 86400, ctx.cancelFlag, 0, 1, 1000, false, sysclean::i18n::Text(L"超过 30 天未更新的 Prefetch"), rule.items);
         }
         FinalizeRule(ctx, std::move(rule), false, out);
     }
@@ -396,47 +397,47 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
     std::wstring progData = GetKnownFolder(FOLDERID_ProgramData);
 
     // 1. Windows Update download cache
-    ctx.Report(L"正在扫描 Windows 深层空间", L"Windows 更新下载缓存", 0.20);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描 Windows 深层空间"), sysclean::i18n::Text(L"Windows 更新下载缓存"), 0.20);
     {
         RuleResult rule;
         rule.id = "wu_download_cache";
         rule.category = CategoryId::WinDeep;
-        rule.name = L"Windows 更新下载缓存";
-        rule.description = L"清理 SoftwareDistribution\\Download 中超过 24 小时的历史更新包";
+        rule.name = sysclean::i18n::Text(L"Windows 更新下载缓存");
+        rule.description = sysclean::i18n::Text(L"清理 SoftwareDistribution\\Download 中超过 24 小时的历史更新包");
         rule.risk = RiskLevel::Safe;
         rule.requiresAdmin = true;
-        CollectDirectoryChildren(JoinPath(winDir, L"SoftwareDistribution\\Download"), 86400, ctx.cancelFlag, L"历史 Windows 更新安装包", rule.items);
+        CollectDirectoryChildren(JoinPath(winDir, L"SoftwareDistribution\\Download"), 86400, ctx.cancelFlag, sysclean::i18n::Text(L"历史 Windows 更新安装包"), rule.items);
         FinalizeRule(ctx, std::move(rule), true, out);
     }
 
     if (ctx.cancelFlag.load()) return;
 
     // 2. Delivery Optimization cache
-    ctx.Report(L"正在扫描 Windows 深层空间", L"传递优化 P2P 缓存", 0.23);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描 Windows 深层空间"), sysclean::i18n::Text(L"传递优化 P2P 缓存"), 0.23);
     {
         RuleResult rule;
         rule.id = "delivery_opt_cache";
         rule.category = CategoryId::WinDeep;
-        rule.name = L"传递优化 (Delivery Optimization) 缓存";
-        rule.description = L"释放系统为其他设备分发的更新缓存文件";
+        rule.name = sysclean::i18n::Text(L"传递优化 (Delivery Optimization) 缓存");
+        rule.description = sysclean::i18n::Text(L"释放系统为其他设备分发的更新缓存文件");
         rule.risk = RiskLevel::Safe;
         rule.requiresAdmin = true;
         CollectDirectoryChildren(
             JoinPath(winDir, L"ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization\\Cache"),
-            0, ctx.cancelFlag, L"传递优化缓存文件", rule.items);
+            0, ctx.cancelFlag, sysclean::i18n::Text(L"传递优化缓存文件"), rule.items);
         FinalizeRule(ctx, std::move(rule), true, out);
     }
 
     if (ctx.cancelFlag.load()) return;
 
     // 3. WER crash dumps & CBS/DISM logs
-    ctx.Report(L"正在扫描 Windows 深层空间", L"崩溃转储、错误报告与系统日志", 0.26);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描 Windows 深层空间"), sysclean::i18n::Text(L"崩溃转储、错误报告与系统日志"), 0.26);
     {
         RuleResult rule;
         rule.id = "wer_crash_logs";
         rule.category = CategoryId::WinDeep;
-        rule.name = L"崩溃转储与系统诊断日志";
-        rule.description = L"清理 CrashDumps、WER 报告、Minidump、LiveKernelReports 与旧 CBS/DISM 日志";
+        rule.name = sysclean::i18n::Text(L"崩溃转储与系统诊断日志");
+        rule.description = sysclean::i18n::Text(L"清理 CrashDumps、WER 报告、Minidump、LiveKernelReports 与旧 CBS/DISM 日志");
         rule.risk = RiskLevel::Safe;
 
         std::vector<std::wstring> crashDirs = {
@@ -449,7 +450,7 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
             JoinPath(winDir, L"LiveKernelReports")
         };
         for (const auto& dir : crashDirs) {
-            CollectDirectoryChildren(dir, 0, ctx.cancelFlag, L"崩溃转储或错误报告", rule.items);
+            CollectDirectoryChildren(dir, 0, ctx.cancelFlag, sysclean::i18n::Text(L"崩溃转储或错误报告"), rule.items);
         }
 
         std::wstring memDmp = JoinPath(winDir, L"MEMORY.DMP");
@@ -461,7 +462,7 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
                 item.sizeBytes = CombineFileSize(fad.nFileSizeHigh, fad.nFileSizeLow);
                 item.lastModifiedUnix = FileTimeToUnixSeconds(fad.ftLastWriteTime);
                 item.actionKind = ItemActionKind::RemoveFile;
-                item.detail = L"蓝屏完整内存转储文件";
+                item.detail = sysclean::i18n::Text(L"蓝屏完整内存转储文件");
                 rule.items.push_back(std::move(item));
             }
         }
@@ -470,7 +471,7 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
         for (const auto& sub : {L"Logs\\CBS", L"Logs\\DISM"}) {
             std::wstring logDir = JoinPath(winDir, sub);
             if (!IsDirectoryRaw(logDir)) continue;
-            CollectFilesImpl(logDir, 86400, ctx.cancelFlag, 0, 1, 500, true, L"历史系统维护日志 (.log/.cab)", rule.items);
+            CollectFilesImpl(logDir, 86400, ctx.cancelFlag, 0, 1, 500, true, sysclean::i18n::Text(L"历史系统维护日志 (.log/.cab)"), rule.items);
         }
         FinalizeRule(ctx, std::move(rule), true, out);
     }
@@ -478,13 +479,13 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 4. Orphan Windows\Installer MSI/MSP detector via native msi.dll
-    ctx.Report(L"正在扫描 Windows 深层空间", L"孤立 Windows Installer 安装包 (msi.dll)", 0.30);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描 Windows 深层空间"), sysclean::i18n::Text(L"孤立 Windows Installer 安装包 (msi.dll)"), 0.30);
     {
         RuleResult rule;
         rule.id = "orphan_msi_cache";
         rule.category = CategoryId::WinDeep;
-        rule.name = L"孤立 Windows\\Installer 安装包";
-        rule.description = L"通过原生 msi.dll 与注册表双重校验，仅列出未被任何产品或补丁引用的旧 .msi/.msp";
+        rule.name = sysclean::i18n::Text(L"孤立 Windows\\Installer 安装包");
+        rule.description = sysclean::i18n::Text(L"通过原生 msi.dll 与注册表双重校验，仅列出未被任何产品或补丁引用的旧 .msi/.msp");
         rule.risk = RiskLevel::Moderate;
         rule.requiresAdmin = true;
 
@@ -518,7 +519,7 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
                             item.sizeBytes = CombineFileSize(wfd.nFileSizeHigh, wfd.nFileSizeLow);
                             item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
                             item.actionKind = ItemActionKind::RemoveFile;
-                            item.detail = L"未被任何已注册 MSI 产品或补丁引用（建议确认后清理）";
+                            item.detail = sysclean::i18n::Text(L"未被任何已注册 MSI 产品或补丁引用（建议确认后清理）");
                             rule.items.push_back(std::move(item));
                         }
                     } while (FindNextFileW(fg, &wfd));
@@ -531,13 +532,13 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 5. Windows.old / upgrade temp dirs
-    ctx.Report(L"正在扫描 Windows 深层空间", L"旧系统备份与升级残留", 0.34);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描 Windows 深层空间"), sysclean::i18n::Text(L"旧系统备份与升级残留"), 0.34);
     {
         RuleResult rule;
         rule.id = "windows_old_upgrade";
         rule.category = CategoryId::WinDeep;
-        rule.name = L"Windows.old 与升级残留目录";
-        rule.description = L"删除后将无法回退到上一个 Windows 版本，但通常可释放数 GB 至数十 GB 空间";
+        rule.name = sysclean::i18n::Text(L"Windows.old 与升级残留目录");
+        rule.description = sysclean::i18n::Text(L"删除后将无法回退到上一个 Windows 版本，但通常可释放数 GB 至数十 GB 空间");
         rule.risk = RiskLevel::DeepSystem;
         rule.requiresAdmin = true;
 
@@ -551,7 +552,7 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
                 item.sizeBytes = st.totalBytes;
                 item.lastModifiedUnix = st.newestWriteUnix;
                 item.actionKind = ItemActionKind::DeleteDirectoryTree;
-                item.detail = L"Windows 升级历史备份，清理后不可回退旧版本";
+                item.detail = sysclean::i18n::Text(L"Windows 升级历史备份，清理后不可回退旧版本");
                 rule.items.push_back(std::move(item));
             }
         }
@@ -561,13 +562,13 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 6. WinSxS component store cleanup via DISM
-    ctx.Report(L"正在扫描 Windows 深层空间", L"WinSxS 组件存储空间", 0.36);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描 Windows 深层空间"), sysclean::i18n::Text(L"WinSxS 组件存储空间"), 0.36);
     {
         RuleResult rule;
         rule.id = "winsxs_cleanup";
         rule.category = CategoryId::WinDeep;
-        rule.name = L"WinSxS 旧组件存储清理 (DISM)";
-        rule.description = L"调用官方 DISM /StartComponentCleanup 移除已被替代的系统更新组件（耗时约 1-5 分钟）";
+        rule.name = sysclean::i18n::Text(L"WinSxS 旧组件存储清理 (DISM)");
+        rule.description = sysclean::i18n::Text(L"调用官方 DISM /StartComponentCleanup 移除已被替代的系统更新组件（耗时约 1-5 分钟）");
         rule.risk = RiskLevel::DeepSystem;
         rule.requiresAdmin = true;
 
@@ -583,7 +584,7 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
             item.path = L"dism.exe /Online /Cleanup-Image /StartComponentCleanup";
             item.sizeBytes = pendingBytes;
             item.actionKind = ItemActionKind::RunSystemCommand;
-            item.detail = L"参考可回收基准空间；实际释放量由 Windows DISM 计算";
+            item.detail = sysclean::i18n::Text(L"参考可回收基准空间；实际释放量由 Windows DISM 计算");
             rule.items.push_back(std::move(item));
         }
         FinalizeRule(ctx, std::move(rule), false, out);
@@ -592,13 +593,13 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 7. Hibernation file (hiberfil.sys)
-    ctx.Report(L"正在扫描 Windows 深层空间", L"系统休眠文件 (hiberfil.sys)", 0.38);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描 Windows 深层空间"), sysclean::i18n::Text(L"系统休眠文件 (hiberfil.sys)"), 0.38);
     {
         RuleResult rule;
         rule.id = "hiberfil_release";
         rule.category = CategoryId::WinDeep;
-        rule.name = L"系统休眠文件 (hiberfil.sys)";
-        rule.description = L"执行 powercfg /h off 关闭休眠与快速启动以释放完整休眠镜像空间";
+        rule.name = sysclean::i18n::Text(L"系统休眠文件 (hiberfil.sys)");
+        rule.description = sysclean::i18n::Text(L"执行 powercfg /h off 关闭休眠与快速启动以释放完整休眠镜像空间");
         rule.risk = RiskLevel::DeepSystem;
         rule.requiresAdmin = true;
 
@@ -612,7 +613,7 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
                 item.path = L"powercfg.exe /h off";
                 item.sizeBytes = sz;
                 item.actionKind = ItemActionKind::RunSystemCommand;
-                item.detail = L"关闭系统休眠与快速启动以完整释放 hiberfil.sys 空间";
+                item.detail = sysclean::i18n::Text(L"关闭系统休眠与快速启动以完整释放 hiberfil.sys 空间");
                 rule.items.push_back(std::move(item));
             }
         }

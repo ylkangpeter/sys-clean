@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/i18n.hpp"
 #include "sysclean/app_uninstaller.hpp"
 #include "sysclean/dup_finder.hpp"
 #include "sysclean/engine.hpp"
@@ -92,7 +93,7 @@ private:
 
     enum class HitKind {
         None,
-        MenuToggle, OpenDev, OpenSettings, OpenHistory, OpenMigration, OpenMap, OpenGrowth,
+        MenuToggle, LanguageMenu, OpenDev, OpenSettings, OpenHistory, OpenMigration, OpenMap, OpenGrowth,
         SwitchTabCleaner,
         SwitchTabSpaceDiff,
         SwitchTabUninstaller,
@@ -143,7 +144,7 @@ private:
         SpaceDrillRow,
         SpaceOpenExplorer,
         DupSetMinSize,
-        DupToggleProtectDirs,
+        DupToggleMode,
         DupStartScan,
         DupCancelScan,
         DupToggleItem,
@@ -214,6 +215,8 @@ private:
     void DrawNavigation(float w,float h);
     void ShowProtectionMenu(float x,float y);
     void OpenPage(HitKind kind);
+    void ShowLanguageMenu();
+    void ApplyLanguageUi();
     void OnMouseMove(float x, float y);
     void RefreshProtection();
     void OnMouseLeave();
@@ -356,7 +359,7 @@ private:
 
     ScanReport report_;
     CleanReport lastClean_;
-    std::wstring statusText_ = L"就绪 · 点击“开始搜索扫描”全面检测系统垃圾、安装残留与无效快捷方式";
+    std::wstring statusText_ = sysclean::i18n::Text(L"就绪 · 点击“开始搜索扫描”全面检测系统垃圾、安装残留与无效快捷方式");
 
     float scrollOffset_ = 0.0f;
     float contentHeight_ = 0.0f;
@@ -388,7 +391,7 @@ private:
     SpaceSort spaceSort_ = SpaceSort::GrowthDesc;
     float spaceScrollOffset_ = 0.0f;
     float spaceContentHeight_ = 0.0f;
-    std::wstring spaceStatusText_ = L"点击右上角“新建空间快照”建立首次磁盘目录分布基准";
+    std::wstring spaceStatusText_ = sysclean::i18n::Text(L"点击右上角“新建空间快照”建立首次磁盘目录分布基准");
 
     std::atomic<bool> spaceCancelFlag_{false};
     bool spaceScanning_ = false;
@@ -399,7 +402,7 @@ private:
     std::wstring pendingSnapError_;
 
     uint64_t dupMinSizeBytes_ = 10ULL * 1024 * 1024;
-    bool dupProtectProgramDirs_ = true;
+    bool dupMetadataOnly_ = true;
     bool dupScanning_ = false;
     std::atomic<bool> dupCancelFlag_{false};
     std::mutex dupProgressMutex_;
@@ -433,7 +436,7 @@ private:
     uint64_t pendingBatchFreed_ = 0;
     float uninstScroll_ = 0.0f;
     float uninstContentH_ = 0.0f;
-    std::wstring uninstStatus_ = L"点击“刷新应用列表”扫描 Win32/MSI、MSIX 商店包、npm CLI 与多版本残留";
+    std::wstring uninstStatus_ = sysclean::i18n::Text(L"点击“刷新应用列表”扫描 Win32/MSI、MSIX 商店包、npm CLI 与多版本残留");
 
     // Tab 4: Startup & Components state
     bool startupInitialized_ = false;
@@ -445,7 +448,7 @@ private:
     std::thread startupWorker_;
     float startupScroll_ = 0.0f;
     float startupContentH_ = 0.0f;
-    std::wstring startupStatus_ = L"点击刷新扫描四大自启渠道、右键菜单死链、PATH 与已安装软件";
+    std::wstring startupStatus_ = sysclean::i18n::Text(L"点击刷新扫描四大自启渠道、右键菜单死链、PATH 与已安装软件");
     std::wstring lockedInspectTarget_;
     std::vector<LockingProcessInfo> lockedProcs_;
 
@@ -459,7 +462,7 @@ private:
     std::thread securityWorker_;
     float securityScroll_ = 0.0f;
     float securityContentH_ = 0.0f;
-    std::wstring securityStatus_ = L"点击“开始安全体检”检测 Hook DLL、热键占用、组织策略与隐蔽驻留";
+    std::wstring securityStatus_ = sysclean::i18n::Text(L"点击“开始安全体检”检测 Hook DLL、热键占用、组织策略与隐蔽驻留");
 
     // Tab 5: WSL Manager state
     bool wslInitialized_ = false;
@@ -473,7 +476,7 @@ private:
     float wslScroll_ = 0.0f;
     float wslContentH_ = 0.0f;
     bool wslSectionCollapsed_[3] = {false, false, false};
-    std::wstring wslStatus_ = L"点击“刷新 WSL 状态”读取发行版、虚拟盘虚胖空间、启动项与 Linux 垃圾";
+    std::wstring wslStatus_ = sysclean::i18n::Text(L"点击“刷新 WSL 状态”读取发行版、虚拟盘虚胖空间、启动项与 Linux 垃圾");
 };
 
 } // namespace sysclean::ui

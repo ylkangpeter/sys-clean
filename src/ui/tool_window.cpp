@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "ui/tool_window.hpp"
 namespace sysclean::ui {
 LRESULT CALLBACK ToolWindow::proc(HWND h,UINT m,WPARAM w,LPARAM l){
@@ -16,7 +17,7 @@ LRESULT CALLBACK ToolWindow::proc(HWND h,UINT m,WPARAM w,LPARAM l){
         p->worker.join();
         auto done=std::move(p->finish);
         if(p->closing){DestroyWindow(h);return 0;}
-        if(p->failed){p->failed=false;p->info(L"后台操作失败，请检查文件和可用资源。");}
+        if(p->failed){p->failed=false;p->info(sysclean::i18n::Text(L"后台操作失败，请检查文件和可用资源。"));}
         else if(done)done();
         return 0;
     }
@@ -45,7 +46,7 @@ void ToolWindow::show(HWND parent,bool night,const wchar_t* title,int w,int h,bo
     WNDCLASSW wc{};wc.hInstance=inst;wc.lpfnWndProc=proc;wc.lpszClassName=L"SysCleanToolSurface";
     wc.hIcon=LoadIconW(inst,MAKEINTRESOURCEW(101));
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
-    font=CreateFontW(-px(15),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
+    font=CreateFontW(-px(15),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,sysclean::i18n::CurrentLanguage()==sysclean::i18n::Language::English?L"Segoe UI":L"Microsoft YaHei UI");
     bg=CreateSolidBrush(dark?RGB(24,30,40):RGB(246,248,252));
     RECT bounds{0,0,px(w),px(h)};DWORD style=WS_CAPTION|WS_SYSMENU|WS_CLIPCHILDREN;
     AdjustWindowRectExForDpi(&bounds,style,FALSE,0,GetDpiForWindow(parent));

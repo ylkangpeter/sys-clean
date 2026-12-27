@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/protected_cleanup.hpp"
 #include "engine/history.hpp"
 #include "sysclean/dup_finder.hpp"
@@ -9,11 +10,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <map>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace sysclean {
 
@@ -40,7 +43,145 @@ struct CandidateFile {
     std::wstring path;
     uint64_t sizeBytes = 0;
     uint64_t lastModifiedUnix = 0;
+    VolumeFileId id;
+    uint64_t writeTimeRaw = 0;
+    uint64_t creationTimeRaw = 0;
+    DWORD attributes = 0;
 };
+
+uint64_t RawTime(const FILETIME& t) {
+    return (static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+}
+VolumeFileId FileId(const BY_HANDLE_FILE_INFORMATION& i) {
+    return {i.dwVolumeSerialNumber,
+        (static_cast<uint64_t>(i.nFileIndexHigh) << 32) | i.nFileIndexLow};
+}
+
+// No FILE_SHARE_DELETE: pin opened ancestors while using a descendant path.
+// No FILE_READ_DATA on files in metadata mode; enumerate through directory
+// handles, not a path which could resolve through a replaced junction.
+struct PinnedHandle {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    BY_HANDLE_FILE_INFORMATION info{};
+    std::wstring path;
+    PinnedHandle() = default;
+    PinnedHandle(const PinnedHandle&) = delete;
+    PinnedHandle& operator=(const PinnedHandle&) = delete;
+    PinnedHandle(PinnedHandle&& o) noexcept
+        : h(o.h), info(o.info), path(std::move(o.path)) { o.h = INVALID_HANDLE_VALUE; }
+    PinnedHandle& operator=(PinnedHandle&&) = delete;
+    ~PinnedHandle() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+};
+
+bool SafeComponent(std::wstring_view name) {
+    if (name.empty() || name == L"." || name == L"..") return false;
+    for (wchar_t c : name) {
+        if (!c || c < 32 || c == L'\\' || c == L'/' || c == L':' ||
+            c == L'*' || c == L'?' || c == L'"' || c == L'<' || c == L'>' || c == L'|')
+            return false;
+    }
+    return true;
+}
+
+std::wstring ScanPath(std::wstring input) {
+    input = TrimTrailingSlash(NormalizeSlashes(std::move(input)));
+    if (StartsWithI(input, L"\\\\?\\")) input.erase(0, 4);
+    if (input.size() == 2 && input[1] == L':') input.push_back(L'\\');
+    if (!IsFixedLocalPath(input) || input.size() > 32760) return {};
+    size_t pos = 3;
+    while (pos < input.size()) {
+        size_t end = input.find(L'\\', pos);
+        if (end == std::wstring::npos) end = input.size();
+        if (!SafeComponent(std::wstring_view(input).substr(pos, end-pos))) return {};
+        pos = end + 1;
+    }
+    return input;
+}
+
+std::wstring ExactWinPath(const std::wstring& path) {
+    // Always use extended literal names: Win32 must not strip a trailing dot
+    // or space from a filename when we inspect it.
+    return L"\\\\?\\" + path;
+}
+
+bool OpenDirectory(const std::wstring& path, bool list, PinnedHandle& out, DWORD& error) {
+    out.h = CreateFileW(ExactWinPath(path).c_str(),
+        FILE_READ_ATTRIBUTES | (list ? FILE_LIST_DIRECTORY : 0),
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
+    if (out.h == INVALID_HANDLE_VALUE) { error=GetLastError(); return false; }
+    if (!GetFileInformationByHandle(out.h, &out.info)) { error=GetLastError(); return false; }
+    DWORD attrs=out.info.dwFileAttributes;
+    if (IsReparsePoint(attrs) || IsCloudPlaceholder(attrs)) {
+        error=ERROR_NOT_SUPPORTED; return false;
+    }
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) || !FileId(out.info).fileIndex) {
+        error=ERROR_INVALID_DATA; return false;
+    }
+    out.path=path;
+    return true;
+}
+
+bool OpenDirectoryChain(const std::wstring& path, bool listFinal,
+    std::vector<PinnedHandle>& chain, DWORD& error, bool& crossVolume) {
+    crossVolume=false;
+    auto normalized=ScanPath(path);
+    if (normalized.empty() || normalized!=path) { error=ERROR_INVALID_NAME; return false; }
+    std::wstring current=path.substr(0,3);
+    size_t pos=3;
+    for (;;) {
+        bool final=pos>=path.size();
+        PinnedHandle item;
+        if (!OpenDirectory(current, final && listFinal, item, error)) return false;
+        if (!chain.empty() && item.info.dwVolumeSerialNumber!=chain.front().info.dwVolumeSerialNumber) {
+            crossVolume=true; error=ERROR_NOT_SAME_DEVICE; return false;
+        }
+        chain.push_back(std::move(item));
+        if (final) return true;
+        size_t end=path.find(L'\\',pos);
+        if (end==std::wstring::npos) end=path.size();
+        current=JoinPath(current,path.substr(pos,end-pos));
+        pos=end+1;
+    }
+}
+
+bool RootMatches(const std::vector<PinnedHandle>& chain, const DupScanReport& report) {
+    for (const auto& p : chain) {
+        if (EqualsI(p.path, report.rootPath)) {
+            auto id=FileId(p.info);
+            return id.volSerial==report.rootVolumeSerial && id.fileIndex==report.rootFileIndex;
+        }
+    }
+    return false;
+}
+
+bool CandidateMatches(const BY_HANDLE_FILE_INFORMATION& info, const CandidateFile& candidate) {
+    DWORD attrs=info.dwFileAttributes;
+    return !(attrs & FILE_ATTRIBUTE_DIRECTORY) && !IsReparsePoint(attrs) && !IsCloudPlaceholder(attrs) &&
+        FileId(info)==candidate.id &&
+        CombineFileSize(info.nFileSizeHigh,info.nFileSizeLow)==candidate.sizeBytes &&
+        RawTime(info.ftLastWriteTime)==candidate.writeTimeRaw &&
+        RawTime(info.ftCreationTime)==candidate.creationTimeRaw;
+}
+
+bool OpenCandidate(const CandidateFile& candidate, const DupScanReport& report, bool readContent,
+    std::vector<PinnedHandle>& chain, PinnedHandle& out, DWORD& error) {
+    if (!candidate.id.fileIndex || ScanPath(candidate.path)!=candidate.path) {
+        error=ERROR_INVALID_NAME; return false;
+    }
+    bool crossVolume=false;
+    if (!OpenDirectoryChain(GetParentDir(candidate.path),false,chain,error,crossVolume)) return false;
+    if (!RootMatches(chain,report)) { error=ERROR_INVALID_DATA; return false; }
+    out.h=CreateFileW(ExactWinPath(candidate.path).c_str(),
+        readContent ? GENERIC_READ : FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL |
+            (readContent ? FILE_FLAG_SEQUENTIAL_SCAN : 0), nullptr);
+    if (out.h==INVALID_HANDLE_VALUE) { error=GetLastError(); return false; }
+    if (!GetFileInformationByHandle(out.h,&out.info)) { error=GetLastError(); return false; }
+    if (!CandidateMatches(out.info,candidate)) { error=ERROR_INVALID_DATA; return false; }
+    return true;
+}
 
 std::string BytesToHex(const BYTE* data, size_t len) {
     static const char kHex[] = "0123456789abcdef";
@@ -53,205 +194,198 @@ std::string BytesToHex(const BYTE* data, size_t len) {
     return out;
 }
 
-bool GetFileId(HANDLE hFile, VolumeFileId& outId) {
-    BY_HANDLE_FILE_INFORMATION info = {};
-    if (!GetFileInformationByHandle(hFile, &info)) return false;
-    outId.volSerial = info.dwVolumeSerialNumber;
-    outId.fileIndex = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
-    return true;
-}
-
-bool ComputePartialHash(
-    BCRYPT_ALG_HANDLE hAlg,
-    const std::wstring& path,
-    uint64_t fileSize,
-    VolumeFileId& outId,
-    std::string& outHex) {
-    HANDLE hFile = CreateFileW(
-        ToLongPath(path).c_str(), GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (hFile == INVALID_HANDLE_VALUE) return false;
-
-    if (!GetFileId(hFile, outId)) {
-        CloseHandle(hFile);
-        return false;
-    }
-
-    BCRYPT_HASH_HANDLE hHash = nullptr;
-    if (!BCRYPT_SUCCESS(BCryptCreateHash(hAlg, &hHash, nullptr, 0, nullptr, 0, 0))) {
-        CloseHandle(hFile);
-        return false;
-    }
-
-    constexpr DWORD kChunk = 64 * 1024;
-    std::vector<BYTE> buf(kChunk);
-    DWORD readBytes = 0;
-    bool ok = ReadFile(hFile, buf.data(), kChunk, &readBytes, nullptr) != FALSE;
-    if (ok && readBytes > 0) {
-        ok = BCRYPT_SUCCESS(BCryptHashData(hHash, buf.data(), readBytes, 0));
-    }
-
-    if (ok && fileSize > kChunk) {
-        LARGE_INTEGER tailPos = {};
-        tailPos.QuadPart = static_cast<LONGLONG>(fileSize > kChunk ? fileSize - kChunk : 0);
-        if (SetFilePointerEx(hFile, tailPos, nullptr, FILE_BEGIN)) {
-            if (ReadFile(hFile, buf.data(), kChunk, &readBytes, nullptr) && readBytes > 0) {
-                ok = BCRYPT_SUCCESS(BCryptHashData(hHash, buf.data(), readBytes, 0));
-            }
+// This function is called only from explicit content mode. Require the same
+// recorded file identity, exact size and timestamps both before and after
+// reading. Sharing denies writes/deletes while the content is opened.
+bool HashCandidate(BCRYPT_ALG_HANDLE algorithm, const CandidateFile& candidate,
+    const DupScanReport& report, bool partial, const std::atomic<bool>& cancelFlag,
+    const std::chrono::steady_clock::time_point deadline,
+    std::string& outHex, bool& openedForContent) {
+    openedForContent=false;
+    if (cancelFlag.load() || std::chrono::steady_clock::now()>=deadline) return false;
+    std::vector<PinnedHandle> chain;
+    PinnedHandle file;
+    DWORD error=0;
+    if (!OpenCandidate(candidate,report,true,chain,file,error)) return false;
+    openedForContent=true;
+    BCRYPT_HASH_HANDLE hash=nullptr;
+    if (!BCRYPT_SUCCESS(BCryptCreateHash(algorithm,&hash,nullptr,0,nullptr,0,0))) return false;
+    std::vector<BYTE> buffer(256*1024);
+    auto readExactly=[&](uint64_t remaining) {
+        while (remaining) {
+            if (cancelFlag.load() || std::chrono::steady_clock::now()>=deadline) return false;
+            DWORD want=static_cast<DWORD>(std::min<uint64_t>(remaining,buffer.size()));
+            DWORD got=0;
+            if (!ReadFile(file.h,buffer.data(),want,&got,nullptr) || !got || got>want) return false;
+            if (!BCRYPT_SUCCESS(BCryptHashData(hash,buffer.data(),got,0))) return false;
+            remaining-=got;
         }
-    }
-
-    BYTE digest[32] = {};
-    if (ok) {
-        ok = BCRYPT_SUCCESS(BCryptFinishHash(hHash, digest, 32, 0));
-    }
-    BCryptDestroyHash(hHash);
-    CloseHandle(hFile);
-
-    if (!ok) return false;
-    outHex = BytesToHex(digest, 32);
-    return true;
-}
-
-bool ComputeFullSha256(
-    BCRYPT_ALG_HANDLE hAlg,
-    const std::wstring& path,
-    const std::atomic<bool>& cancelFlag,
-    std::string& outHex) {
-    HANDLE hFile = CreateFileW(
-        ToLongPath(path).c_str(), GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (hFile == INVALID_HANDLE_VALUE) return false;
-
-    BCRYPT_HASH_HANDLE hHash = nullptr;
-    if (!BCRYPT_SUCCESS(BCryptCreateHash(hAlg, &hHash, nullptr, 0, nullptr, 0, 0))) {
-        CloseHandle(hFile);
-        return false;
-    }
-
-    std::vector<BYTE> buf(256 * 1024);
-    bool ok = true;
-    while (true) {
-        if (cancelFlag.load(std::memory_order_relaxed)) {
-            ok = false;
-            break;
-        }
-        DWORD readBytes = 0;
-        if (!ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &readBytes, nullptr)) {
-            ok = false;
-            break;
-        }
-        if (readBytes == 0) break;
-        if (!BCRYPT_SUCCESS(BCryptHashData(hHash, buf.data(), readBytes, 0))) {
-            ok = false;
-            break;
-        }
-    }
-
-    BYTE digest[32] = {};
-    if (ok) {
-        ok = BCRYPT_SUCCESS(BCryptFinishHash(hHash, digest, 32, 0));
-    }
-    BCryptDestroyHash(hHash);
-    CloseHandle(hFile);
-    if (!ok) return false;
-    outHex = BytesToHex(digest, 32);
-    return true;
-}
-
-bool IsProtectedProgramOrRuntimeDir(
-    const std::wstring& name,
-    bool isSystemRoot,
-    bool excludeProgramDirs,
-    bool& outCountedAsProgramDir) {
-    outCountedAsProgramDir = false;
-    std::wstring low = ToLower(name);
-    if (low == L"$recycle.bin" || low == L"system volume information" || low == L"recovery" || low == L"config.msi") {
         return true;
+    };
+    bool ok;
+    constexpr uint64_t sample=64*1024;
+    if (partial) {
+        ok=readExactly(std::min(candidate.sizeBytes,sample));
+        if (ok && candidate.sizeBytes>sample) {
+            LARGE_INTEGER tail{};
+            tail.QuadPart=static_cast<LONGLONG>(candidate.sizeBytes-sample);
+            ok=SetFilePointerEx(file.h,tail,nullptr,FILE_BEGIN) && readExactly(sample);
+        }
+    } else {
+        ok=readExactly(candidate.sizeBytes);
+        // Verify no unexpected additional bytes on the same opened object.
+        DWORD got=0;
+        if (ok) ok=ReadFile(file.h,buffer.data(),1,&got,nullptr) && got==0;
     }
-    if (isSystemRoot && low == L"windows") {
-        outCountedAsProgramDir = true;
-        return true;
-    }
-    if (!excludeProgramDirs) return false;
+    BY_HANDLE_FILE_INFORMATION after{};
+    if (ok) ok=GetFileInformationByHandle(file.h,&after) && CandidateMatches(after,candidate);
+    BYTE digest[32]{};
+    if (ok) ok=BCRYPT_SUCCESS(BCryptFinishHash(hash,digest,sizeof digest,0));
+    BCryptDestroyHash(hash);
+    if (!ok) return false;
+    outHex=BytesToHex(digest,sizeof digest);
+    return true;
+}
 
-    static const std::unordered_set<std::wstring> kProtectedDirs = {
-        L"windows", L"program files", L"program files (x86)", L"programdata",
+bool IsProtectedProgramOrRuntimeDir(std::wstring_view name) {
+    static const std::unordered_set<std::wstring> protectedDirs = {
+        L"$recycle.bin", L"system volume information", L"recovery", L"config.msi",
+        L"windows", L"boot", L"efi", L"program files", L"program files (x86)", L"programdata",
         L"windowsapps", L"msocache", L"perflogs", L"appdata", L"node_modules",
         L".git", L".svn", L".hg", L".venv", L"venv", L".conda", L".cargo",
         L".rustup", L".nuget", L".gradle", L".m2", L"__pycache__",
         L".vscode", L".cursor", L".codex"
     };
-    if (kProtectedDirs.count(low) > 0) {
-        outCountedAsProgramDir = true;
-        return true;
-    }
-    return false;
+    return protectedDirs.count(ToLower(name))!=0;
 }
 
-void WalkCandidates(
-    const std::wstring& dirPath,
-    const std::wstring& rootKey,
-    uint64_t minSize,
-    bool excludeProgramDirs,
-    const std::atomic<bool>& cancelFlag,
-    int depth,
-    uint64_t& filesScanned,
-    uint64_t& protectedDirsSkipped,
-    std::unordered_map<uint64_t, std::vector<CandidateFile>>& sizeBuckets,
-    std::vector<LargeFileEntry>& allLarge,
-    DupProgressCallback& onProgress,
-    ULONGLONG& lastEmitMs) {
-    if (depth > 24 || cancelFlag.load(std::memory_order_relaxed)) return;
+void CountScanError(DupScanReport& report, DWORD error) {
+    if (error==ERROR_ACCESS_DENIED || error==ERROR_SHARING_VIOLATION || error==ERROR_LOCK_VIOLATION)
+        ++report.permissionErrors;
+    else ++report.scanErrors;
+}
 
-    bool isRoot = (CanonicalKey(dirPath) == rootKey);
-    bool isSysDriveRoot = isRoot && EqualsI(NormalizeSlashes(dirPath), GetSystemDriveRoot());
+struct ScanState {
+    const DupScanOptions& options;
+    DupScanReport& report;
+    const std::atomic<bool>& cancelFlag;
+    DupProgressCallback& onProgress;
+    std::chrono::steady_clock::time_point deadline;
+    uint64_t entries=0;
+    uint64_t candidatePathChars=0;
+    uint64_t candidateCount=0;
+    ULONGLONG lastEmitMs=0;
+    std::unordered_map<uint64_t,std::vector<CandidateFile>> sizeBuckets;
+    std::vector<LargeFileEntry> allLarge;
+    bool stopped=false;
 
-    std::wstring search = JoinPath(ToLongPath(dirPath), L"*");
-    WIN32_FIND_DATAW wfd = {};
-    FindGuard fg(FindFirstFileExW(search.c_str(), FindExInfoBasic, &wfd,
-                                  FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
-    if (!fg.valid()) return;
+    bool Stop() {
+        if (cancelFlag.load()) { report.cancelled=true; stopped=true; }
+        if (std::chrono::steady_clock::now()>=deadline) { report.truncated=true; stopped=true; }
+        return stopped;
+    }
 
-    do {
-        if (cancelFlag.load(std::memory_order_relaxed)) return;
-        const wchar_t* name = wfd.cFileName;
-        if (name[0] == L'.' && (name[1] == L'\0' || (name[1] == L'.' && name[2] == L'\0'))) continue;
-        if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) continue;
+    void Emit(const std::wstring& path) {
+        if (!onProgress) return;
+        ULONGLONG now=GetTickCount64();
+        if (now-lastEmitMs<60) return;
+        lastEmitMs=now;
+        DupScanProgress p;
+        p.stage=sysclean::i18n::Text(L"正在扫描文件元数据（不读取内容）");
+        p.currentPath=path;
+        p.filesScanned=report.totalFilesScanned;
+        p.progress01=report.metadataOnly ? 0.75 : 0.25;
+        onProgress(p);
+    }
+};
 
-        std::wstring full = JoinPath(dirPath, name);
-        if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            bool counted = false;
-            if (IsProtectedProgramOrRuntimeDir(name, isSysDriveRoot, excludeProgramDirs, counted)) {
-                if (counted) ++protectedDirsSkipped;
-                continue;
-            }
-            WalkCandidates(full, rootKey, minSize, excludeProgramDirs, cancelFlag, depth + 1,
-                           filesScanned, protectedDirsSkipped, sizeBuckets, allLarge, onProgress, lastEmitMs);
-        } else {
-            ++filesScanned;
-            uint64_t sz = CombineFileSize(wfd.nFileSizeHigh, wfd.nFileSizeLow);
-            if (sz >= minSize) {
-                uint64_t ts = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
-                sizeBuckets[sz].push_back({full, sz, ts});
-                allLarge.push_back({full, sz, ts, false});
-            }
-            if (onProgress) {
-                ULONGLONG nowMs = GetTickCount64();
-                if (nowMs - lastEmitMs >= 60) {
-                    lastEmitMs = nowMs;
-                    DupScanProgress p;
-                    p.stage = L"阶段 1/3 · 按文件大小筛查候选";
-                    p.currentPath = full;
-                    p.filesScanned = filesScanned;
-                    p.progress01 = 0.25;
-                    onProgress(p);
-                }
-            }
+void WalkCandidates(PinnedHandle& dir, unsigned depth, ScanState& s) {
+    if (s.Stop()) return;
+    if (depth>std::min(s.options.maxDepth,128u)) { ++s.report.depthSkipped; s.report.truncated=true; return; }
+    ++s.report.directoriesScanned;
+
+    // Read directory metadata through the pinned handle. Unlike FindFirstFile
+    // on concatenated paths, enumeration cannot wander through a replaced
+    // reparse point. The buffer carries file IDs, sizes and timestamps only.
+    std::vector<BYTE> buffer(64*1024);
+    bool first=true;
+    for (;;) {
+        if (s.Stop()) return;
+        auto infoClass=first ? FileIdBothDirectoryRestartInfo : FileIdBothDirectoryInfo;
+        first=false;
+        if (!GetFileInformationByHandleEx(dir.h,infoClass,buffer.data(),static_cast<DWORD>(buffer.size()))) {
+            DWORD err=GetLastError();
+            if (err!=ERROR_NO_MORE_FILES && err!=ERROR_FILE_NOT_FOUND)
+                CountScanError(s.report,err);
+            return;
         }
-    } while (FindNextFileW(fg, &wfd));
+        size_t offset=0;
+        for (;;) {
+            if (s.Stop()) return;
+            constexpr size_t header=offsetof(FILE_ID_BOTH_DIR_INFO,FileName);
+            if (offset>buffer.size() || buffer.size()-offset<header ||
+                offset%alignof(FILE_ID_BOTH_DIR_INFO)!=0) { ++s.report.scanErrors; return; }
+            const auto* e=reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(buffer.data()+offset);
+            size_t nameBytes=e->FileNameLength;
+            size_t remaining=buffer.size()-offset;
+            if (!nameBytes || nameBytes%sizeof(wchar_t) || nameBytes>remaining-header ||
+                (e->NextEntryOffset && (e->NextEntryOffset<header+nameBytes ||
+                 e->NextEntryOffset>remaining-header))) { ++s.report.scanErrors; return; }
+            std::wstring name(e->FileName,nameBytes/sizeof(wchar_t));
+            if (name!=L"." && name!=L"..") {
+                if (++s.entries>std::min<uint64_t>(s.options.maxEntries,4000000ULL)) {
+                    s.report.truncated=true; s.stopped=true; return;
+                }
+                std::wstring full=JoinPath(dir.path,name);
+                if (!SafeComponent(name) || full.size()>32760) ++s.report.scanErrors;
+                else if (IsReparsePoint(e->FileAttributes) || IsCloudPlaceholder(e->FileAttributes))
+                    ++s.report.reparseOrCloudSkipped;
+                else if (e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    if (s.options.excludeProgramDirs && IsProtectedProgramOrRuntimeDir(name)) {
+                        ++s.report.protectedDirsSkipped;
+                    } else if (depth>=std::min(s.options.maxDepth,128u)) {
+                        ++s.report.depthSkipped; s.report.truncated=true;
+                    } else {
+                        PinnedHandle child;
+                        DWORD error=0;
+                        if (!OpenDirectory(full,true,child,error)) {
+                            if (error==ERROR_NOT_SUPPORTED) ++s.report.reparseOrCloudSkipped;
+                            else CountScanError(s.report,error);
+                        } else if (child.info.dwVolumeSerialNumber!=s.report.rootVolumeSerial) {
+                            ++s.report.crossVolumeSkipped;
+                        } else if (!e->FileId.QuadPart ||
+                            FileId(child.info).fileIndex!=static_cast<uint64_t>(e->FileId.QuadPart)) {
+                            ++s.report.scanErrors; // name binding changed or ID unavailable
+                        } else {
+                            WalkCandidates(child,depth+1,s);
+                        }
+                    }
+                } else if (e->EndOfFile.QuadPart<0) ++s.report.scanErrors;
+                else {
+                    ++s.report.totalFilesScanned;
+                    uint64_t sz=static_cast<uint64_t>(e->EndOfFile.QuadPart);
+                    if (sz>=s.options.minFileSizeBytes) {
+                        if (s.candidateCount>=std::min<size_t>(s.options.maxCandidates,500000) ||
+                            s.candidatePathChars+full.size()>32ULL*1024*1024) {
+                            s.report.truncated=true; s.stopped=true; return;
+                        }
+                        ++s.candidateCount;
+                        s.candidatePathChars+=full.size();
+                        uint64_t raw=static_cast<uint64_t>(e->LastWriteTime.QuadPart);
+                        FILETIME ft{static_cast<DWORD>(raw),static_cast<DWORD>(raw>>32)};
+                        uint64_t ts=FileTimeToUnixSeconds(ft);
+                        s.sizeBuckets[sz].push_back({full,sz,ts,
+                            {dir.info.dwVolumeSerialNumber,static_cast<uint64_t>(e->FileId.QuadPart)},
+                            raw,static_cast<uint64_t>(e->CreationTime.QuadPart),e->FileAttributes});
+                        s.allLarge.push_back({full,sz,ts,false});
+                    }
+                }
+                s.Emit(full);
+            }
+            if (!e->NextEntryOffset) break;
+            offset+=e->NextEntryOffset;
+        }
+    }
 }
 
 bool IsCriticalSystemProcess(uint32_t pid, const std::wstring& imagePath) {
@@ -270,12 +404,30 @@ bool IsCriticalSystemProcess(uint32_t pid, const std::wstring& imagePath) {
 bool IsProgramAssetPath(const std::wstring& fullPath) {
     static const std::unordered_set<std::wstring> kAssetExts = {
         L".dll", L".sys", L".drv", L".ocx", L".winmd", L".pak", L".asar",
-        L".pri", L".cat", L".mui", L".pyd", L".rlib", L".tlb", L".lib", L".pdb"
+        L".pri", L".cat", L".mui", L".pyd", L".rlib", L".tlb", L".lib", L".pdb",
+        L".exe", L".msi", L".msp", L".efi", L".lnk"
     };
     std::wstring ext = GetExtensionLower(fullPath);
     if (kAssetExts.count(ext) > 0) return true;
 
     std::wstring low = ToLower(NormalizeSlashes(fullPath));
+    // Component-wise conservative protection of program/system/runtime trees,
+    // regardless of whether analysis was permitted to include their metadata.
+    size_t pos=3;
+    while (pos<low.size()) {
+        size_t end=low.find(L'\\',pos);
+        if (end==std::wstring::npos) break;
+        auto component=std::wstring_view(low).substr(pos,end-pos);
+        // Preserve the prior exception for the actual AppData\\Local\\Temp
+        // directory (ordinary user temporary files); nested AppData remains
+        // protected. This is also where isolated regression fixtures live.
+        bool appTemp=component==L"appdata" &&
+            StartsWithI(std::wstring_view(low).substr(pos),L"appdata\\local\\temp\\");
+        if (!appTemp && IsProtectedProgramOrRuntimeDir(component)) return true;
+        pos=end+1;
+    }
+    static const std::wstring systemDir=CanonicalKey(GetWindowsDir());
+    if (!systemDir.empty() && (low==systemDir || StartsWithI(low,systemDir+L"\\"))) return true;
     static const wchar_t* kMarkers[] = {
         L"\\program files\\",
         L"\\program files (x86)\\",
@@ -295,187 +447,267 @@ bool IsProgramAssetPath(const std::wstring& fullPath) {
     return false;
 }
 
+bool ValidateDuplicateMemberForCleanup(const DupScanReport& report,
+    const DuplicateGroup& group, const DuplicateFileItem& file) {
+    if (report.metadataOnly || !report.complete || !report.policyAvailable ||
+        !group.contentVerified || group.sha256Hex.size()!=64 || !file.fileIndex ||
+        !report.rootFileIndex || file.volumeSerial!=report.rootVolumeSerial ||
+        file.cleanupProtected || file.isProgramAsset || IsProgramAssetPath(file.path)) return false;
+    // The Shell recycle API uses ordinary Win32 paths. Do not pass literal
+    // NTFS names that the Shell could normalize to a different target.
+    if (file.path.size()>=MAX_PATH-4) return false;
+    size_t pos=3;
+    while (pos<file.path.size()) {
+        size_t end=file.path.find(L'\\',pos);
+        if (end==std::wstring::npos) end=file.path.size();
+        if (end==pos || file.path[end-1]==L'.' || file.path[end-1]==L' ') return false;
+        pos=end+1;
+    }
+    CandidateFile c{file.path,group.fileSizeBytes,file.lastModifiedUnix,
+        {file.volumeSerial,file.fileIndex},file.writeTimeRaw,file.creationTimeRaw,0};
+    std::vector<PinnedHandle> chain;
+    PinnedHandle current;
+    DWORD error=0;
+    if (!OpenCandidate(c,report,false,chain,current,error)) return false;
+    return !(current.info.dwFileAttributes & (FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_READONLY));
+}
+
 DupScanReport ScanDuplicatesAndLargeFiles(
     const std::wstring& rootPath,
     const DupScanOptions& options,
     std::atomic<bool>& cancelFlag,
     DupProgressCallback onProgress) {
-    auto t0 = std::chrono::steady_clock::now();
+    const auto started=std::chrono::steady_clock::now();
+    const auto deadline=started+std::chrono::seconds(std::clamp(options.maxElapsedSeconds,1u,7200u));
     DupScanReport report;
-    report.rootPath = TrimTrailingSlash(NormalizeSlashes(rootPath));
-    if (report.rootPath.size() == 2 && report.rootPath[1] == L':') {
-        report.rootPath.push_back(L'\\');
+    report.metadataOnly=options.metadataOnly;
+    report.rootPath=ScanPath(rootPath);
+    auto finish=[&]() {
+        report.cancelled=cancelFlag.load();
+        if (std::chrono::steady_clock::now()>=deadline) report.truncated=true;
+        report.complete=!report.cancelled && !report.truncated && report.errorMessage.empty() &&
+            !report.scanErrors && !report.permissionErrors && !report.reparseOrCloudSkipped &&
+            !report.depthSkipped && !report.crossVolumeSkipped && !report.contentReadErrors &&
+            report.rootFileIndex!=0;
+        report.durationSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+        if (onProgress) {
+            DupScanProgress p;
+            p.stage=report.cancelled ? sysclean::i18n::Text(L"扫描已取消") :
+                !report.complete ? sysclean::i18n::Text(L"扫描结果不完整，请查看跳过与错误统计") :
+                report.metadataOnly ? sysclean::i18n::Text(L"元数据候选扫描完成（未读取内容）") : sysclean::i18n::Text(L"大文件与重复扫描完成");
+            p.filesScanned=report.totalFilesScanned;
+            p.hashedFiles=report.contentFilesRead;
+            p.progress01=1.0;
+            onProgress(p);
+        }
+        return std::move(report);
+    };
+    if (report.rootPath.empty()) {
+        report.errorMessage=sysclean::i18n::Text(L"请选择本地固定磁盘上的有效绝对目录");
+        return finish();
     }
+    if (cancelFlag.load()) return finish();
 
-    std::unordered_map<uint64_t, std::vector<CandidateFile>> sizeBuckets;
-    std::vector<LargeFileEntry> allLarge;
-    ULONGLONG lastEmitMs = 0;
+    std::vector<PinnedHandle> rootChain;
+    DWORD error=0;
+    bool crossVolume=false;
+    if (!OpenDirectoryChain(report.rootPath,true,rootChain,error,crossVolume)) {
+        if (crossVolume) ++report.crossVolumeSkipped;
+        else if (error==ERROR_NOT_SUPPORTED) ++report.reparseOrCloudSkipped;
+        else CountScanError(report,error);
+        report.errorMessage=sysclean::i18n::Text(L"无法安全打开扫描根目录（权限、重解析点或卷错误），错误码 ")+std::to_wstring(error);
+        return finish();
+    }
+    auto rootId=FileId(rootChain.back().info);
+    report.rootVolumeSerial=rootId.volSerial;
+    report.rootFileIndex=rootId.fileIndex;
 
+    // Cleanup protection is orthogonal to metadata visibility. A broken
+    // protection file must not hide user data from a read-only space report,
+    // and must never authorize contents access or deletion.
     ProtectionPolicy policy;
-    std::wstring error;
-    if(!policy.Load(error))return report;
-    // Stage 1: Group by exact file size
-    WalkCandidates(report.rootPath, CanonicalKey(report.rootPath), options.minFileSizeBytes,
-                   options.excludeProgramDirs, cancelFlag, 0, report.totalFilesScanned,
-                   report.protectedDirsSkipped, sizeBuckets, allLarge, onProgress, lastEmitMs);
+    std::wstring policyError;
+    report.policyAvailable=policy.Load(policyError);
+    if (!report.policyAvailable) {
+        report.errorMessage=sysclean::i18n::Text(L"无法读取保护策略，仅返回只读元数据候选");
+        report.metadataOnly=true;
+    }
 
-    // Keep top large files
-    std::sort(allLarge.begin(), allLarge.end(), [](const LargeFileEntry& a, const LargeFileEntry& b) {
-        return a.sizeBytes > b.sizeBytes;
+    ScanState state{options,report,cancelFlag,onProgress,deadline};
+    WalkCandidates(rootChain.back(),0,state);
+
+    std::sort(state.allLarge.begin(),state.allLarge.end(),[](const auto& a,const auto& b) {
+        return a.sizeBytes!=b.sizeBytes ? a.sizeBytes>b.sizeBytes : a.path<b.path;
     });
-    if (allLarge.size() > options.maxLargeFiles) {
-        allLarge.resize(options.maxLargeFiles);
+    size_t largeLimit=std::min<size_t>(options.maxLargeFiles,100000);
+    report.largeResultsLimited=state.allLarge.size()>largeLimit;
+    if (report.largeResultsLimited) state.allLarge.resize(largeLimit);
+    report.topLargeFiles=std::move(state.allLarge);
+    if (state.Stop()) return finish();
+
+    auto isProtected=[&](const CandidateFile& c) {
+        return !report.policyAvailable || IsProgramAssetPath(c.path) ||
+            (c.attributes & (FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_READONLY)) || policy.Blocks(c.path);
+    };
+    auto makeGroup=[&](uint64_t size, std::vector<CandidateFile>& members,
+                       bool verified, const std::string& digest) {
+        // Directory metadata can identify hard links without reading file
+        // bytes. Unknown (zero) IDs are not deduplicated by guesswork.
+        std::unordered_set<VolumeFileId,VolumeFileIdHash> seen;
+        std::sort(members.begin(),members.end(),[](const auto& a,const auto& b) {
+            return a.lastModifiedUnix!=b.lastModifiedUnix ?
+                a.lastModifiedUnix<b.lastModifiedUnix : a.path<b.path;
+        });
+        DuplicateGroup group;
+        group.fileSizeBytes=size;
+        group.contentVerified=verified;
+        group.sha256Hex=verified ? digest : std::string{};
+        for (const auto& c : members) {
+            if (c.id.fileIndex && !seen.insert(c.id).second) { ++report.hardlinksSkipped; continue; }
+            DuplicateFileItem item;
+            item.path=c.path;
+            item.lastModifiedUnix=c.lastModifiedUnix;
+            item.isOriginal=verified && group.files.empty(); // no original is inferred from size alone
+            item.isProgramAsset=IsProgramAssetPath(c.path);
+            item.cleanupProtected=!verified || isProtected(c);
+            item.selected=false; // all candidates and verified copies start unchecked
+            item.volumeSerial=c.id.volSerial;
+            item.fileIndex=c.id.fileIndex;
+            item.writeTimeRaw=c.writeTimeRaw;
+            item.creationTimeRaw=c.creationTimeRaw;
+            group.files.push_back(std::move(item));
+        }
+        if (group.files.size()>1) report.duplicateGroups.push_back(std::move(group));
+    };
+
+    BCRYPT_ALG_HANDLE algorithm=nullptr;
+    if (!report.metadataOnly &&
+        !BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0))) {
+        report.metadataOnly=true;
+        report.errorMessage=sysclean::i18n::Text(L"无法初始化内容校验，仅返回只读元数据候选");
+        ++report.contentReadErrors;
     }
-    report.topLargeFiles = std::move(allLarge);
-
-    if (cancelFlag.load()) {
-        report.durationSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        return report;
-    }
-
-    BCRYPT_ALG_HANDLE hAlg = nullptr;
-    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) {
-        report.durationSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        return report;
-    }
-
-    // Count total candidate files in size buckets >= 2
-    uint64_t totalCands = 0;
-    for (const auto& kv : sizeBuckets) {
-        if (kv.second.size() >= 2) totalCands += kv.second.size();
-    }
-
-    uint64_t processedCands = 0;
-    for (const auto& kv : sizeBuckets) {
-        if (cancelFlag.load()) break;
-        if (kv.second.size() < 2) continue;
-
-        uint64_t fsize = kv.first;
-        // Stage 2: Partial hash (head 64KB + tail 64KB) + NTFS hardlink deduplication
-        std::unordered_set<VolumeFileId, VolumeFileIdHash> seenPhysicalIds;
-        std::unordered_map<std::string, std::vector<CandidateFile>> partialBuckets;
-
-        for (const auto& cand : kv.second) {
-            if (cancelFlag.load()) break;
-            ++processedCands;
-            VolumeFileId fid;
-            std::string pHash;
-            if (ComputePartialHash(hAlg, cand.path, fsize, fid, pHash)) {
-                if (!seenPhysicalIds.insert(fid).second) {
-                    // NTFS hardlink pointing to same inode — skip!
-                    ++report.hardlinksSkipped;
-                    continue;
-                }
-                partialBuckets[pHash].push_back(cand);
+    if (report.metadataOnly) {
+        // Exact equal byte length only. Names/types are hints, never proof.
+        // No file content opens, no partial/full hashing, no cleanup targets.
+        for (auto& bucket : state.sizeBuckets) {
+            if (state.Stop()) break;
+            if (bucket.second.size()>1) makeGroup(bucket.first,bucket.second,false,{});
+        }
+    } else {
+        uint64_t total=0, processed=0;
+        for (auto& entry : state.sizeBuckets) if (entry.second.size()>1) total+=entry.second.size();
+        auto hashProgress=[&](bool full,const std::wstring& path) {
+            if (!onProgress) return;
+            ULONGLONG now=GetTickCount64();
+            if (now-state.lastEmitMs<50) return;
+            state.lastEmitMs=now;
+            DupScanProgress p;
+            p.stage=full ? sysclean::i18n::Text(L"阶段 3/3 · CNG SHA-256 全量精确校验") :
+                          sysclean::i18n::Text(L"阶段 2/3 · 首尾 64KB 指纹快速比对 (自动排除硬链接)");
+            p.currentPath=path;
+            p.filesScanned=report.totalFilesScanned;
+            p.candidateFiles=total;
+            p.hashedFiles=report.contentFilesRead;
+            p.progress01=full ? 0.85 : 0.25+0.40*(total ? static_cast<double>(processed)/total : 1.0);
+            onProgress(p);
+        };
+        for (auto& entry : state.sizeBuckets) {
+            if (state.Stop()) break;
+            if (entry.second.size()<2) continue;
+            std::unordered_set<VolumeFileId,VolumeFileIdHash> seen;
+            std::unordered_map<std::string,std::vector<CandidateFile>> partials;
+            for (const auto& c : entry.second) {
+                if (state.Stop()) break;
+                ++processed;
+                if (isProtected(c)) { ++report.protectedContentSkipped; continue; }
+                if (!c.id.fileIndex) { ++report.contentReadErrors; continue; }
+                if (!seen.insert(c.id).second) { ++report.hardlinksSkipped; continue; }
+                std::string digest;
+                bool opened=false;
+                bool ok=HashCandidate(algorithm,c,report,true,cancelFlag,deadline,digest,opened);
+                if (opened) ++report.contentFilesRead;
+                if (ok) partials[digest].push_back(c);
+                else if (!state.Stop()) ++report.contentReadErrors;
+                hashProgress(false,c.path);
             }
-            if (onProgress) {
-                ULONGLONG nowMs = GetTickCount64();
-                if (nowMs - lastEmitMs >= 50) {
-                    lastEmitMs = nowMs;
-                    DupScanProgress p;
-                    p.stage = L"阶段 2/3 · 首尾 64KB 指纹快速比对 (自动排除硬链接)";
-                    p.currentPath = cand.path;
-                    p.filesScanned = report.totalFilesScanned;
-                    p.candidateFiles = totalCands;
-                    p.hashedFiles = processedCands;
-                    p.progress01 = 0.25 + 0.40 * (totalCands > 0 ? static_cast<double>(processedCands) / static_cast<double>(totalCands) : 1.0);
-                    onProgress(p);
+            for (auto& partial : partials) {
+                if (state.Stop()) break;
+                if (partial.second.size()<2) continue;
+                std::unordered_map<std::string,std::vector<CandidateFile>> exact;
+                for (const auto& c : partial.second) {
+                    if (state.Stop()) break;
+                    std::string digest;
+                    bool opened=false;
+                    if (HashCandidate(algorithm,c,report,false,cancelFlag,deadline,digest,opened))
+                        exact[digest].push_back(c);
+                    else if (!state.Stop()) ++report.contentReadErrors;
+                    hashProgress(true,c.path);
                 }
+                if (state.Stop()) break;
+                for (auto& group : exact) if (group.second.size()>1)
+                    makeGroup(entry.first,group.second,true,group.first);
             }
         }
-
-        // Stage 3: Full streaming SHA-256 verification
-        for (const auto& pkv : partialBuckets) {
-            if (cancelFlag.load()) break;
-            if (pkv.second.size() < 2) continue;
-
-            std::unordered_map<std::string, std::vector<CandidateFile>> exactBuckets;
-            for (const auto& cand : pkv.second) {
-                if (cancelFlag.load()) break;
-                std::string fullHex;
-                if (ComputeFullSha256(hAlg, cand.path, cancelFlag, fullHex)) {
-                    exactBuckets[fullHex].push_back(cand);
-                }
-                if (onProgress) {
-                    ULONGLONG nowMs = GetTickCount64();
-                    if (nowMs - lastEmitMs >= 50) {
-                        lastEmitMs = nowMs;
-                        DupScanProgress p;
-                        p.stage = L"阶段 3/3 · CNG SHA-256 全量精确校验";
-                        p.currentPath = cand.path;
-                        p.filesScanned = report.totalFilesScanned;
-                        p.candidateFiles = totalCands;
-                        p.hashedFiles = processedCands;
-                        p.progress01 = 0.85;
-                        onProgress(p);
-                    }
-                }
-            }
-
-            for (auto& ekv : exactBuckets) {
-                if (ekv.second.size() < 2) continue;
-                DuplicateGroup grp;
-                grp.fileSizeBytes = fsize;
-                grp.sha256Hex = ekv.first;
-                // Oldest modification time is kept as original by default
-                std::sort(ekv.second.begin(), ekv.second.end(), [](const CandidateFile& a, const CandidateFile& b) {
-                    return a.lastModifiedUnix < b.lastModifiedUnix;
-                });
-                for (size_t i = 0; i < ekv.second.size(); ++i) {
-                    DuplicateFileItem item;
-                    item.path = ekv.second[i].path;
-                    item.lastModifiedUnix = ekv.second[i].lastModifiedUnix;
-                    item.isOriginal = (i == 0);
-                    item.isProgramAsset = IsProgramAssetPath(item.path);
-                    item.selected = (i > 0 && !item.isProgramAsset);
-                    if(policy.Blocks(item.path)) continue;
-                    item.isOriginal=grp.files.empty();
-                    item.selected=!item.isOriginal&&!item.isProgramAsset;
-                    grp.files.push_back(std::move(item));
-                }
-                if(grp.files.size()>1) report.duplicateGroups.push_back(std::move(grp));
-            }
-        }
+        BCryptCloseAlgorithmProvider(algorithm,0);
     }
 
-    BCryptCloseAlgorithmProvider(hAlg, 0);
-
-    std::sort(report.duplicateGroups.begin(), report.duplicateGroups.end(),
-              [](const DuplicateGroup& a, const DuplicateGroup& b) {
-                  return a.WastedBytes() > b.WastedBytes();
-              });
-    if (report.duplicateGroups.size() > options.maxDuplicateGroups) {
-        report.duplicateGroups.resize(options.maxDuplicateGroups);
-    }
-
-    report.durationSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    if (onProgress) {
-        DupScanProgress p;
-        p.stage = cancelFlag.load() ? L"扫描已取消" : L"大文件与重复扫描完成";
-        p.filesScanned = report.totalFilesScanned;
-        p.progress01 = 1.0;
-        onProgress(p);
-    }
-    return report;
+    std::sort(report.duplicateGroups.begin(),report.duplicateGroups.end(),[](const auto& a,const auto& b) {
+        long double potentialA=static_cast<long double>(a.fileSizeBytes)*(a.files.size()-1);
+        long double potentialB=static_cast<long double>(b.fileSizeBytes)*(b.files.size()-1);
+        if (potentialA!=potentialB) return potentialA>potentialB;
+        if (a.fileSizeBytes!=b.fileSizeBytes) return a.fileSizeBytes>b.fileSizeBytes;
+        return a.files.front().path<b.files.front().path;
+    });
+    size_t groupLimit=std::min<size_t>(options.maxDuplicateGroups,100000);
+    report.groupsLimited=report.duplicateGroups.size()>groupLimit;
+    if (report.groupsLimited) report.duplicateGroups.resize(groupLimit);
+    return finish();
 }
 
 std::string DupReportToJson(const DupScanReport& report) {
     std::ostringstream oss;
     oss << "{\n";
     oss << "  \"rootPath\": \"" << JsonEscape(WideToUtf8(report.rootPath)) << "\",\n";
+    oss << "  \"metadataOnly\": " << (report.metadataOnly ? "true" : "false") << ",\n";
+    oss << "  \"complete\": " << (report.complete ? "true" : "false") << ",\n";
+    oss << "  \"cancelled\": " << (report.cancelled ? "true" : "false") << ",\n";
+    oss << "  \"truncated\": " << (report.truncated ? "true" : "false") << ",\n";
+    oss << "  \"policyAvailable\": " << (report.policyAvailable ? "true" : "false") << ",\n";
+    oss << "  \"errorMessage\": \"" << JsonEscape(WideToUtf8(report.errorMessage)) << "\",\n";
     oss << "  \"totalFilesScanned\": " << report.totalFilesScanned << ",\n";
+    oss << "  \"directoriesScanned\": " << report.directoriesScanned << ",\n";
+    oss << "  \"permissionErrors\": " << report.permissionErrors << ",\n";
+    oss << "  \"scanErrors\": " << report.scanErrors << ",\n";
+    oss << "  \"reparseOrCloudSkipped\": " << report.reparseOrCloudSkipped << ",\n";
+    oss << "  \"crossVolumeSkipped\": " << report.crossVolumeSkipped << ",\n";
+    oss << "  \"depthSkipped\": " << report.depthSkipped << ",\n";
+    oss << "  \"contentFilesRead\": " << report.contentFilesRead << ",\n";
+    oss << "  \"contentReadErrors\": " << report.contentReadErrors << ",\n";
+    oss << "  \"protectedContentSkipped\": " << report.protectedContentSkipped << ",\n";
     oss << "  \"hardlinksSkipped\": " << report.hardlinksSkipped << ",\n";
     oss << "  \"protectedDirsSkipped\": " << report.protectedDirsSkipped << ",\n";
     oss << "  \"durationSeconds\": " << report.durationSeconds << ",\n";
     oss << "  \"totalWastedBytes\": " << report.TotalWastedBytes() << ",\n";
     oss << "  \"largeFileCount\": " << report.topLargeFiles.size() << ",\n";
     oss << "  \"duplicateGroupCount\": " << report.duplicateGroups.size() << ",\n";
+    oss << "  \"largeResultsLimited\": " << (report.largeResultsLimited ? "true" : "false") << ",\n";
+    oss << "  \"groupsLimited\": " << (report.groupsLimited ? "true" : "false") << ",\n";
+    oss << "  \"largeFiles\": [\n";
+    for (size_t i=0;i<report.topLargeFiles.size();++i) {
+        const auto& f=report.topLargeFiles[i];
+        oss << "    { \"path\": \"" << JsonEscape(WideToUtf8(f.path)) << "\", \"sizeBytes\": "
+            << f.sizeBytes << ", \"lastModifiedUnix\": " << f.lastModifiedUnix << " }"
+            << (i+1<report.topLargeFiles.size() ? "," : "") << "\n";
+    }
+    oss << "  ],\n";
     oss << "  \"duplicateGroups\": [\n";
-    size_t maxG = std::min<size_t>(report.duplicateGroups.size(), 20);
+    size_t maxG = report.duplicateGroups.size();
     for (size_t i = 0; i < maxG; ++i) {
         const auto& g = report.duplicateGroups[i];
         oss << "    { \"sizeBytes\": " << g.fileSizeBytes
             << ", \"wastedBytes\": " << g.WastedBytes()
+            << ", \"contentVerified\": " << (g.contentVerified ? "true" : "false")
             << ", \"sha256\": \"" << g.sha256Hex << "\", \"files\": [";
         for (size_t j = 0; j < g.files.size(); ++j) {
             if (j > 0) oss << ", ";
@@ -493,7 +725,7 @@ std::vector<LockingProcessInfo> InspectLockingProcesses(const std::wstring& targ
     outError.clear();
     std::vector<LockingProcessInfo> results;
     if (targetPath.empty() || !PathExistsRaw(targetPath)) {
-        outError = L"目标路径不存在: " + targetPath;
+        outError = sysclean::i18n::Text(L"目标路径不存在: ") + targetPath;
         return results;
     }
 
@@ -510,7 +742,7 @@ std::vector<LockingProcessInfo> InspectLockingProcesses(const std::wstring& targ
             } while (FindNextFileW(fg, &wfd));
         }
         if (filesToCheck.empty()) {
-            outError = L"目录内暂无可直接检测的文件句柄";
+            outError = sysclean::i18n::Text(L"目录内暂无可直接检测的文件句柄");
             return results;
         }
     } else {
@@ -521,7 +753,7 @@ std::vector<LockingProcessInfo> InspectLockingProcesses(const std::wstring& targ
     WCHAR sessionKey[CCH_RM_SESSION_KEY + 1] = {};
     DWORD rc = RmStartSession(&session, 0, sessionKey);
     if (rc != ERROR_SUCCESS) {
-        outError = L"启动 Restart Manager 会话失败，错误码 " + std::to_wstring(rc);
+        outError = sysclean::i18n::Text(L"启动 Restart Manager 会话失败，错误码 ") + std::to_wstring(rc);
         return results;
     }
 
@@ -532,7 +764,7 @@ std::vector<LockingProcessInfo> InspectLockingProcesses(const std::wstring& targ
     rc = RmRegisterResources(session, static_cast<UINT>(ptrs.size()), ptrs.data(), 0, nullptr, 0, nullptr);
     if (rc != ERROR_SUCCESS) {
         RmEndSession(session);
-        outError = L"注册待检测文件失败，错误码 " + std::to_wstring(rc);
+        outError = sysclean::i18n::Text(L"注册待检测文件失败，错误码 ") + std::to_wstring(rc);
         return results;
     }
 
@@ -586,7 +818,7 @@ bool TerminateLockingProcess(uint32_t pid, std::wstring& outError) {
     outError.clear();
     HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid);
     if (!hProc) {
-        outError = L"无法打开进程 (PID " + std::to_wstring(pid) + L")，可能已退出或权限不足";
+        outError = sysclean::i18n::Text(L"无法打开进程 (PID ") + std::to_wstring(pid) + sysclean::i18n::Text(L")，可能已退出或权限不足");
         return false;
     }
     wchar_t pathBuf[MAX_PATH] = {};
@@ -597,13 +829,13 @@ bool TerminateLockingProcess(uint32_t pid, std::wstring& outError) {
     }
     if (IsCriticalSystemProcess(pid, img)) {
         CloseHandle(hProc);
-        outError = L"出于系统稳定性保护，禁止结束关键系统进程: " + GetFileName(img);
+        outError = sysclean::i18n::Text(L"出于系统稳定性保护，禁止结束关键系统进程: ") + GetFileName(img);
         return false;
     }
     BOOL ok = TerminateProcess(hProc, 1);
     CloseHandle(hProc);
     if (!ok) {
-        outError = L"结束进程失败，错误码 " + std::to_wstring(GetLastError());
+        outError = sysclean::i18n::Text(L"结束进程失败，错误码 ") + std::to_wstring(GetLastError());
         return false;
     }
     return true;

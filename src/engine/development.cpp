@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/development.hpp"
 #include "engine/history.hpp"
 #include "engine/win_utils.hpp"
@@ -433,7 +434,7 @@ bool IsPolicyBlocked(
 void ApplyPolicyBlockState(const ProtectionPolicy& policy, DevTarget& target) {
     if (IsPolicyBlocked(policy, target.path, target.isDirectory, target.distro)) {
         target.blockedByPolicy = true;
-        target.blockedReason = L"已被保护策略阻止";
+        target.blockedReason = sysclean::i18n::Text(L"已被保护策略阻止");
         target.canClean = false;
         target.selected = false;
     }
@@ -470,13 +471,13 @@ void AddTargetToGroupMap(
         std::wstring baseTitle = DevEnvironmentScanner::ToolDisplayName(target.tool);
         if (target.scope == DevScope::Wsl) {
             grp.title = baseTitle + L" (WSL: " + target.distro + L")";
-            grp.subtitle = L"WSL 发行版开发缓存与旧日志（清理需显式确认）";
+            grp.subtitle = sysclean::i18n::Text(L"WSL 发行版开发缓存与旧日志（清理需显式确认）");
         } else if (target.scope == DevScope::Project) {
-            grp.title = L"项目目录检查（仅报告）";
-            grp.subtitle = L"依赖、构建产物、虚拟环境与模型文件仅报告，不自动删除";
+            grp.title = sysclean::i18n::Text(L"项目目录检查（仅报告）");
+            grp.subtitle = sysclean::i18n::Text(L"依赖、构建产物、虚拟环境与模型文件仅报告，不自动删除");
         } else {
             grp.title = baseTitle;
-            grp.subtitle = L"Windows 可重建缓存与 30 天以上旧日志（回收站模式）";
+            grp.subtitle = sysclean::i18n::Text(L"Windows 可重建缓存与 30 天以上旧日志（回收站模式）");
         }
     }
     grp.items.push_back(std::move(target));
@@ -532,18 +533,18 @@ bool ClassifyProjectSubdir(
     if (low == L"node_modules" || low == L".pnpm-store" || low == L"bower_components" ||
         low == L"pods" || low == L".pub-cache") {
         outKind = DevItemKind::ProjectDependencies;
-        outDetail = L"项目依赖目录（仅报告，不自动删除）";
+        outDetail = sysclean::i18n::Text(L"项目依赖目录（仅报告，不自动删除）");
         return true;
     }
     if (low == L".venv" || low == L"venv" || low == L".conda" || low == L"conda-envs") {
         outKind = DevItemKind::VirtualEnv;
-        outDetail = L"Python/Conda 虚拟环境（仅报告，不自动删除）";
+        outDetail = sysclean::i18n::Text(L"Python/Conda 虚拟环境（仅报告，不自动删除）");
         return true;
     }
     if (low == L"env") {
         if (PathExistsRaw(JoinPath(fullPath, L"pyvenv.cfg")) || PathExistsRaw(JoinPath(fullPath, L"conda-meta"))) {
             outKind = DevItemKind::VirtualEnv;
-            outDetail = L"虚拟环境目录（仅报告，不自动删除）";
+            outDetail = sysclean::i18n::Text(L"虚拟环境目录（仅报告，不自动删除）");
             return true;
         }
         return false;
@@ -554,13 +555,13 @@ bool ClassifyProjectSubdir(
         low == L".mypy_cache" || low == L".ruff_cache" || low == L".gradle" ||
         StartsWithI(low, L"cmake-build-")) {
         outKind = DevItemKind::BuildArtifacts;
-        outDetail = L"项目构建/测试产物目录（仅报告，不自动删除）";
+        outDetail = sysclean::i18n::Text(L"项目构建/测试产物目录（仅报告，不自动删除）");
         return true;
     }
     if (low == L"models" || low == L"checkpoints" || low == L"weights") {
         if (ContainsModelFilesBounded(fullPath, cancelFlag)) {
             outKind = DevItemKind::ModelData;
-            outDetail = L"模型权重目录（仅报告，严禁自动删除）";
+            outDetail = sysclean::i18n::Text(L"模型权重目录（仅报告，严禁自动删除）");
             return true;
         }
     }
@@ -673,7 +674,7 @@ void AddWindowsCacheDir(
     t.kind = DevItemKind::CacheDirectory;
     t.path = dirPath;
     t.categoryLabel = DevEnvironmentScanner::KindDisplayName(t.kind);
-    t.detail = detail + L" · " + FormatCount(st.fileCount) + L" 个文件" + (st.hitLimit ? L"（达到统计上限）" : L"");
+    t.detail = detail + L" · " + FormatCount(st.fileCount) + sysclean::i18n::Text(L" 个文件") + (st.hitLimit ? sysclean::i18n::Text(L"（达到统计上限）") : L"");
     t.sizeBytes = st.totalBytes;
     t.fileCount = st.fileCount;
     t.lastModifiedUnix = st.newestWriteUnix;
@@ -714,7 +715,7 @@ void AddWindowsReportDir(
     t.kind = kind;
     t.path = dirPath;
     t.categoryLabel = DevEnvironmentScanner::KindDisplayName(kind);
-    t.detail = detail + L" · " + FormatCount(st.fileCount) + L" 个文件" + (st.hitLimit ? L"（达到统计上限）" : L"");
+    t.detail = detail + L" · " + FormatCount(st.fileCount) + sysclean::i18n::Text(L" 个文件") + (st.hitLimit ? sysclean::i18n::Text(L"（达到统计上限）") : L"");
     t.sizeBytes = st.totalBytes;
     t.fileCount = st.fileCount;
     t.lastModifiedUnix = st.newestWriteUnix;
@@ -937,32 +938,32 @@ bool DevScanResult::HasSelectedWsl() const {
 }
 
 std::wstring DevScanResult::FormatSummary() const {
-    std::wstring s = L"开发环境扫描" + std::wstring(cancelled ? L"已取消" : L"完成") +
-                     L"：可清理 " + FormatBytes(totalCleanableBytes) +
-                     L"，仅报告 " + FormatBytes(totalReportOnlyBytes);
+    std::wstring s = sysclean::i18n::Text(L"开发环境扫描") + std::wstring(cancelled ? sysclean::i18n::Text(L"已取消") : sysclean::i18n::Text(L"完成")) +
+                     sysclean::i18n::Text(L"：可清理 ") + FormatBytes(totalCleanableBytes) +
+                     sysclean::i18n::Text(L"，仅报告 ") + FormatBytes(totalReportOnlyBytes);
     if (totalBlockedBytes > 0) {
-        s += L"，策略保护 " + FormatBytes(totalBlockedBytes);
+        s += sysclean::i18n::Text(L"，策略保护 ") + FormatBytes(totalBlockedBytes);
     }
-    s += L"，共 " + FormatCount(totalItemCount) + L" 项";
+    s += sysclean::i18n::Text(L"，共 ") + FormatCount(totalItemCount) + sysclean::i18n::Text(L" 项");
     if (dedupedCount > 0) {
-        s += L"（去重 " + FormatCount(dedupedCount) + L" 项）";
+        s += sysclean::i18n::Text(L"（去重 ") + FormatCount(dedupedCount) + sysclean::i18n::Text(L" 项）");
     }
     if (projectLimitHit) {
-        s += L" · 项目扫描达到上限";
+        s += sysclean::i18n::Text(L" · 项目扫描达到上限");
     }
     return s;
 }
 
 std::wstring DevCleanResult::FormatSummary() const {
-    std::wstring s = cancelled ? L"开发清理已取消：" : L"开发清理完成：";
-    s += L"回收站 " + FormatBytes(bytesRecycled) + L" (" + FormatCount(itemsRecycled) + L" 项)";
+    std::wstring s = cancelled ? sysclean::i18n::Text(L"开发清理已取消：") : sysclean::i18n::Text(L"开发清理完成：");
+    s += sysclean::i18n::Text(L"回收站 ") + FormatBytes(bytesRecycled) + L" (" + FormatCount(itemsRecycled) + sysclean::i18n::Text(L" 项)");
     if (bytesWslFreed > 0 || itemsWslCleaned > 0) {
-        s += L"，WSL 释放 " + FormatBytes(bytesWslFreed) + L" (" + FormatCount(itemsWslCleaned) + L" 项)";
+        s += sysclean::i18n::Text(L"，WSL 释放 ") + FormatBytes(bytesWslFreed) + L" (" + FormatCount(itemsWslCleaned) + sysclean::i18n::Text(L" 项)");
     }
-    if (itemsSkippedPolicy > 0) s += L"，策略跳过 " + FormatCount(itemsSkippedPolicy);
-    if (itemsSkippedUnsafe > 0) s += L"，安全拦截 " + FormatCount(itemsSkippedUnsafe);
-    if (itemsSkippedUnconfirmed > 0) s += L"，未确认跳过 " + FormatCount(itemsSkippedUnconfirmed);
-    if (errorsCount > 0) s += L"，错误 " + FormatCount(errorsCount);
+    if (itemsSkippedPolicy > 0) s += sysclean::i18n::Text(L"，策略跳过 ") + FormatCount(itemsSkippedPolicy);
+    if (itemsSkippedUnsafe > 0) s += sysclean::i18n::Text(L"，安全拦截 ") + FormatCount(itemsSkippedUnsafe);
+    if (itemsSkippedUnconfirmed > 0) s += sysclean::i18n::Text(L"，未确认跳过 ") + FormatCount(itemsSkippedUnconfirmed);
+    if (errorsCount > 0) s += sysclean::i18n::Text(L"，错误 ") + FormatCount(errorsCount);
     return s;
 }
 
@@ -988,52 +989,52 @@ std::wstring DevEnvironmentScanner::ToolDisplayName(DevToolId tool) {
         case DevToolId::Gradle: return L"Gradle";
         case DevToolId::Maven: return L"Maven";
         case DevToolId::Docker: return L"Docker";
-        case DevToolId::Project: return L"项目目录";
+        case DevToolId::Project: return sysclean::i18n::Text(L"项目目录");
         case DevToolId::Count: break;
     }
-    return L"开发工具";
+    return sysclean::i18n::Text(L"开发工具");
 }
 
 std::wstring DevEnvironmentScanner::ScopeDisplayName(DevScope scope) {
     switch (scope) {
         case DevScope::Windows: return L"Windows";
         case DevScope::Wsl: return L"WSL";
-        case DevScope::Project: return L"项目";
+        case DevScope::Project: return sysclean::i18n::Text(L"项目");
     }
-    return L"未知";
+    return sysclean::i18n::Text(L"未知");
 }
 
 std::wstring DevEnvironmentScanner::KindDisplayName(DevItemKind kind) {
     switch (kind) {
-        case DevItemKind::CacheDirectory: return L"可重建缓存";
-        case DevItemKind::OldLogFile: return L"过期日志 (>30天)";
-        case DevItemKind::OldLogDirectory: return L"过期日志目录 (>30天)";
-        case DevItemKind::ProjectDependencies: return L"项目依赖（仅报告）";
-        case DevItemKind::BuildArtifacts: return L"构建产物（仅报告）";
-        case DevItemKind::VirtualEnv: return L"虚拟环境（仅报告）";
-        case DevItemKind::ModelData: return L"模型数据（仅报告）";
-        case DevItemKind::DockerReclaimable: return L"Docker 可回收（仅报告）";
-        case DevItemKind::LocalRepositoryReport: return L"本地仓库（仅报告）";
+        case DevItemKind::CacheDirectory: return sysclean::i18n::Text(L"可重建缓存");
+        case DevItemKind::OldLogFile: return sysclean::i18n::Text(L"过期日志 (>30天)");
+        case DevItemKind::OldLogDirectory: return sysclean::i18n::Text(L"过期日志目录 (>30天)");
+        case DevItemKind::ProjectDependencies: return sysclean::i18n::Text(L"项目依赖（仅报告）");
+        case DevItemKind::BuildArtifacts: return sysclean::i18n::Text(L"构建产物（仅报告）");
+        case DevItemKind::VirtualEnv: return sysclean::i18n::Text(L"虚拟环境（仅报告）");
+        case DevItemKind::ModelData: return sysclean::i18n::Text(L"模型数据（仅报告）");
+        case DevItemKind::DockerReclaimable: return sysclean::i18n::Text(L"Docker 可回收（仅报告）");
+        case DevItemKind::LocalRepositoryReport: return sysclean::i18n::Text(L"本地仓库（仅报告）");
     }
-    return L"未知";
+    return sysclean::i18n::Text(L"未知");
 }
 
 std::wstring DevEnvironmentScanner::StatusDisplayName(DevCleanStatus status) {
     switch (status) {
-        case DevCleanStatus::Cleaned: return L"已清理";
-        case DevCleanStatus::Recycled: return L"已移入回收站";
-        case DevCleanStatus::SkippedUnselected: return L"未选中";
-        case DevCleanStatus::SkippedReportOnly: return L"仅报告未删除";
-        case DevCleanStatus::SkippedPolicyBlocked: return L"保护策略阻止";
-        case DevCleanStatus::SkippedUnsafePath: return L"安全校验拒绝";
-        case DevCleanStatus::SkippedUnconfirmedWsl: return L"WSL 未确认跳过";
-        case DevCleanStatus::SkippedNotFound: return L"路径已不存在";
-        case DevCleanStatus::SkippedLocked: return L"文件被占用";
-        case DevCleanStatus::SkippedUnsupported: return L"不支持回收站";
-        case DevCleanStatus::Cancelled: return L"已取消";
-        case DevCleanStatus::Failed: return L"失败";
+        case DevCleanStatus::Cleaned: return sysclean::i18n::Text(L"已清理");
+        case DevCleanStatus::Recycled: return sysclean::i18n::Text(L"已移入回收站");
+        case DevCleanStatus::SkippedUnselected: return sysclean::i18n::Text(L"未选中");
+        case DevCleanStatus::SkippedReportOnly: return sysclean::i18n::Text(L"仅报告未删除");
+        case DevCleanStatus::SkippedPolicyBlocked: return sysclean::i18n::Text(L"保护策略阻止");
+        case DevCleanStatus::SkippedUnsafePath: return sysclean::i18n::Text(L"安全校验拒绝");
+        case DevCleanStatus::SkippedUnconfirmedWsl: return sysclean::i18n::Text(L"WSL 未确认跳过");
+        case DevCleanStatus::SkippedNotFound: return sysclean::i18n::Text(L"路径已不存在");
+        case DevCleanStatus::SkippedLocked: return sysclean::i18n::Text(L"文件被占用");
+        case DevCleanStatus::SkippedUnsupported: return sysclean::i18n::Text(L"不支持回收站");
+        case DevCleanStatus::Cancelled: return sysclean::i18n::Text(L"已取消");
+        case DevCleanStatus::Failed: return sysclean::i18n::Text(L"失败");
     }
-    return L"未知";
+    return sysclean::i18n::Text(L"未知");
 }
 
 std::vector<std::wstring> DevEnvironmentScanner::ListAvailableWslDistros() {
@@ -1241,7 +1242,7 @@ DevScanResult DevEnvironmentScanner::Scan(
 
     const int minAgeDays = std::max(kDevOldLogDays, options.oldLogDays);
     if (options.oldLogDays < kDevOldLogDays) {
-        result.notes.push_back(L"旧日志清理阈值已安全锁定为至少 30 天");
+        result.notes.push_back(sysclean::i18n::Text(L"旧日志清理阈值已安全锁定为至少 30 天"));
     }
 
     // 1. Windows caches & old logs
@@ -1249,13 +1250,13 @@ DevScanResult DevEnvironmentScanner::Scan(
         WinResolvedRoots roots = ResolveWinRoots(
             options.overrideUserProfile, options.overrideLocalAppData, options.overrideRoamingAppData);
 
-        report(L"正在扫描 Windows 开发缓存", L"AI 工具 / IDE / 包管理器", 0.15);
+        report(sysclean::i18n::Text(L"正在扫描 Windows 开发缓存"), sysclean::i18n::Text(L"AI 工具 / IDE / 包管理器"), 0.15);
         for (const auto& rule : kWinCacheRules) {
             if (cancelFlag.load(std::memory_order_relaxed)) break;
             std::wstring base = SelectBase(roots, rule.base);
             if (base.empty()) continue;
             std::wstring full = JoinPath(base, rule.relPath);
-            AddWindowsCacheDir(full, rule.tool, rule.detail, *policy, cancelFlag, groupMap, seenKeys, result.dedupedCount, liveBytes);
+            AddWindowsCacheDir(full, rule.tool, sysclean::i18n::Text(rule.detail), *policy, cancelFlag, groupMap, seenKeys, result.dedupedCount, liveBytes);
         }
 
         // JetBrains per-IDE caches & logs
@@ -1278,14 +1279,14 @@ DevScanResult DevEnvironmentScanner::Scan(
                             AddWindowsCacheDir(
                                 JoinPath(ideDir, sub),
                                 DevToolId::JetBrains,
-                                L"JetBrains (" + ideName + L") " + sub + L" 缓存",
+                                L"JetBrains (" + ideName + L") " + sub + sysclean::i18n::Text(L" 缓存"),
                                 *policy, cancelFlag, groupMap, seenKeys, result.dedupedCount, liveBytes);
                         }
                         ScanOldLogsInDir(
                             JoinPath(ideDir, L"log"),
                             DevToolId::JetBrains,
                             L"",
-                            L"JetBrains (" + ideName + L") 超过 30 天旧日志",
+                            L"JetBrains (" + ideName + sysclean::i18n::Text(L") 超过 30 天旧日志"),
                             minAgeDays, *policy, cancelFlag, groupMap, seenKeys, result.dedupedCount, liveBytes);
                     } while (FindNextFileW(fg, &wfd));
                 }
@@ -1293,7 +1294,7 @@ DevScanResult DevEnvironmentScanner::Scan(
         }
 
         // Windows old logs (30+ days)
-        report(L"正在扫描 Windows 旧日志 (30+ 天)", L"Codex / agy / Claude / IDE / npm / Gradle / Docker", 0.35);
+        report(sysclean::i18n::Text(L"正在扫描 Windows 旧日志 (30+ 天)"), L"Codex / agy / Claude / IDE / npm / Gradle / Docker", 0.35);
         for (const auto& rule : kWinLogRules) {
             if (cancelFlag.load(std::memory_order_relaxed)) break;
             std::wstring base = SelectLogBase(roots, rule.base);
@@ -1302,7 +1303,7 @@ DevScanResult DevEnvironmentScanner::Scan(
                 JoinPath(base, rule.relPath),
                 rule.tool,
                 rule.extFilter,
-                rule.detail,
+                sysclean::i18n::Text(rule.detail),
                 minAgeDays, *policy, cancelFlag, groupMap, seenKeys, result.dedupedCount, liveBytes);
         }
 
@@ -1313,7 +1314,7 @@ DevScanResult DevEnvironmentScanner::Scan(
                 DevToolId::Maven,
                 DevScope::Windows,
                 DevItemKind::LocalRepositoryReport,
-                L"Maven 本地仓库（仅报告，严禁自动删除）",
+                sysclean::i18n::Text(L"Maven 本地仓库（仅报告，严禁自动删除）"),
                 cancelFlag, groupMap, seenKeys, result.dedupedCount);
         }
     }
@@ -1329,9 +1330,9 @@ DevScanResult DevEnvironmentScanner::Scan(
         if (!IsFixedLocalPath(root) || rootAttrs == INVALID_FILE_ATTRIBUTES ||
             IsReparsePoint(rootAttrs) || IsCloudPlaceholder(rootAttrs) ||
             !(rootAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
-            result.warnings.push_back(L"项目目录无效、不存在或为符号链接/云占位目录，已跳过：" + root);
+            result.warnings.push_back(sysclean::i18n::Text(L"项目目录无效、不存在或为符号链接/云占位目录，已跳过：") + root);
         } else {
-            report(L"正在检查项目目录（仅报告）", root, 0.55);
+            report(sysclean::i18n::Text(L"正在检查项目目录（仅报告）"), root, 0.55);
             const int maxDepth = std::clamp(options.projectMaxDepth, 1, 12);
             const size_t maxDirs = std::clamp<size_t>(options.projectMaxDirs, 1, 20000);
             const size_t maxFiles = std::clamp<size_t>(options.projectMaxFiles, 100, 200000);
@@ -1399,7 +1400,7 @@ DevScanResult DevEnvironmentScanner::Scan(
                 } while (FindNextFileW(fg, &wfd));
             }
             if (result.projectLimitHit) {
-                result.notes.push_back(L"项目目录扫描已达到安全上限（深度/目录/文件/时间），仅报告已发现内容");
+                result.notes.push_back(sysclean::i18n::Text(L"项目目录扫描已达到安全上限（深度/目录/文件/时间），仅报告已发现内容"));
             }
         }
     }
@@ -1431,18 +1432,18 @@ DevScanResult DevEnvironmentScanner::Scan(
             }
             const std::wstring& distro = distros[di];
             if (!IsSafeWslDistroName(distro)) {
-                result.warnings.push_back(L"已跳过不安全的 WSL 发行版名称：" + distro);
+                result.warnings.push_back(sysclean::i18n::Text(L"已跳过不安全的 WSL 发行版名称：") + distro);
                 continue;
             }
 
-            report(L"正在扫描 WSL 开发缓存", distro, 0.75 + (0.20 * static_cast<double>(di) / std::max<size_t>(1, distros.size())));
+            report(sysclean::i18n::Text(L"正在扫描 WSL 开发缓存"), distro, 0.75 + (0.20 * static_cast<double>(di) / std::max<size_t>(1, distros.size())));
             std::string out, err;
             if (!execFn(distro, scanScript, out, err, cancelFlag, timeoutMs)) {
                 if (cancelFlag.load(std::memory_order_relaxed)) {
                     result.cancelled = true;
                     break;
                 }
-                result.warnings.push_back(L"WSL 发行版扫描失败或超时 (" + distro + L")：" + Utf8ToWide(err));
+                result.warnings.push_back(sysclean::i18n::Text(L"WSL 发行版扫描失败或超时 (") + distro + L")：" + Utf8ToWide(err));
                 continue;
             }
 
@@ -1477,7 +1478,7 @@ DevScanResult DevEnvironmentScanner::Scan(
                     t.distro = distro;
                     t.path = wPath;
                     t.categoryLabel = KindDisplayName(t.kind);
-                    t.detail = L"WSL 可重建缓存（清理需显式确认）";
+                    t.detail = sysclean::i18n::Text(L"WSL 可重建缓存（清理需显式确认）");
                     t.sizeBytes = sz;
                     t.isDirectory = true;
                     t.isOldLog = false;
@@ -1510,7 +1511,7 @@ DevScanResult DevEnvironmentScanner::Scan(
                     t.distro = distro;
                     t.path = wPath;
                     t.categoryLabel = KindDisplayName(t.kind);
-                    t.detail = L"WSL 超过 30 天旧日志（清理需显式确认）";
+                    t.detail = sysclean::i18n::Text(L"WSL 超过 30 天旧日志（清理需显式确认）");
                     t.sizeBytes = sz;
                     t.fileCount = 1;
                     t.lastModifiedUnix = mtime;
@@ -1537,7 +1538,7 @@ DevScanResult DevEnvironmentScanner::Scan(
                     t.distro = distro;
                     t.path = Utf8ToWide(u8Path);
                     t.categoryLabel = KindDisplayName(t.kind);
-                    t.detail = L"WSL Maven 本地仓库（仅报告，严禁自动删除）";
+                    t.detail = sysclean::i18n::Text(L"WSL Maven 本地仓库（仅报告，严禁自动删除）");
                     t.sizeBytes = sz;
                     t.isDirectory = true;
                     t.reportOnly = true;
@@ -1558,7 +1559,7 @@ DevScanResult DevEnvironmentScanner::Scan(
                 t.distro = distro;
                 t.path = L"docker://reclaimable/" + distro;
                 t.categoryLabel = KindDisplayName(t.kind);
-                t.detail = L"Docker 可回收空间统计（仅报告，不自动删除镜像/卷）";
+                t.detail = sysclean::i18n::Text(L"Docker 可回收空间统计（仅报告，不自动删除镜像/卷）");
                 t.sizeBytes = dockerReclaimable;
                 t.reportOnly = true;
                 t.canClean = false;
@@ -1583,7 +1584,7 @@ DevScanResult DevEnvironmentScanner::Scan(
     result.RecalculateTotals();
     auto t1 = std::chrono::steady_clock::now();
     result.durationSeconds = std::chrono::duration<double>(t1 - t0).count();
-    report(result.cancelled ? L"扫描已取消" : L"开发环境扫描完成", result.FormatSummary(), 1.0);
+    report(result.cancelled ? sysclean::i18n::Text(L"扫描已取消") : sysclean::i18n::Text(L"开发环境扫描完成"), result.FormatSummary(), 1.0);
     return result;
 }
 
@@ -1599,7 +1600,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
 
     if (cancelFlag.load(std::memory_order_relaxed)) {
         out.cancelled = true;
-        out.notes.push_back(L"操作已取消，未执行任何清理");
+        out.notes.push_back(sysclean::i18n::Text(L"操作已取消，未执行任何清理"));
         return out;
     }
 
@@ -1632,7 +1633,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
 
             if (t.reportOnly || !t.canClean) {
                 res.status = DevCleanStatus::SkippedReportOnly;
-                res.message = L"仅报告项目或不可清理项，已跳过";
+                res.message = sysclean::i18n::Text(L"仅报告项目或不可清理项，已跳过");
                 ++out.itemsSkippedReportOnly;
                 t.selected = false;
                 out.items.push_back(std::move(res));
@@ -1641,11 +1642,11 @@ DevCleanResult DevEnvironmentScanner::Clean(
 
             if (IsPolicyBlocked(*policy, t.path, t.isDirectory, t.distro)) {
                 t.blockedByPolicy = true;
-                t.blockedReason = L"已被保护策略阻止";
+                t.blockedReason = sysclean::i18n::Text(L"已被保护策略阻止");
                 t.canClean = false;
                 t.selected = false;
                 res.status = DevCleanStatus::SkippedPolicyBlocked;
-                res.message = L"执行前复检被保护策略阻止";
+                res.message = sysclean::i18n::Text(L"执行前复检被保护策略阻止");
                 ++out.itemsSkippedPolicy;
                 out.items.push_back(std::move(res));
                 continue;
@@ -1653,7 +1654,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
 
             if (t.scope == DevScope::Project) {
                 res.status = DevCleanStatus::SkippedReportOnly;
-                res.message = L"项目目录内容仅报告，不执行删除";
+                res.message = sysclean::i18n::Text(L"项目目录内容仅报告，不执行删除");
                 ++out.itemsSkippedReportOnly;
                 t.selected = false;
                 out.items.push_back(std::move(res));
@@ -1665,7 +1666,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                         t.path, t.tool, t.isOldLog,
                         options.overrideUserProfile, options.overrideLocalAppData, options.overrideRoamingAppData)) {
                     res.status = DevCleanStatus::SkippedUnsafePath;
-                    res.message = L"未通过 Windows 安全路径复检";
+                    res.message = sysclean::i18n::Text(L"未通过 Windows 安全路径复检");
                     ++out.itemsSkippedUnsafe;
                     t.selected = false;
                     out.items.push_back(std::move(res));
@@ -1674,7 +1675,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                 DWORD attrs = GetFileAttributesW(ToLongPath(t.path).c_str());
                 if (attrs == INVALID_FILE_ATTRIBUTES) {
                     res.status = DevCleanStatus::SkippedNotFound;
-                    res.message = L"目标路径已不存在";
+                    res.message = sysclean::i18n::Text(L"目标路径已不存在");
                     ++out.itemsSkippedNotFound;
                     t.selected = false;
                     out.items.push_back(std::move(res));
@@ -1683,7 +1684,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                 if (IsReparsePoint(attrs) || IsCloudPlaceholder(attrs) ||
                     bool(attrs & FILE_ATTRIBUTE_DIRECTORY) != t.isDirectory || t.isDirectory == t.isOldLog) {
                     res.status = DevCleanStatus::SkippedUnsafePath;
-                    res.message = L"拒绝清理符号链接/联接点/云占位目标";
+                    res.message = sysclean::i18n::Text(L"拒绝清理符号链接/联接点/云占位目标");
                     ++out.itemsSkippedUnsafe;
                     t.selected = false;
                     out.items.push_back(std::move(res));
@@ -1694,7 +1695,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                     if (!GetFileAttributesExW(ToLongPath(t.path).c_str(), GetFileExInfoStandard, &fad) ||
                         AgeSeconds(fad.ftLastWriteTime) < static_cast<int64_t>(minAgeDays) * static_cast<int64_t>(kSecondsPerDay)) {
                         res.status = DevCleanStatus::SkippedUnsafePath;
-                        res.message = L"日志文件未满 30 天，已跳过";
+                        res.message = sysclean::i18n::Text(L"日志文件未满 30 天，已跳过");
                         ++out.itemsSkippedUnsafe;
                         t.selected = false;
                         out.items.push_back(std::move(res));
@@ -1702,7 +1703,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                     }
                 } else if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
                     res.status = DevCleanStatus::SkippedUnsafePath;
-                    res.message = L"预期缓存目录但实际不是目录";
+                    res.message = sysclean::i18n::Text(L"预期缓存目录但实际不是目录");
                     ++out.itemsSkippedUnsafe;
                     t.selected = false;
                     out.items.push_back(std::move(res));
@@ -1713,7 +1714,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                 if (t.isDirectory == t.isOldLog || t.validationToken != MakeValidationToken(t.distro, t.path, t.kind) ||
                     !IsSafeWslDevPath(t.distro, t.path, t.tool, t.isOldLog)) {
                     res.status = DevCleanStatus::SkippedUnsafePath;
-                    res.message = L"未通过 WSL 发行版精确安全路径复检";
+                    res.message = sysclean::i18n::Text(L"未通过 WSL 发行版精确安全路径复检");
                     ++out.itemsSkippedUnsafe;
                     t.selected = false;
                     out.items.push_back(std::move(res));
@@ -1727,14 +1728,14 @@ DevCleanResult DevEnvironmentScanner::Clean(
     // 1. Clean Windows targets via Engine::Clean (RECYCLE BIN ONLY)
     if (!winTargets.empty() && !cancelFlag.load(std::memory_order_relaxed)) {
         if (onProgress) {
-            onProgress({L"正在通过回收站清理 Windows 开发缓存", FormatCount(winTargets.size()) + L" 项", 0.25, 0});
+            onProgress({sysclean::i18n::Text(L"正在通过回收站清理 Windows 开发缓存"), FormatCount(winTargets.size()) + sysclean::i18n::Text(L" 项"), 0.25, 0});
         }
         ScanReport winReport;
         winReport.isAdmin = Engine::IsRunningAsAdmin();
         RuleResult rule;
         rule.id = "dev_env_windows_clean";
         rule.category = CategoryId::DevCaches;
-        rule.name = L"开发环境缓存与旧日志";
+        rule.name = sysclean::i18n::Text(L"开发环境缓存与旧日志");
         rule.risk = RiskLevel::Safe;
         for (DevTarget* t : winTargets) {
             CleanItem ci;
@@ -1775,20 +1776,20 @@ DevCleanResult DevEnvironmentScanner::Clean(
             if (options.dryRun) {
                 res.status = DevCleanStatus::Recycled;
                 res.bytesHandled = t->sizeBytes;
-                res.message = L"演练模式：将移入回收站";
+                res.message = sysclean::i18n::Text(L"演练模式：将移入回收站");
             } else if (ci.cleaned) {
                 t->cleaned = true;
                 t->selected = false;
                 res.status = DevCleanStatus::Recycled;
                 res.bytesHandled = t->sizeBytes;
-                res.message = L"已移入回收站";
+                res.message = sysclean::i18n::Text(L"已移入回收站");
             } else if (engRep.cancelled) {
                 res.status = DevCleanStatus::Cancelled;
-                res.message = L"已取消，未处理";
+                res.message = sysclean::i18n::Text(L"已取消，未处理");
             } else {
                 t->selected = false;
                 res.status = DevCleanStatus::SkippedLocked;
-                res.message = L"未能全部移入回收站（可能被占用、含符号链接或不支持回收站）";
+                res.message = sysclean::i18n::Text(L"未能全部移入回收站（可能被占用、含符号链接或不支持回收站）");
             }
             out.items.push_back(std::move(res));
         }
@@ -1805,7 +1806,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
         }
 
         if (!confirmed) {
-            out.notes.push_back(L"WSL 清理需要调用方显式确认，已安全跳过 " + FormatCount(wslTargets.size()) + L" 项");
+            out.notes.push_back(sysclean::i18n::Text(L"WSL 清理需要调用方显式确认，已安全跳过 ") + FormatCount(wslTargets.size()) + sysclean::i18n::Text(L" 项"));
             for (DevTarget* t : wslTargets) {
                 DevCleanItemResult res;
                 res.id = t->id;
@@ -1814,7 +1815,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                 res.distro = t->distro;
                 res.path = t->path;
                 res.status = DevCleanStatus::SkippedUnconfirmedWsl;
-                res.message = L"缺少显式确认，未执行 WSL 清理";
+                res.message = sysclean::i18n::Text(L"缺少显式确认，未执行 WSL 清理");
                 ++out.itemsSkippedUnconfirmed;
                 out.items.push_back(std::move(res));
             }
@@ -1835,7 +1836,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                     res.distro = wslTargets[i]->distro;
                     res.path = wslTargets[i]->path;
                     res.status = DevCleanStatus::Cancelled;
-                    res.message = L"已取消";
+                    res.message = sysclean::i18n::Text(L"已取消");
                     out.items.push_back(std::move(res));
                     continue;
                 }
@@ -1843,7 +1844,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                 DevTarget* t = wslTargets[i];
                 if (onProgress) {
                     double p = 0.55 + (0.40 * static_cast<double>(i) / std::max<size_t>(1, wslTargets.size()));
-                    onProgress({L"正在清理 WSL 开发缓存 (" + t->distro + L")", t->path, p, out.bytesRecycled + out.bytesWslFreed});
+                    onProgress({sysclean::i18n::Text(L"正在清理 WSL 开发缓存 (") + t->distro + L")", t->path, p, out.bytesRecycled + out.bytesWslFreed});
                 }
 
                 DevCleanItemResult res;
@@ -1856,7 +1857,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                 if (options.dryRun) {
                     res.status = DevCleanStatus::Cleaned;
                     res.bytesHandled = t->sizeBytes;
-                    res.message = L"演练模式：将清理 WSL 缓存/旧日志";
+                    res.message = sysclean::i18n::Text(L"演练模式：将清理 WSL 缓存/旧日志");
                     out.items.push_back(std::move(res));
                     continue;
                 }
@@ -1873,16 +1874,16 @@ DevCleanResult DevEnvironmentScanner::Clean(
                     st.second += t->sizeBytes;
                     res.status = DevCleanStatus::Cleaned;
                     res.bytesHandled = t->sizeBytes;
-                    res.message = L"WSL 清理成功";
+                    res.message = sysclean::i18n::Text(L"WSL 清理成功");
                 } else if (cancelFlag.load(std::memory_order_relaxed)) {
                     out.cancelled = true;
                     res.status = DevCleanStatus::Cancelled;
-                    res.message = L"已取消";
+                    res.message = sysclean::i18n::Text(L"已取消");
                 } else {
                     ++out.errorsCount;
                     distroErrors[t->distro] += 1;
                     res.status = DevCleanStatus::Failed;
-                    res.message = L"WSL 清理失败：" + Utf8ToWide(stdErr);
+                    res.message = sysclean::i18n::Text(L"WSL 清理失败：") + Utf8ToWide(stdErr);
                 }
                 out.items.push_back(std::move(res));
             }
@@ -1897,8 +1898,8 @@ DevCleanResult DevEnvironmentScanner::Clean(
                     size_t errs = distroErrors[d];
                     std::wstring status = out.cancelled ? L"已取消"
                                                         : (errs == 0 ? L"成功" : (st.first > 0 ? L"部分成功" : L"失败"));
-                    std::wstring detail = L"开发环境清理：成功 " + FormatCount(st.first) + L" 项，释放 " +
-                                          FormatBytes(st.second) + L"，失败 " + FormatCount(errs) + L" 项";
+                    std::wstring detail = sysclean::i18n::Text(L"开发环境清理：成功 ") + FormatCount(st.first) + sysclean::i18n::Text(L" 项，释放 ") +
+                                          FormatBytes(st.second) + sysclean::i18n::Text(L"，失败 ") + FormatCount(errs) + sysclean::i18n::Text(L" 项");
                     historyFn(L"开发缓存清理(WSL)", d, status, st.first, st.second, 0, detail, L"");
                 }
             }
@@ -1909,7 +1910,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
     auto t1 = std::chrono::steady_clock::now();
     out.durationSeconds = std::chrono::duration<double>(t1 - t0).count();
     if (onProgress) {
-        onProgress({out.cancelled ? L"开发清理已取消" : L"开发清理完成", out.FormatSummary(), 1.0, out.bytesRecycled + out.bytesWslFreed});
+        onProgress({out.cancelled ? sysclean::i18n::Text(L"开发清理已取消") : sysclean::i18n::Text(L"开发清理完成"), out.FormatSummary(), 1.0, out.bytesRecycled + out.bytesWslFreed});
     }
     return out;
 }

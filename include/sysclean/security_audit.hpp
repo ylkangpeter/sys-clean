@@ -30,8 +30,18 @@ struct GovernanceStatus {
     bool isDomainJoined = false;
     bool isMdmEnrolled = false;
     std::wstring domainOrOrgName;
+    bool domainQueryKnown = false;
+    bool mdmQueryKnown = false;       // bounded registry evidence scan completed
+    bool cloudJoinQueryKnown = false;
+    bool isCloudDeviceJoined = false;
+    bool hasWorkAccount = false;    // workplace registration alone does not prove MDM
 
-    bool IsEnterpriseManaged() const { return isDomainJoined || isMdmEnrolled; }
+    // Observed management signals, not proof of the full active policy set.
+    bool IsEnterpriseManaged() const { return isDomainJoined || isMdmEnrolled || isCloudDeviceJoined; }
+    bool IsManagementUncertain() const {
+        return !domainQueryKnown || !mdmQueryKnown || !cloudJoinQueryKnown || hasWorkAccount;
+    }
+    bool PolicyMutationBlocked() const { return IsEnterpriseManaged() || IsManagementUncertain(); }
 };
 
 struct SecurityFinding {

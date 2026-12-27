@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/visual.hpp"
 #include "engine/win_utils.hpp"
 #include "ui/theme.hpp"
@@ -40,23 +41,23 @@ std::wstring FormatPercent(double r) {
     wchar_t b[32]{}; swprintf(b, 32, L"%.1f%%", std::clamp(r, 0.0, 1.0) * 100.0); return b;
 }
 std::wstring FormatGrowthPct(double pct, bool isNew, DiffStatus st) {
-    if (isNew || st == DiffStatus::Added) return L"新增";
-    if (st == DiffStatus::Removed) return L"移除";
+    if (isNew || st == DiffStatus::Added) return sysclean::i18n::Text(L"新增");
+    if (st == DiffStatus::Removed) return sysclean::i18n::Text(L"移除");
     wchar_t b[32]{}; swprintf(b, 32, L"%.1f%%", pct); return b;
 }
 std::wstring FormatSignedSize(int64_t d) { return d == 0 ? L"0 B" : FormatSignedBytes(d); }
 std::wstring FormatDurationBrief(uint64_t sec) {
-    if (sec < 3600) return std::to_wstring(sec / 60) + L" 分钟";
-    if (sec < 86400 * 2) return std::to_wstring(sec / 3600) + L" 小时";
-    wchar_t b[48]{}; swprintf(b, 48, L"%.1f 天", static_cast<double>(sec) / 86400.0); return b;
+    if (sec < 3600) return std::to_wstring(sec / 60) + sysclean::i18n::Text(L" 分钟");
+    if (sec < 86400 * 2) return std::to_wstring(sec / 3600) + sysclean::i18n::Text(L" 小时");
+    wchar_t b[48]{}; swprintf(b, 48, sysclean::i18n::Text(L"%.1f 天"), static_cast<double>(sec) / 86400.0); return b;
 }
 const wchar_t* DiffStatusLabel(DiffStatus st) {
     static constexpr const wchar_t* k[] = {L"未变", L"增长", L"缩减", L"新增", L"移除"};
-    size_t i = static_cast<size_t>(st); return i < 5 ? k[i] : L"未变";
+    size_t i = static_cast<size_t>(st); return sysclean::i18n::Text(i < 5 ? k[i] : L"未变");
 }
 const wchar_t* BaselineModeLabel(BaselineMode m) {
     static constexpr const wchar_t* k[] = {L"上一份", L"近 7 天", L"近 30 天", L"自定义"};
-    size_t i = static_cast<size_t>(m); return i < 4 ? k[i] : L"上一份";
+    size_t i = static_cast<size_t>(m); return sysclean::i18n::Text(i < 4 ? k[i] : L"上一份");
 }
 
 bool ParseNonNegDouble(const std::wstring& s, double& out) {
@@ -69,9 +70,9 @@ bool ParseNonNegDouble(const std::wstring& s, double& out) {
 bool ParseThresholds(const std::wstring& absS, const std::wstring& relS, const std::wstring& pctS,
                      bool incAdded, GrowthThresholds& out, std::wstring& err) {
     double a = 0, r = 0, p = 0;
-    if (!ParseNonNegDouble(absS, a) || a > 1048576.0) { err = L"绝对阈值请输入 0～1048576 的 MiB 数值。"; return false; }
-    if (!ParseNonNegDouble(relS, r) || r > 1048576.0) { err = L"相对最小阈值请输入 0～1048576 的 MiB 数值。"; return false; }
-    if (!ParseNonNegDouble(pctS, p) || p > 10000.0) { err = L"相对比例请输入 0～10000 的百分比。"; return false; }
+    if (!ParseNonNegDouble(absS, a) || a > 1048576.0) { err = sysclean::i18n::Text(L"绝对阈值请输入 0～1048576 的 MiB 数值。"); return false; }
+    if (!ParseNonNegDouble(relS, r) || r > 1048576.0) { err = sysclean::i18n::Text(L"相对最小阈值请输入 0～1048576 的 MiB 数值。"); return false; }
+    if (!ParseNonNegDouble(pctS, p) || p > 10000.0) { err = sysclean::i18n::Text(L"相对比例请输入 0～10000 的百分比。"); return false; }
     out = GrowthThresholds{};
     out.absoluteBytes = static_cast<uint64_t>(a * static_cast<double>(kVisualMiB));
     out.relativeMinBytes = static_cast<uint64_t>(r * static_cast<double>(kVisualMiB));
@@ -81,9 +82,9 @@ bool ParseThresholds(const std::wstring& absS, const std::wstring& relS, const s
 }
 
 std::wstring EmptySnapshotHint(const std::wstring& root) {
-    return L"未找到「" + (root.empty() ? L"目标目录" : root) + L"」的历史快照。\r\n"
+    return sysclean::i18n::Text(L"未找到「") + (root.empty() ? sysclean::i18n::Text(L"目标目录") : root) + sysclean::i18n::Text(L"」的历史快照。\r\n"
            L"请先回到主窗口「空间快照」页面，选择该目录并点击“创建快照”，\r\n"
-           L"完成后重新打开本窗口或点击右上角“刷新快照”。（本窗口不会自动扫描磁盘）";
+           L"完成后重新打开本窗口或点击右上角“刷新快照”。（本窗口不会自动扫描磁盘）");
 }
 
 uint32_t ResolveJumpDiffNode(const DiffTree& diff, const GrowthHotspot& hs) {
@@ -96,12 +97,12 @@ uint32_t ResolveJumpDiffNode(const DiffTree& diff, const GrowthHotspot& hs) {
 }
 
 std::wstring NodeLabelForSnap(const SpaceSnapshot& snap, uint32_t idx) {
-    if (idx == 0) return snap.rootPath.empty() ? L"根目录" : snap.rootPath;
-    auto n = snap.NodeNameWide(idx); return n.empty() ? L"(未命名)" : n;
+    if (idx == 0) return snap.rootPath.empty() ? sysclean::i18n::Text(L"根目录") : snap.rootPath;
+    auto n = snap.NodeNameWide(idx); return n.empty() ? sysclean::i18n::Text(L"(未命名)") : n;
 }
 std::wstring NodeLabelForDiff(const DiffTree& diff, uint32_t idx) {
-    if (idx == 0) return diff.rootPath.empty() ? L"根目录" : diff.rootPath;
-    return (idx < diff.nodes.size() && !diff.nodes[idx].name.empty()) ? diff.nodes[idx].name : L"(未命名)";
+    if (idx == 0) return diff.rootPath.empty() ? sysclean::i18n::Text(L"根目录") : diff.rootPath;
+    return (idx < diff.nodes.size() && !diff.nodes[idx].name.empty()) ? diff.nodes[idx].name : sysclean::i18n::Text(L"(未命名)");
 }
 
 struct BreadcrumbSeg { uint32_t nodeIdx = 0; std::wstring label; D2D1_RECT_F rect{}; };
@@ -202,33 +203,33 @@ public:
 
     void init() override {
         pal_ = dark ? MakeDarkPalette() : MakeLightPalette(); EnsureCanvasClass();
-        button(kIdTabTreemap, L"矩形图", 12, 10, 96, 30); button(kIdTabGrowth, L"异常增长", 114, 10, 96, 30);
-        label(kIdRootLabel, L"根目录：" + (root_.empty() ? L"（未指定）" : root_), 224, 15, 680, 22);
-        button(kIdRefresh, L"刷新快照", 928, 10, 98, 30); button(kIdOpenDir, L"打开所在目录", 1034, 10, 118, 30);
-        label(kIdStatus, L"正在初始化...", 14, 46, 1138, 22);
-        button(kIdUp, L"上一级", 12, 74, 74, 28); button(kIdRootBtn, L"根目录", 92, 74, 74, 28); button(kIdToggleDiff, L"差异视图", 172, 74, 88, 28);
-        label(kIdMapInfo, L"悬停查看详情，单击选中，双击目录可下钻。", 268, 79, 440, 22);
-        label(kIdTypesHdr, L"文件类型分布（含未知/小文件）", 730, 79, 420, 22);
-        list(kIdTypesList, 730, 104, 422, 220, {{L"类型", 132}, {L"大小", 92}, {L"占比", 64}, {L"文件数", 86}});
-        label(kIdLargeHdr, L"Top 100 大文件", 730, 332, 420, 22);
-        list(kIdLargeList, 730, 356, 422, 330, {{L"名称", 138}, {L"类型", 68}, {L"大小", 82}, {L"占比", 58}, {L"路径", 180}});
-        label(kIdBaseLbl, L"对比基线：", 12, 79, 70, 22);
+        button(kIdTabTreemap, sysclean::i18n::Text(L"矩形图"), 12, 10, 96, 30); button(kIdTabGrowth, sysclean::i18n::Text(L"异常增长"), 114, 10, 96, 30);
+        label(kIdRootLabel, sysclean::i18n::Text(L"根目录：") + (root_.empty() ? sysclean::i18n::Text(L"（未指定）") : root_), 224, 15, 680, 22);
+        button(kIdRefresh, sysclean::i18n::Text(L"刷新快照"), 928, 10, 98, 30); button(kIdOpenDir, sysclean::i18n::Text(L"打开所在目录"), 1034, 10, 118, 30);
+        label(kIdStatus, sysclean::i18n::Text(L"正在初始化..."), 14, 46, 1138, 22);
+        button(kIdUp, sysclean::i18n::Text(L"上一级"), 12, 74, 74, 28); button(kIdRootBtn, sysclean::i18n::Text(L"根目录"), 92, 74, 74, 28); button(kIdToggleDiff, sysclean::i18n::Text(L"差异视图"), 172, 74, 88, 28);
+        label(kIdMapInfo, sysclean::i18n::Text(L"悬停查看详情，单击选中，双击目录可下钻。"), 268, 79, 440, 22);
+        label(kIdTypesHdr, sysclean::i18n::Text(L"文件类型分布（含未知/小文件）"), 730, 79, 420, 22);
+        list(kIdTypesList, 730, 104, 422, 220, {{sysclean::i18n::Text(L"类型"), 132}, {sysclean::i18n::Text(L"大小"), 92}, {sysclean::i18n::Text(L"占比"), 64}, {sysclean::i18n::Text(L"文件数"), 86}});
+        label(kIdLargeHdr, sysclean::i18n::Text(L"Top 100 大文件"), 730, 332, 420, 22);
+        list(kIdLargeList, 730, 356, 422, 330, {{sysclean::i18n::Text(L"名称"), 138}, {sysclean::i18n::Text(L"类型"), 68}, {sysclean::i18n::Text(L"大小"), 82}, {sysclean::i18n::Text(L"占比"), 58}, {sysclean::i18n::Text(L"路径"), 180}});
+        label(kIdBaseLbl, sysclean::i18n::Text(L"对比基线："), 12, 79, 70, 22);
         HWND cbMode = add(kIdBaseMode, L"COMBOBOX", L"", 84, 75, 108, 180, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
         for (int i = 0; i < 4; ++i) SendMessageW(cbMode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(BaselineModeLabel(static_cast<BaselineMode>(i))));
         SendMessageW(cbMode, CB_SETCURSEL, 0, 0);
         add(kIdCustomSnap, L"COMBOBOX", L"", 200, 75, 300, 220, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-        button(kIdJumpTreemap, L"跳转矩形图", 512, 74, 108, 28);
-        label(kIdThrAbsLbl, L"绝对(MiB)", 12, 113, 66, 22); edit(kIdThrAbs, L"1024", 80, 110, 68, 25);
-        label(kIdThrRelLbl, L"相对最小(MiB)", 158, 113, 92, 22); edit(kIdThrRelMin, L"256", 252, 110, 66, 25);
-        label(kIdThrPctLbl, L"相对(%)", 328, 113, 52, 22); edit(kIdThrRelPct, L"50", 382, 110, 52, 25);
-        SendMessageW(add(kIdThrAdded, L"BUTTON", L"新增按相对阈值", 446, 111, 134, 24, WS_TABSTOP | BS_AUTOCHECKBOX), BM_SETCHECK, BST_CHECKED, 0);
-        button(kIdApplyThr, L"应用阈值", 588, 109, 86, 26);
+        button(kIdJumpTreemap, sysclean::i18n::Text(L"跳转矩形图"), 512, 74, 108, 28);
+        label(kIdThrAbsLbl, sysclean::i18n::Text(L"绝对(MiB)"), 12, 113, 66, 22); edit(kIdThrAbs, L"1024", 80, 110, 68, 25);
+        label(kIdThrRelLbl, sysclean::i18n::Text(L"相对最小(MiB)"), 158, 113, 92, 22); edit(kIdThrRelMin, L"256", 252, 110, 66, 25);
+        label(kIdThrPctLbl, sysclean::i18n::Text(L"相对(%)"), 328, 113, 52, 22); edit(kIdThrRelPct, L"50", 382, 110, 52, 25);
+        SendMessageW(add(kIdThrAdded, L"BUTTON", sysclean::i18n::Text(L"新增按相对阈值"), 446, 111, 134, 24, WS_TABSTOP | BS_AUTOCHECKBOX), BM_SETCHECK, BST_CHECKED, 0);
+        button(kIdApplyThr, sysclean::i18n::Text(L"应用阈值"), 588, 109, 86, 26);
         HWND cbFilt = add(kIdFilter, L"COMBOBOX", L"", 684, 109, 128, 160, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-        for (const wchar_t* s : {L"全部异动", L"增长热点", L"缩减热点", L"仅新增/移除"}) SendMessageW(cbFilt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s));
+        for (const wchar_t* s : {sysclean::i18n::Text(L"全部异动"), sysclean::i18n::Text(L"增长热点"), sysclean::i18n::Text(L"缩减热点"), sysclean::i18n::Text(L"仅新增/移除")}) SendMessageW(cbFilt, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s));
         SendMessageW(cbFilt, CB_SETCURSEL, 0, 0);
-        label(kIdGrowthSummary, L"", 12, 142, 1140, 22); label(kIdAttrHdr, L"归因来源汇总（净变化带符号）", 730, 168, 422, 22);
-        list(kIdAttrList, 730, 192, 422, 178, {{L"来源", 118}, {L"净变化", 92}, {L"增长", 84}, {L"缩减", 84}, {L"项", 40}});
-        list(kIdHotspotList, 12, 380, 1140, 306, {{L"状态", 58}, {L"来源", 118}, {L"变化", 104}, {L"当前大小", 96}, {L"原大小", 96}, {L"幅度", 68}, {L"路径", 560}});
+        label(kIdGrowthSummary, L"", 12, 142, 1140, 22); label(kIdAttrHdr, sysclean::i18n::Text(L"归因来源汇总（净变化带符号）"), 730, 168, 422, 22);
+        list(kIdAttrList, 730, 192, 422, 178, {{sysclean::i18n::Text(L"来源"), 118}, {sysclean::i18n::Text(L"净变化"), 92}, {sysclean::i18n::Text(L"增长"), 84}, {sysclean::i18n::Text(L"缩减"), 84}, {sysclean::i18n::Text(L"项"), 40}});
+        list(kIdHotspotList, 12, 380, 1140, 306, {{sysclean::i18n::Text(L"状态"), 58}, {sysclean::i18n::Text(L"来源"), 118}, {sysclean::i18n::Text(L"变化"), 104}, {sysclean::i18n::Text(L"当前大小"), 96}, {sysclean::i18n::Text(L"原大小"), 96}, {sysclean::i18n::Text(L"幅度"), 68}, {sysclean::i18n::Text(L"路径"), 560}});
         canvasHwnd_ = CreateWindowExW(0, kCanvasClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 100, hwnd,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCanvas)), GetModuleHandleW(nullptr), this);
         initialized_ = true; LayoutControls(); ApplyViewVisibility();
@@ -238,7 +239,7 @@ public:
     void command(int id, int code) override {
         if (id == kIdTabTreemap) { SwitchView(false); return; }
         if (id == kIdTabGrowth) { SwitchView(true); return; }
-        if (id == kIdRefresh) { if (smoke_) set(kIdStatus, L"冒烟模式使用合成数据，跳过磁盘刷新。"); else StartLoadSnapshots(); return; }
+        if (id == kIdRefresh) { if (smoke_) set(kIdStatus, sysclean::i18n::Text(L"冒烟模式使用合成数据，跳过磁盘刷新。")); else StartLoadSnapshots(); return; }
         if (id == kIdOpenDir) { OpenPathInExplorer(selectedPath_); return; }
         if (id == kIdUp) { DrillUp(); return; }
         if (id == kIdRootBtn) { DrillTo(0); return; }
@@ -366,7 +367,7 @@ private:
         auto show = [&](int id, bool v) { if (HWND c = ctl(id)) ShowWindow(c, v ? SW_SHOW : SW_HIDE); };
         for (int id : {kIdUp, kIdRootBtn, kIdToggleDiff, kIdMapInfo, kIdTypesHdr, kIdTypesList, kIdLargeHdr, kIdLargeList}) show(id, !growthView_);
         for (int id : {kIdBaseLbl, kIdBaseMode, kIdCustomSnap, kIdJumpTreemap, kIdThrAbsLbl, kIdThrAbs, kIdThrRelLbl, kIdThrRelMin, kIdThrPctLbl, kIdThrRelPct, kIdThrAdded, kIdApplyThr, kIdFilter, kIdGrowthSummary, kIdAttrHdr, kIdAttrList, kIdHotspotList}) show(id, growthView_);
-        set(kIdTabTreemap, growthView_ ? L"矩形图" : L"● 矩形图"); set(kIdTabGrowth, growthView_ ? L"● 异常增长" : L"异常增长");
+        set(kIdTabTreemap, growthView_ ? sysclean::i18n::Text(L"矩形图") : sysclean::i18n::Text(L"● 矩形图")); set(kIdTabGrowth, growthView_ ? sysclean::i18n::Text(L"● 异常增长") : sysclean::i18n::Text(L"异常增长"));
         UpdateActionButtons(); LayoutControls();
     }
     void SwitchView(bool toGrowth, bool autoRelayout = true) {
@@ -379,7 +380,7 @@ private:
     void UpdateActionButtons() {
         bool b = busy(); auto en = [&](int id, bool v) { if (HWND h = ctl(id)) EnableWindow(h, v); };
         en(kIdRefresh, !b && !smoke_); en(kIdOpenDir, !smoke_ && !selectedPath_.empty());
-        en(kIdToggleDiff, !b && growthReport_.valid); set(kIdToggleDiff, treemapDiffMode_ ? L"当前快照" : L"差异视图");
+        en(kIdToggleDiff, !b && growthReport_.valid); set(kIdToggleDiff, treemapDiffMode_ ? sysclean::i18n::Text(L"当前快照") : sysclean::i18n::Text(L"差异视图"));
         en(kIdUp, !b && hasCurrentSnap_ && (treemapDiffMode_ ? diffNodeIdx_ : snapNodeIdx_) != 0);
         en(kIdRootBtn, !b && hasCurrentSnap_); en(kIdApplyThr, !b && metas_.size() >= 2);
         en(kIdBaseMode, !b && metas_.size() >= 2); en(kIdCustomSnap, !b && !metas_.empty());
@@ -389,9 +390,9 @@ private:
     void UpdateTreemapControls() {
         UpdateActionButtons();
         std::wstring info = (treemapDiffMode_ && growthReport_.valid)
-            ? (L"差异视图：" + NodeLabelForDiff(growthReport_.diff, diffNodeIdx_))
-            : (hasCurrentSnap_ ? (L"当前快照：" + NodeLabelForSnap(currentSnap_, snapNodeIdx_)) : L"");
-        if (layout_.unaccountedBytes > 0) info += L" · 未计入差额 " + FormatBytes(layout_.unaccountedBytes);
+            ? (sysclean::i18n::Text(L"差异视图：") + NodeLabelForDiff(growthReport_.diff, diffNodeIdx_))
+            : (hasCurrentSnap_ ? (sysclean::i18n::Text(L"当前快照：") + NodeLabelForSnap(currentSnap_, snapNodeIdx_)) : L"");
+        if (layout_.unaccountedBytes > 0) info += sysclean::i18n::Text(L" · 未计入差额 ") + FormatBytes(layout_.unaccountedBytes);
         set(kIdMapInfo, info);
     }
 
@@ -414,19 +415,19 @@ private:
 
     void PopulateStatsLists() {
         clear(kIdTypesList);
-        for (const auto& ts : stats_.typeStats) row(kIdTypesList, {(ts.isUnknownSmallBucket && ts.label.find(L"未知") == std::wstring::npos && ts.label.find(L"小文件") == std::wstring::npos) ? L"未知/小文件聚合" : ts.label, FormatBytes(ts.bytes), FormatPercent(ts.shareRatio), FormatCount(ts.fileCount)});
-        set(kIdTypesHdr, L"文件类型分布（共 " + FormatBytes(stats_.totalBytes) + L"）" + (stats_.hasUnknownSmallBucket ? L" · 小文件 " + FormatBytes(stats_.unknownSmallBytes) : L""));
+        for (const auto& ts : stats_.typeStats) row(kIdTypesList, {(ts.isUnknownSmallBucket) ? sysclean::i18n::Text(L"未知/小文件聚合") : ts.label, FormatBytes(ts.bytes), FormatPercent(ts.shareRatio), FormatCount(ts.fileCount)});
+        set(kIdTypesHdr, sysclean::i18n::Text(L"文件类型分布（共 ") + FormatBytes(stats_.totalBytes) + L"）" + (stats_.hasUnknownSmallBucket ? sysclean::i18n::Text(L" · 小文件 ") + FormatBytes(stats_.unknownSmallBytes) : L""));
         clear(kIdLargeList);
         for (const VisualLargeFile& lf : stats_.topLargeFiles) row(kIdLargeList, {lf.name, FileCategoryLabel(lf.category), FormatBytes(lf.bytes), FormatPercent(lf.shareRatio), lf.relativePath.empty() ? lf.fullPath : lf.relativePath});
-        set(kIdLargeHdr, L"Top 100 大文件（已显示 " + FormatCount(stats_.topLargeFiles.size()) + L" 个）");
+        set(kIdLargeHdr, sysclean::i18n::Text(L"Top 100 大文件（已显示 ") + FormatCount(stats_.topLargeFiles.size()) + sysclean::i18n::Text(L" 个）"));
     }
     void PopulateGrowthLists() {
         clear(kIdAttrList);
         for (const auto& a : growthReport_.attributionTotals) row(kIdAttrList, {a.label, FormatSignedSize(a.netDeltaBytes), FormatBytes(a.growthBytes), FormatBytes(a.shrinkBytes), FormatCount(a.hotspotCount)});
         if (growthReport_.valid) {
             wchar_t pb[32]{}; swprintf(pb, 32, L" (%.1f%%)", growthReport_.totalGrowthPercent);
-            set(kIdGrowthSummary, L"基线 " + baselineSel_.baselineDateText + L" → 当前 " + baselineSel_.currentDateText + L"（间隔 " + FormatDurationBrief(growthReport_.elapsedSeconds) + L"） · " + FormatBytes(growthReport_.oldTotalBytes) + L" → " + FormatBytes(growthReport_.newTotalBytes) + L" · 净变化 " + FormatSignedSize(growthReport_.totalDeltaBytes) + pb);
-        } else set(kIdGrowthSummary, !growthReport_.errorMessage.empty() ? growthReport_.errorMessage : (metas_.size() < 2 ? L"当前快照不足 2 份，无法对比异常增长；请再创建一份快照后再试。" : L""));
+            set(kIdGrowthSummary, sysclean::i18n::Text(L"基线 ") + baselineSel_.baselineDateText + sysclean::i18n::Text(L" → 当前 ") + baselineSel_.currentDateText + sysclean::i18n::Text(L"（间隔 ") + FormatDurationBrief(growthReport_.elapsedSeconds) + L"） · " + FormatBytes(growthReport_.oldTotalBytes) + L" → " + FormatBytes(growthReport_.newTotalBytes) + sysclean::i18n::Text(L" · 净变化 ") + FormatSignedSize(growthReport_.totalDeltaBytes) + pb);
+        } else set(kIdGrowthSummary, !growthReport_.errorMessage.empty() ? growthReport_.errorMessage : (metas_.size() < 2 ? sysclean::i18n::Text(L"当前快照不足 2 份，无法对比异常增长；请再创建一份快照后再试。") : L""));
         PopulateHotspotList(); UpdateActionButtons();
     }
     void PopulateHotspotList() {
@@ -444,7 +445,7 @@ private:
 
     void LoadSmokeData() {
         auto ds = BuildSyntheticDataset(root_);
-        if (root_.empty()) { root_ = ds.root; set(kIdRootLabel, L"根目录：" + root_); }
+        if (root_.empty()) { root_ = ds.root; set(kIdRootLabel, sysclean::i18n::Text(L"根目录：") + root_); }
         metas_ = ds.metas; smokeSnaps_ = std::move(ds.snaps);
         trend_ = BuildTrendFromMetadata(metas_, root_);
         currentSnap_ = smokeSnaps_.back(); baselineSnap_ = smokeSnaps_[1];
@@ -455,7 +456,7 @@ private:
         layout_ = BuildTreemapLayout(currentSnap_, 0, CurrentOpts());
         stats_ = ComputeSubtreeFileStats(currentSnap_, 0, 100);
         PopulateCustomSnapCombo(); PopulateStatsLists(); PopulateGrowthLists(); UpdateTreemapControls();
-        set(kIdStatus, L"冒烟模式：已载入 4 份合成快照（无磁盘读写）。");
+        set(kIdStatus, sysclean::i18n::Text(L"冒烟模式：已载入 4 份合成快照（无磁盘读写）。"));
         if (canvasHwnd_) InvalidateRect(canvasHwnd_, nullptr, FALSE);
     }
 
@@ -468,7 +469,7 @@ private:
     void StartLoadSnapshots() {
         if (busy()) return;
         if (root_.empty()) { set(kIdStatus, EmptySnapshotHint(root_)); return; }
-        set(kIdStatus, L"正在异步读取快照与计算统计...");
+        set(kIdStatus, sysclean::i18n::Text(L"正在异步读取快照与计算统计..."));
         auto opts = CurrentOpts(); auto rootCopy = root_; auto modeCopy = baselineMode_; auto thrCopy = thresholds_;
         auto res = std::make_shared<LoadRes>();
         async([rootCopy, modeCopy, thrCopy, opts, res]() {
@@ -477,7 +478,7 @@ private:
             if (res->metas.empty()) return;
             res->trend = BuildTrendFromMetadata(res->metas, rootCopy);
             std::wstring err; const auto& latest = res->metas.back();
-            if (!LoadSpaceSnapshot(latest.filePath, res->curSnap, err)) { res->error = L"读取最新快照失败：" + err; return; }
+            if (!LoadSpaceSnapshot(latest.filePath, res->curSnap, err)) { res->error = sysclean::i18n::Text(L"读取最新快照失败：") + err; return; }
             res->hasCur = true;
             res->layout = BuildTreemapLayout(res->curSnap, 0, opts);
             res->stats = ComputeSubtreeFileStats(res->curSnap, 0, 100);
@@ -485,7 +486,7 @@ private:
                 res->sel = SelectBaselineSnapshot(res->metas, rootCopy, modeCopy, latest.timestampUnix);
                 if (res->sel.found && LoadSpaceSnapshot(res->sel.baseline.filePath, res->baseSnap, err)) {
                     res->hasBase = true; res->report = AnalyzeGrowth(res->baseSnap, res->curSnap, thrCopy);
-                } else if (!err.empty()) res->report.errorMessage = L"读取基线快照失败：" + err;
+                } else if (!err.empty()) res->report.errorMessage = sysclean::i18n::Text(L"读取基线快照失败：") + err;
             }
         }, [this, res]() {
             metas_ = std::move(res->metas); trend_ = std::move(res->trend); baselineSel_ = std::move(res->sel);
@@ -496,9 +497,9 @@ private:
             snapNodeIdx_ = diffNodeIdx_ = 0; treemapDiffMode_ = false; selectedItemIdx_ = hoveredItemIdx_ = -1;
             PopulateCustomSnapCombo(); PopulateStatsLists(); PopulateGrowthLists(); UpdateTreemapControls();
             if (!res->error.empty()) set(kIdStatus, res->error);
-            else if (metas_.empty()) set(kIdStatus, L"未找到历史快照，请在「空间快照」页面先创建快照。");
-            else set(kIdStatus, L"已载入 " + FormatCount(metas_.size()) + L" 份快照 · 最新：" + FormatUnixDateTime(metas_.back().timestampUnix) +
-                                L" · 总计 " + FormatBytes(currentSnap_.nodes.empty() ? 0 : currentSnap_.nodes[0].totalBytes));
+            else if (metas_.empty()) set(kIdStatus, sysclean::i18n::Text(L"未找到历史快照，请在「空间快照」页面先创建快照。"));
+            else set(kIdStatus, sysclean::i18n::Text(L"已载入 ") + FormatCount(metas_.size()) + sysclean::i18n::Text(L" 份快照 · 最新：") + FormatUnixDateTime(metas_.back().timestampUnix) +
+                                sysclean::i18n::Text(L" · 总计 ") + FormatBytes(currentSnap_.nodes.empty() ? 0 : currentSnap_.nodes[0].totalBytes));
             if (canvasHwnd_) InvalidateRect(canvasHwnd_, nullptr, FALSE);
         });
         UpdateActionButtons();
@@ -526,7 +527,7 @@ private:
         }
         auto outL = std::make_shared<TreemapLayout>(); auto outS = std::make_shared<SubtreeFileStats>();
         auto* sp = &currentSnap_; auto* dp = &growthReport_.diff;
-        set(kIdStatus, L"正在更新矩形图与统计...");
+        set(kIdStatus, sysclean::i18n::Text(L"正在更新矩形图与统计..."));
         async([diffMode, sp, dp, sNode, dNode, opts, outL, outS]() {
             if (diffMode) *outL = BuildTreemapLayout(*dp, dNode, opts);
             else { *outL = BuildTreemapLayout(*sp, sNode, opts); *outS = ComputeSubtreeFileStats(*sp, sNode, 100); }
@@ -534,7 +535,7 @@ private:
             layout_ = std::move(*outL);
             if (!diffMode) { stats_ = std::move(*outS); PopulateStatsLists(); }
             ApplyHighlightAfterLayout(diffMode); UpdateTreemapControls();
-            set(kIdStatus, L"已更新视图：" + layout_.parentPath);
+            set(kIdStatus, sysclean::i18n::Text(L"已更新视图：") + layout_.parentPath);
             if (canvasHwnd_) InvalidateRect(canvasHwnd_, nullptr, FALSE);
             if (pendingRelayout_) { pendingRelayout_ = false; StartRelayoutTreemap(); }
         });
@@ -557,7 +558,7 @@ private:
                 bool ok = false;
                 for (const auto& sn : smokeSnaps_) if (sn.filePath == baselineSel_.baseline.filePath) { baselineSnap_ = sn; ok = true; break; }
                 if (ok) growthReport_ = AnalyzeGrowth(baselineSnap_, currentSnap_, thresholds_);
-                else growthReport_.errorMessage = L"未找到匹配的合成基线快照。";
+                else growthReport_.errorMessage = sysclean::i18n::Text(L"未找到匹配的合成基线快照。");
             } else growthReport_.errorMessage = baselineSel_.errorMessage;
             PopulateGrowthLists(); if (canvasHwnd_) InvalidateRect(canvasHwnd_, nullptr, FALSE); return;
         }
@@ -565,19 +566,19 @@ private:
         auto res = std::make_shared<AnalyzeRes>();
         auto metasC = metas_; auto rootC = root_; auto modeC = baselineMode_; auto thrC = thresholds_;
         auto curTs = currentSnap_.timestampUnix; auto* curP = &currentSnap_;
-        set(kIdStatus, L"正在按新基线与阈值分析异常增长...");
+        set(kIdStatus, sysclean::i18n::Text(L"正在按新基线与阈值分析异常增长..."));
         async([metasC, rootC, modeC, curTs, customPath, curP, thrC, res]() {
             res->sel = SelectBaselineSnapshot(metasC, rootC, modeC, curTs, 0, customPath);
             if (!res->sel.found) { res->rep.errorMessage = res->sel.errorMessage; return; }
             std::wstring le;
-            if (!LoadSpaceSnapshot(res->sel.baseline.filePath, res->base, le)) { res->rep.errorMessage = L"读取基线快照失败：" + le; return; }
+            if (!LoadSpaceSnapshot(res->sel.baseline.filePath, res->base, le)) { res->rep.errorMessage = sysclean::i18n::Text(L"读取基线快照失败：") + le; return; }
             res->loaded = true; res->rep = AnalyzeGrowth(res->base, *curP, thrC);
         }, [this, res]() {
             baselineSel_ = std::move(res->sel);
             if (res->loaded) { baselineSnap_ = std::move(res->base); hasBaselineSnap_ = true; }
             growthReport_ = std::move(res->rep); PopulateGrowthLists();
-            set(kIdStatus, growthReport_.valid ? (L"异常增长分析完成：" + FormatCount(growthReport_.growthHotspots.size()) + L" 项增长 / " +
-                FormatCount(growthReport_.shrinkHotspots.size()) + L" 项缩减") : growthReport_.errorMessage);
+            set(kIdStatus, growthReport_.valid ? (sysclean::i18n::Text(L"异常增长分析完成：") + FormatCount(growthReport_.growthHotspots.size()) + sysclean::i18n::Text(L" 项增长 / ") +
+                FormatCount(growthReport_.shrinkHotspots.size()) + sysclean::i18n::Text(L" 项缩减")) : growthReport_.errorMessage);
             if (canvasHwnd_) InvalidateRect(canvasHwnd_, nullptr, FALSE);
         });
         UpdateActionButtons();
@@ -611,7 +612,7 @@ private:
         if (PathExistsRaw(path)) { std::wstring a = L"/select,\"" + path + L"\""; ShellExecuteW(hwnd, L"open", L"explorer.exe", a.c_str(), nullptr, SW_SHOWNORMAL); return; }
         std::wstring p = GetParentDir(path);
         if (!p.empty() && IsDirectoryRaw(p)) ShellExecuteW(hwnd, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        else info(L"路径当前不存在：" + path);
+        else info(sysclean::i18n::Text(L"路径当前不存在：") + path);
     }
 
     int HitTestMap(float mx, float my) const {
@@ -640,7 +641,7 @@ private:
             if (nh >= 0 && static_cast<size_t>(nh) < layout_.items.size()) {
                 const auto& it = layout_.items[nh];
                 std::wstring line = it.label + L" · " + FormatBytes(it.bytes) + L" (" + FormatPercent(it.shareRatio) + L")";
-                if (treemapDiffMode_) line += L" · 变化 " + FormatSignedSize(it.deltaBytes);
+                if (treemapDiffMode_) line += sysclean::i18n::Text(L" · 变化 ") + FormatSignedSize(it.deltaBytes);
                 set(kIdMapInfo, line);
             } else if (nh < 0) UpdateTreemapControls();
         }
@@ -664,7 +665,7 @@ private:
         if (!dwFactory_) {
             if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwFactory_)))) return false;
             auto mk = [&](float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT ha, IDWriteTextFormat** out) {
-                dwFactory_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", out);
+                dwFactory_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, sysclean::i18n::LocaleName(), out);
                 if (!*out) return;
                 (*out)->SetTextAlignment(ha); (*out)->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); (*out)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0}; IDWriteInlineObject* ell = nullptr;
@@ -722,7 +723,7 @@ private:
         }
         if (!hasCurrentSnap_ || layout_.items.empty()) {
             fmtCenter_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-            DrawStr(hasCurrentSnap_ ? L"该目录为空或没有可显示的数据。" : EmptySnapshotHint(root_),
+            DrawStr(hasCurrentSnap_ ? sysclean::i18n::Text(L"该目录为空或没有可显示的数据。") : EmptySnapshotHint(root_),
                     {24, mapRc.top + 20, cw - 24, mapRc.bottom - 20}, fmtCenter_, pal_.textSecondary.ToD2D());
             fmtCenter_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         } else {
@@ -752,8 +753,8 @@ private:
         brush_->SetColor(pal_.border.ToD2D()); rt_->DrawLine({0, ly}, {cw, ly}, brush_, 1.0f);
         struct Legend { const wchar_t* name; D2D1_COLOR_F col; };
         std::vector<Legend> legs = treemapDiffMode_
-            ? std::vector<Legend>{{L"新增", Hex(dark ? 0xD97706 : 0xF59E0B).ToD2D()}, {L"增长", Hex(dark ? 0xDC2626 : 0xEF4444).ToD2D()}, {L"缩减", Hex(dark ? 0x059669 : 0x10B981).ToD2D()}, {L"移除", Hex(dark ? 0x475569 : 0x64748B).ToD2D()}, {L"未变", Hex(dark ? 0x334155 : 0x94A3B8).ToD2D()}}
-            : std::vector<Legend>{{L"目录", Hex(dark ? 0x2563EB : 0x3B82F6).ToD2D()}, {L"视频", CategoryColor(VisualFileCategory::Video, dark)}, {L"镜像", CategoryColor(VisualFileCategory::DiskImage, dark)}, {L"压缩包", CategoryColor(VisualFileCategory::Archive, dark)}, {L"数据库", CategoryColor(VisualFileCategory::Database, dark)}, {L"程序", CategoryColor(VisualFileCategory::Executable, dark)}, {L"代码", CategoryColor(VisualFileCategory::Code, dark)}, {L"日志", CategoryColor(VisualFileCategory::Log, dark)}, {L"小文件/其他", Hex(dark ? 0x475569 : 0x64748B).ToD2D()}};
+            ? std::vector<Legend>{{sysclean::i18n::Text(L"新增"), Hex(dark ? 0xD97706 : 0xF59E0B).ToD2D()}, {sysclean::i18n::Text(L"增长"), Hex(dark ? 0xDC2626 : 0xEF4444).ToD2D()}, {sysclean::i18n::Text(L"缩减"), Hex(dark ? 0x059669 : 0x10B981).ToD2D()}, {sysclean::i18n::Text(L"移除"), Hex(dark ? 0x475569 : 0x64748B).ToD2D()}, {sysclean::i18n::Text(L"未变"), Hex(dark ? 0x334155 : 0x94A3B8).ToD2D()}}
+            : std::vector<Legend>{{sysclean::i18n::Text(L"目录"), Hex(dark ? 0x2563EB : 0x3B82F6).ToD2D()}, {sysclean::i18n::Text(L"视频"), CategoryColor(VisualFileCategory::Video, dark)}, {sysclean::i18n::Text(L"镜像"), CategoryColor(VisualFileCategory::DiskImage, dark)}, {sysclean::i18n::Text(L"压缩包"), CategoryColor(VisualFileCategory::Archive, dark)}, {sysclean::i18n::Text(L"数据库"), CategoryColor(VisualFileCategory::Database, dark)}, {sysclean::i18n::Text(L"程序"), CategoryColor(VisualFileCategory::Executable, dark)}, {sysclean::i18n::Text(L"代码"), CategoryColor(VisualFileCategory::Code, dark)}, {sysclean::i18n::Text(L"日志"), CategoryColor(VisualFileCategory::Log, dark)}, {sysclean::i18n::Text(L"小文件/其他"), Hex(dark ? 0x475569 : 0x64748B).ToD2D()}};
         float lx = 10.0f, ry = ly + 6.0f;
         for (const auto& e : legs) {
             float ew = static_cast<float>(wcslen(e.name)) * 11.0f + 24.0f;
@@ -763,8 +764,8 @@ private:
         }
         if (hoveredItemIdx_ >= 0 && static_cast<size_t>(hoveredItemIdx_) < layout_.items.size()) {
             const auto& it = layout_.items[hoveredItemIdx_];
-            std::wstring l1 = it.label + L"  [" + (it.kind == VisualItemKind::Directory ? L"目录" : FileCategoryLabel(it.fileCategory)) + L"]";
-            std::wstring l2 = FormatBytes(it.bytes) + L" · 占比 " + FormatPercent(it.shareRatio) + L" · " + FormatCount(it.fileCount) + L" 文件";
+            std::wstring l1 = it.label + L"  [" + (it.kind == VisualItemKind::Directory ? sysclean::i18n::Text(L"目录") : FileCategoryLabel(it.fileCategory)) + L"]";
+            std::wstring l2 = FormatBytes(it.bytes) + sysclean::i18n::Text(L" · 占比 ") + FormatPercent(it.shareRatio) + L" · " + FormatCount(it.fileCount) + sysclean::i18n::Text(L" 文件");
             if (treemapDiffMode_) l2 += L" · " + FormatSignedSize(it.deltaBytes);
             DrawTipBox(std::clamp(hoverX_ + 14.0f, 4.0f, std::max(4.0f, cw - 280.0f)),
                        std::clamp(hoverY_ + 14.0f, mapRc.top + 4.0f, std::max(mapRc.top + 4.0f, mapRc.bottom - 50.0f)), 276.0f, 46.0f, l1, l2);
@@ -777,10 +778,10 @@ private:
         float cw = std::max(10.0f, (rc.right - rc.left) * 96.0f / static_cast<float>(dpi));
         float ch = std::max(10.0f, (rc.bottom - rc.top) * 96.0f / static_cast<float>(dpi));
         trendPtsScreen_.clear();
-        DrawStr(L"空间占用趋势（按实际快照日期）", {12, 4, cw - 12, 24}, fmtBold_, pal_.textPrimary.ToD2D());
+        DrawStr(sysclean::i18n::Text(L"空间占用趋势（按实际快照日期）"), {12, 4, cw - 12, 24}, fmtBold_, pal_.textPrimary.ToD2D());
         if (trend_.points.size() < 2) {
             fmtCenter_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-            DrawStr(metas_.empty() ? EmptySnapshotHint(root_) : L"至少需要 2 份快照才能绘制趋势曲线。",
+            DrawStr(metas_.empty() ? EmptySnapshotHint(root_) : sysclean::i18n::Text(L"至少需要 2 份快照才能绘制趋势曲线。"),
                     {20, 30, cw - 20, ch - 12}, fmtCenter_, pal_.textSecondary.ToD2D());
             fmtCenter_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             brush_->SetColor(pal_.border.ToD2D()); rt_->DrawRectangle({0.5f, 0.5f, cw - 0.5f, ch - 0.5f}, brush_, 1.0f);
@@ -817,7 +818,7 @@ private:
         }
         if (hoveredTrendIdx_ >= 0 && static_cast<size_t>(hoveredTrendIdx_) < n) {
             const auto& tp = trend_.points[hoveredTrendIdx_];
-            std::wstring tip = tp.dateText + L" · " + FormatBytes(tp.totalBytes) + L" · 较上次 " + FormatSignedSize(tp.deltaFromPrevBytes);
+            std::wstring tip = tp.dateText + L" · " + FormatBytes(tp.totalBytes) + sysclean::i18n::Text(L" · 较上次 ") + FormatSignedSize(tp.deltaFromPrevBytes);
             DrawTipBox(std::clamp(trendPtsScreen_[hoveredTrendIdx_].x - 135.0f, 6.0f, std::max(6.0f, cw - 276.0f)),
                        std::max(padT, trendPtsScreen_[hoveredTrendIdx_].y - 34.0f), 270.0f, 26.0f, tip, L"");
         }
@@ -845,7 +846,7 @@ private:
 } // namespace
 
 void ShowVisual(HWND parent, bool dark, bool smoke, const std::wstring& root, bool growth) {
-    VisualDialog dlg(root, growth, smoke); dlg.show(parent, dark, L"空间可视化与异常增长", 1180, 740, smoke);
+    VisualDialog dlg(root, growth, smoke); dlg.show(parent, dark, sysclean::i18n::Text(L"空间可视化与异常增长"), 1180, 740, smoke);
 }
 bool TestVisualUI(std::string& error) {
     auto fail = [&](const std::string& m) { error = m; return false; };

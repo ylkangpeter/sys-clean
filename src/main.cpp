@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "sysclean/app_uninstaller.hpp"
 #include "sysclean/dup_finder.hpp"
 #include "sysclean/engine.hpp"
@@ -74,12 +75,14 @@ const char* kHelpText =
     "  SysClean.exe --clean [--dry-run] [--recycle] [--include-moderate] [--json] [--category=<slug[,slug...]>]\n"
     "  SysClean.exe --snapshot [--target=<path>] [--json]\n"
     "  SysClean.exe --diff <old.scsnap> <new.scsnap> [--json]\n"
-    "  SysClean.exe --duplicates [--target=<path>] [--json]\n"
+    "  SysClean.exe --duplicates --target=<path> [--verify-content] [--json]\n"
     "  SysClean.exe --apps [--filter=<keyword>] [--json]\n"
     "  SysClean.exe --startup [--json]\n"
     "  SysClean.exe --security-audit [--json]\n"
     "  SysClean.exe --wsl-info [--json]\n"
     "  SysClean.exe --self-test           Run isolated sandbox verification suite\n"
+    "  SysClean.exe --self-test-i18n      Run pure localization checks (no settings writes)\n"
+    "  SysClean.exe --self-test-metadata  Run isolated synthetic duplicate regression (mock recycle)\n"
     "  SysClean.exe --smoke-ui            Verify Direct2D/DirectWrite dark+light rendering\n"
     "  SysClean.exe --allow-non-admin     Allow non-elevated CLI run (for diagnostics)\n"
     "  SysClean.exe --help                Show this help text\n\n"
@@ -92,6 +95,20 @@ const char* kHelpText =
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc == 2 && _wcsicmp(argv[1], L"--self-test-i18n") == 0) {
+        LocalFree(argv);
+        std::string diagnostics;
+        const bool ok = sysclean::i18n::SelfTest(diagnostics);
+        WriteCliUtf8(diagnostics + "\n");
+        return ok ? 0 : 1;
+    }
+    if (argv && argc == 2 && _wcsicmp(argv[1], L"--self-test-metadata") == 0) {
+        LocalFree(argv);
+        std::string diagnostics;
+        const int result = sysclean::RunMetadataSelfTest(&diagnostics);
+        WriteCliUtf8(diagnostics + "\n");
+        return result;
+    }
     auto cli = sysclean::ParseAndValidateCliArgs(argc, argv);
     if (argv) LocalFree(argv);
 
@@ -113,6 +130,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     const bool doSecurityAudit = cli.doSecurityAudit;
     const bool doWslInfo = cli.doWslInfo;
     const bool isGuiMode = cli.isGuiMode;
+    if (isGuiMode) sysclean::i18n::Initialize();
     const std::wstring& snapTarget = cli.snapTarget;
     const std::wstring& appFilter = cli.appFilter;
     const std::wstring& diffOldPath = cli.diffOldPath;
@@ -149,10 +167,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             }
         }
         if (isGuiMode) {
-            MessageBoxW(
+            sysclean::i18n::LocalizedMessageBox(
                 nullptr,
-                L"SysClean 深度系统清理需要管理员权限才能完整扫描和清理系统深层缓存、Windows\\Installer 孤立包及注册表残留。\n\n未授予管理员权限，程序即将退出。",
-                L"SysClean — 需要管理员权限",
+                sysclean::i18n::Text(L"SysClean 深度系统清理需要管理员权限才能完整扫描和清理系统深层缓存、Windows\\Installer 孤立包及注册表残留。\n\n未授予管理员权限，程序即将退出。"),
+                sysclean::i18n::Text(L"SysClean — 需要管理员权限"),
                 MB_ICONWARNING | MB_OK);
         } else {
             WriteCliUtf8("[ERROR] Administrator privileges are required. Re-run elevated or pass --allow-non-admin for diagnostics.\n");
@@ -166,8 +184,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     }
 
     if (doSmokeUi) {
-        sysclean::ui::MainWindow win;
-        return win.Run(hInstance, SW_SHOWNOACTIVATE, true);
+        // Synthetic UI mocks only; no persisted language preference changes.
+        for(auto language : {sysclean::i18n::Language::Chinese, sysclean::i18n::Language::English}) {
+            sysclean::i18n::SetForTest(language);
+            sysclean::ui::MainWindow win;
+            int rc = win.Run(hInstance, SW_SHOWNOACTIVATE, true);
+            if(rc != 0) return rc;
+        }
+        return 0;
     }
 
     if (doSelfTest) {
@@ -178,12 +202,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     }
 
     if (doDuplicates) {
-        std::wstring target = snapTarget.empty() ? sysclean::util::GetSystemDriveRoot() : snapTarget;
+        std::wstring target = snapTarget;
         std::atomic<bool> cancel{false};
         sysclean::DupScanOptions opts;
+        opts.metadataOnly = !cli.verifyDuplicateContent;
+        opts.excludeProgramDirs = cli.verifyDuplicateContent;
         auto rep = sysclean::ScanDuplicatesAndLargeFiles(target, opts, cancel);
         WriteCliUtf8(sysclean::DupReportToJson(rep));
-        return 0;
+        return rep.complete ? 0 : 1;
     }
 
     if (doApps) {

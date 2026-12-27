@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "ui/tool_window.hpp"
 #include "engine/history.hpp"
 #include "engine/win_utils.hpp"
@@ -107,10 +108,10 @@ std::wstring PickCsvSavePath(HWND owner) {
     IFileSaveDialog* dlg = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) && dlg) {
         COMDLG_FILTERSPEC filters[] = {
-            {L"CSV 文件 (*.csv)", L"*.csv"},
-            {L"所有文件 (*.*)", L"*.*"}
+            {sysclean::i18n::Text(L"CSV 文件 (*.csv)"), L"*.csv"},
+            {sysclean::i18n::Text(L"所有文件 (*.*)"), L"*.*"}
         };
-        dlg->SetTitle(L"导出操作历史为 CSV");
+        dlg->SetTitle(sysclean::i18n::Text(L"导出操作历史为 CSV"));
         dlg->SetFileTypes(2, filters);
         dlg->SetDefaultExtension(L"csv");
         dlg->SetFileName(L"SysClean_History.csv");
@@ -202,29 +203,29 @@ struct HistoryViewModel {
             freed += r.bytesFreed;
             recycled += r.bytesRecycled;
         }
-        std::wstring s = L"显示 " + util::FormatCount(filteredRecords.size()) + L" / " +
-                         util::FormatCount(allRecords.size()) + L" 条记录";
-        if (freed > 0) s += L" · 累计释放 " + util::FormatBytes(freed);
-        if (recycled > 0) s += L" · 累计回收 " + util::FormatBytes(recycled);
+        std::wstring s = sysclean::i18n::Text(L"显示 ") + util::FormatCount(filteredRecords.size()) + L" / " +
+                         util::FormatCount(allRecords.size()) + sysclean::i18n::Text(L" 条记录");
+        if (freed > 0) s += sysclean::i18n::Text(L" · 累计释放 ") + util::FormatBytes(freed);
+        if (recycled > 0) s += sysclean::i18n::Text(L" · 累计回收 ") + util::FormatBytes(recycled);
         if (skippedCorruptLines > 0) {
-            s += L" · 警告: 已跳过 " + util::FormatCount(skippedCorruptLines) + L" 条损坏日志行";
+            s += sysclean::i18n::Text(L" · 警告: 已跳过 ") + util::FormatCount(skippedCorruptLines) + sysclean::i18n::Text(L" 条损坏日志行");
         }
         return s;
     }
 
     std::wstring BuildHistoryDetails(int idx) const {
         if (idx < 0 || idx >= static_cast<int>(filteredRecords.size())) {
-            return filteredRecords.empty() ? L"暂无符合筛选条件的操作记录。" : L"请在上方列表中选择一条记录查看详情。";
+            return filteredRecords.empty() ? sysclean::i18n::Text(L"暂无符合筛选条件的操作记录。") : sysclean::i18n::Text(L"请在上方列表中选择一条记录查看详情。");
         }
         return OperationHistory::FormatDetails(filteredRecords[static_cast<size_t>(idx)]);
     }
 
     static std::wstring FormatBackupStatus(const BackupFileInfo& b) {
-        if (!b.parseError.empty()) return L"解析失败";
-        if (b.hasUnsafeDirectives) return L"含危险指令（禁止导入）";
-        if (!b.isUtf16Le || !b.hasValidHeader) return L"格式异常（禁止导入）";
-        if (b.trustedOrigin) return L"可信来源（摘要已匹配）";
-        return L"未知来源（需二次确认）";
+        if (!b.parseError.empty()) return sysclean::i18n::Text(L"解析失败");
+        if (b.hasUnsafeDirectives) return sysclean::i18n::Text(L"含危险指令（禁止导入）");
+        if (!b.isUtf16Le || !b.hasValidHeader) return sysclean::i18n::Text(L"格式异常（禁止导入）");
+        if (b.trustedOrigin) return sysclean::i18n::Text(L"可信来源（摘要已匹配）");
+        return sysclean::i18n::Text(L"未知来源（需二次确认）");
     }
 
     static bool CanImportBackup(const BackupFileInfo& b) {
@@ -232,62 +233,62 @@ struct HistoryViewModel {
     }
 
     static std::wstring BuildBackupOriginHint(const BackupFileInfo& b) {
-        if (!b.parseError.empty()) return L"提示: 文件解析失败，无法导入。";
-        if (b.hasUnsafeDirectives) return L"警告: 检测到删除/危险指令，SysClean 拒绝导入。";
-        if (!b.isUtf16Le || !b.hasValidHeader) return L"警告: 不是有效的 UTF-16LE Windows 注册表文件。";
-        if (!b.trustedOrigin) return L"额外警告: 来源未知，摘要未记录在历史中，导入将进行二次确认。";
-        return L"状态: 已通过 SHA-256 历史摘要校验（导入前仍会生成回滚备份）。";
+        if (!b.parseError.empty()) return sysclean::i18n::Text(L"提示: 文件解析失败，无法导入。");
+        if (b.hasUnsafeDirectives) return sysclean::i18n::Text(L"警告: 检测到删除/危险指令，SysClean 拒绝导入。");
+        if (!b.isUtf16Le || !b.hasValidHeader) return sysclean::i18n::Text(L"警告: 不是有效的 UTF-16LE Windows 注册表文件。");
+        if (!b.trustedOrigin) return sysclean::i18n::Text(L"额外警告: 来源未知，摘要未记录在历史中，导入将进行二次确认。");
+        return sysclean::i18n::Text(L"状态: 已通过 SHA-256 历史摘要校验（导入前仍会生成回滚备份）。");
     }
 
     static std::wstring BuildBackupOverview(const BackupFileInfo& b) {
         std::wstring s;
-        s += L"文件名: " + b.fileName + L"\n";
-        s += L"路径: " + b.filePath + L"\n";
-        s += L"大小: " + util::FormatBytes(b.fileSizeBytes) + L"    修改时间: " + FormatUnixLocal(b.lastWriteUnix) + L"\n";
-        s += L"来源状态: " + FormatBackupStatus(b) + L"\n";
-        s += L"SHA-256: " + (b.sha256Hex.empty() ? L"未计算" : b.sha256Hex) + L"\n";
-        s += L"编码: " + std::wstring(b.isUtf16Le ? L"UTF-16 LE" : L"非 UTF-16 LE") +
-             L"    头部有效: " + std::wstring(b.hasValidHeader ? L"是" : L"否") +
-             L"    键数: " + util::FormatCount(b.keyCount) +
-             L"    值数: " + util::FormatCount(b.valueCount) + L"\n";
+        s += sysclean::i18n::Text(L"文件名: ") + b.fileName + L"\n";
+        s += sysclean::i18n::Text(L"路径: ") + b.filePath + L"\n";
+        s += sysclean::i18n::Text(L"大小: ") + util::FormatBytes(b.fileSizeBytes) + sysclean::i18n::Text(L"    修改时间: ") + FormatUnixLocal(b.lastWriteUnix) + L"\n";
+        s += sysclean::i18n::Text(L"来源状态: ") + FormatBackupStatus(b) + L"\n";
+        s += L"SHA-256: " + (b.sha256Hex.empty() ? sysclean::i18n::Text(L"未计算") : b.sha256Hex) + L"\n";
+        s += sysclean::i18n::Text(L"编码: ") + std::wstring(b.isUtf16Le ? L"UTF-16 LE" : sysclean::i18n::Text(L"非 UTF-16 LE")) +
+             sysclean::i18n::Text(L"    头部有效: ") + std::wstring(b.hasValidHeader ? sysclean::i18n::Text(L"是") : sysclean::i18n::Text(L"否")) +
+             sysclean::i18n::Text(L"    键数: ") + util::FormatCount(b.keyCount) +
+             sysclean::i18n::Text(L"    值数: ") + util::FormatCount(b.valueCount) + L"\n";
         if (!b.trustedOrigin) {
-            s += L"\n[额外安全警告]\n该备份文件的 SHA-256 摘要未在 SysClean 操作历史中找到，可能为外部复制或手工修改的文件。\n";
-            s += L"导入前必须完成两次明确确认，且系统会自动先生成新的回滚备份。\n";
+            s += sysclean::i18n::Text(L"\n[额外安全警告]\n该备份文件的 SHA-256 摘要未在 SysClean 操作历史中找到，可能为外部复制或手工修改的文件。\n");
+            s += sysclean::i18n::Text(L"导入前必须完成两次明确确认，且系统会自动先生成新的回滚备份。\n");
         }
         if (b.hasUnsafeDirectives) {
-            s += L"\n[阻断]\n检测到删除或危险指令（如 [-Key]、\"Value\"=-、@=-），安全策略禁止导入此文件。\n";
+            s += sysclean::i18n::Text(L"\n[阻断]\n检测到删除或危险指令（如 [-Key]、\"Value\"=-、@=-），安全策略禁止导入此文件。\n");
         }
         if (!b.parseError.empty()) {
-            s += L"\n[解析错误]\n" + b.parseError + L"\n";
+            s += sysclean::i18n::Text(L"\n[解析错误]\n") + b.parseError + L"\n";
         }
         if (!b.warnings.empty()) {
-            s += L"\n[检测警告]\n";
+            s += sysclean::i18n::Text(L"\n[检测警告]\n");
             for (const auto& w : b.warnings) s += L"• " + w + L"\n";
         }
         return s;
     }
 
     static std::wstring BuildBackupKeysText(const BackupFileInfo& b) {
-        if (b.affectedKeys.empty()) return L"未解析到受影响的注册表键。";
-        std::wstring s = L"共涉及 " + util::FormatCount(b.affectedKeys.size()) + L" 个注册表键：\n";
+        if (b.affectedKeys.empty()) return sysclean::i18n::Text(L"未解析到受影响的注册表键。");
+        std::wstring s = sysclean::i18n::Text(L"共涉及 ") + util::FormatCount(b.affectedKeys.size()) + sysclean::i18n::Text(L" 个注册表键：\n");
         size_t limit = std::min(b.affectedKeys.size(), kMaxDisplayedKeys);
         for (size_t i = 0; i < limit; ++i) {
             s += std::to_wstring(i + 1) + L". " + b.affectedKeys[i] + L"\n";
         }
         if (b.affectedKeys.size() > limit) {
-            s += L"... 另有 " + util::FormatCount(b.affectedKeys.size() - limit) + L" 个键未展开显示。\n";
+            s += sysclean::i18n::Text(L"... 另有 ") + util::FormatCount(b.affectedKeys.size() - limit) + sysclean::i18n::Text(L" 个键未展开显示。\n");
         }
         return s;
     }
 
     static std::wstring BuildBackupRawText(const BackupFileInfo& b) {
-        if (b.previewText.empty()) return L"（无可用文件内容预览，请点击“检查”重新读取）";
+        if (b.previewText.empty()) return sysclean::i18n::Text(L"（无可用文件内容预览，请点击“检查”重新读取）");
         return b.previewText;
     }
 
     std::wstring BuildBackupDetailText() const {
         if (selectedBackupIdx < 0 || selectedBackupIdx >= static_cast<int>(backups.size())) {
-            return backups.empty() ? L"未发现可管理的 .reg 注册表备份文件。" : L"请在上方列表中选择一个备份文件。";
+            return backups.empty() ? sysclean::i18n::Text(L"未发现可管理的 .reg 注册表备份文件。") : sysclean::i18n::Text(L"请在上方列表中选择一个备份文件。");
         }
         const auto& b = backups[static_cast<size_t>(selectedBackupIdx)];
         if (backupMode == 1) return BuildBackupKeysText(b);
@@ -298,20 +299,20 @@ struct HistoryViewModel {
     static std::wstring BuildImportResultText(const BackupImportResult& r, const std::wstring& fileName) {
         std::wstring s;
         if (r.cancelled) {
-            s = L"已取消导入备份: " + fileName + L"\n未对注册表做任何修改。\n";
+            s = sysclean::i18n::Text(L"已取消导入备份: ") + fileName + sysclean::i18n::Text(L"\n未对注册表做任何修改。\n");
         } else if (r.succeeded) {
-            s = L"导入成功: " + fileName + L"\n";
-            s += L"处理键数: " + util::FormatCount(r.keysProcessed) +
-                 L"    应用值数: " + util::FormatCount(r.valuesApplied) +
-                 L"    跳过值数: " + util::FormatCount(r.valuesSkipped) + L"\n";
-            s += L"回滚备份文件: " + (r.rollbackBackupFile.empty() ? L"（未返回路径）" : r.rollbackBackupFile) + L"\n";
+            s = sysclean::i18n::Text(L"导入成功: ") + fileName + L"\n";
+            s += sysclean::i18n::Text(L"处理键数: ") + util::FormatCount(r.keysProcessed) +
+                 sysclean::i18n::Text(L"    应用值数: ") + util::FormatCount(r.valuesApplied) +
+                 sysclean::i18n::Text(L"    跳过值数: ") + util::FormatCount(r.valuesSkipped) + L"\n";
+            s += sysclean::i18n::Text(L"回滚备份文件: ") + (r.rollbackBackupFile.empty() ? sysclean::i18n::Text(L"（未返回路径）") : r.rollbackBackupFile) + L"\n";
         } else {
-            s = L"导入失败: " + fileName + L"\n";
-            if (!r.error.empty()) s += L"错误原因: " + r.error + L"\n";
-            if (!r.rollbackBackupFile.empty()) s += L"回滚备份文件: " + r.rollbackBackupFile + L"\n";
+            s = sysclean::i18n::Text(L"导入失败: ") + fileName + L"\n";
+            if (!r.error.empty()) s += sysclean::i18n::Text(L"错误原因: ") + r.error + L"\n";
+            if (!r.rollbackBackupFile.empty()) s += sysclean::i18n::Text(L"回滚备份文件: ") + r.rollbackBackupFile + L"\n";
         }
         if (!r.notes.empty()) {
-            s += L"\n备注:\n";
+            s += sysclean::i18n::Text(L"\n备注:\n");
             for (const auto& n : r.notes) s += L"• " + n + L"\n";
         }
         return s;
@@ -330,7 +331,7 @@ struct HistoryViewModel {
         r1.status = L"成功";
         r1.itemCount = 42;
         r1.bytesFreed = 256ULL * 1024 * 1024;
-        r1.detail = L"冒烟测试内存数据，未读取真实磁盘。";
+        r1.detail = sysclean::i18n::Text(L"冒烟测试内存数据，未读取真实磁盘。");
         allRecords.push_back(r1);
 
         HistoryRecord r2;
@@ -344,7 +345,7 @@ struct HistoryViewModel {
         r2.bytesRecycled = 12ULL * 1024 * 1024;
         r2.backupFile = L"demo_trusted.reg";
         r2.backupSha256 = std::wstring(64, L'a');
-        r2.detail = L"已生成演示回滚备份。";
+        r2.detail = sysclean::i18n::Text(L"已生成演示回滚备份。");
         allRecords.push_back(r2);
 
         backups.clear();
@@ -375,7 +376,7 @@ struct HistoryViewModel {
         b2.keyCount = 1;
         b2.valueCount = 1;
         b2.affectedKeys = {L"HKEY_CURRENT_USER\\Software\\SysCleanSmoke\\External"};
-        b2.warnings = {L"未在历史记录中找到此文件 SHA-256 摘要"};
+        b2.warnings = {sysclean::i18n::Text(L"未在历史记录中找到此文件 SHA-256 摘要")};
         b2.previewText = L"Windows Registry Editor Version 5.00\n\n[HKEY_CURRENT_USER\\Software\\SysCleanSmoke\\External]\n\"Flag\"=dword:00000001\n";
         backups.push_back(b2);
 
@@ -402,63 +403,63 @@ public:
         if (dark) darkEditBg_ = CreateSolidBrush(RGB(29, 35, 45));
 
         // Top navigation bar
-        button(ID_TAB_HISTORY, L"▸ 历史操作记录", 16, 12, 170, 32);
-        button(ID_TAB_BACKUPS, L"注册表备份与恢复", 194, 12, 186, 32);
-        label(ID_LBL_DIR, smoke_ ? L"冒烟模式：仅演示内存数据，不访问或修改真实用户数据" : (L"历史目录: " + historyDir_),
+        button(ID_TAB_HISTORY, sysclean::i18n::Text(L"▸ 历史操作记录"), 16, 12, 170, 32);
+        button(ID_TAB_BACKUPS, sysclean::i18n::Text(L"注册表备份与恢复"), 194, 12, 186, 32);
+        label(ID_LBL_DIR, smoke_ ? sysclean::i18n::Text(L"冒烟模式：仅演示内存数据，不访问或修改真实用户数据") : (sysclean::i18n::Text(L"历史目录: ") + historyDir_),
               394, 19, 546, 20);
 
         // View 0: History filters + list + details + actions
-        label(ID_HIST_DATE_LBL, L"时间:", 16, 58, 38, 22);
+        label(ID_HIST_DATE_LBL, sysclean::i18n::Text(L"时间:"), 16, 58, 38, 22);
         add(ID_HIST_DATE, WC_COMBOBOXW, L"", 54, 54, 118, 180, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-        for (const wchar_t* s : {L"全部时间", L"近 24 小时", L"近 7 天", L"近 30 天", L"近 90 天"}) {
+        for (const wchar_t* s : {sysclean::i18n::Text(L"全部时间"), sysclean::i18n::Text(L"近 24 小时"), sysclean::i18n::Text(L"近 7 天"), sysclean::i18n::Text(L"近 30 天"), sysclean::i18n::Text(L"近 90 天")}) {
             SendMessageW(ctl(ID_HIST_DATE), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s));
         }
         SendMessageW(ctl(ID_HIST_DATE), CB_SETCURSEL, 0, 0);
 
-        label(ID_HIST_ACTION_LBL, L"类型:", 180, 58, 38, 22);
+        label(ID_HIST_ACTION_LBL, sysclean::i18n::Text(L"类型:"), 180, 58, 38, 22);
         add(ID_HIST_ACTION, WC_COMBOBOXW, L"", 218, 54, 142, 220, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-        label(ID_HIST_STATUS_LBL, L"状态:", 368, 58, 38, 22);
+        label(ID_HIST_STATUS_LBL, sysclean::i18n::Text(L"状态:"), 368, 58, 38, 22);
         add(ID_HIST_STATUS, WC_COMBOBOXW, L"", 406, 54, 112, 180, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-        label(ID_HIST_SEARCH_LBL, L"搜索:", 526, 58, 38, 22);
+        label(ID_HIST_SEARCH_LBL, sysclean::i18n::Text(L"搜索:"), 526, 58, 38, 22);
         edit(ID_HIST_SEARCH, L"", 564, 54, 206, 26);
-        button(ID_HIST_RESET, L"重置", 778, 53, 72, 28);
-        button(ID_HIST_REFRESH, L"刷新", 858, 53, 82, 28);
+        button(ID_HIST_RESET, sysclean::i18n::Text(L"重置"), 778, 53, 72, 28);
+        button(ID_HIST_REFRESH, sysclean::i18n::Text(L"刷新"), 858, 53, 82, 28);
 
-        label(ID_HIST_SUMMARY, L"就绪", 16, 88, 924, 20);
+        label(ID_HIST_SUMMARY, sysclean::i18n::Text(L"就绪"), 16, 88, 924, 20);
         list(ID_HIST_LIST, 16, 112, 924, 250, {
-            {L"时间", 146}, {L"操作类型", 128}, {L"目标对象", 276},
-            {L"状态", 88}, {L"数量", 62}, {L"释放/回收", 104}, {L"备份", 92}
+            {sysclean::i18n::Text(L"时间"), 146}, {sysclean::i18n::Text(L"操作类型"), 128}, {sysclean::i18n::Text(L"目标对象"), 276},
+            {sysclean::i18n::Text(L"状态"), 88}, {sysclean::i18n::Text(L"数量"), 62}, {sysclean::i18n::Text(L"释放/回收"), 104}, {sysclean::i18n::Text(L"备份"), 92}
         });
-        label(ID_HIST_DET_LBL, L"操作详情", 16, 368, 200, 20);
+        label(ID_HIST_DET_LBL, sysclean::i18n::Text(L"操作详情"), 16, 368, 200, 20);
         add(ID_HIST_DETAIL, L"EDIT", L"", 16, 390, 924, 144,
             WS_TABSTOP | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
 
-        button(ID_HIST_EXPORT, L"导出 CSV...", 16, 544, 136, 32);
-        button(ID_HIST_RECYCLE, L"打开回收站", 162, 544, 120, 32);
-        button(ID_HIST_CLEAR, L"清除历史记录", 796, 544, 144, 32);
+        button(ID_HIST_EXPORT, sysclean::i18n::Text(L"导出 CSV..."), 16, 544, 136, 32);
+        button(ID_HIST_RECYCLE, sysclean::i18n::Text(L"打开回收站"), 162, 544, 120, 32);
+        button(ID_HIST_CLEAR, sysclean::i18n::Text(L"清除历史记录"), 796, 544, 144, 32);
 
         // View 1: Registry backups + inspection + import/delete
-        label(ID_BKP_SUMMARY, L"就绪", 16, 58, 636, 22);
-        button(ID_BKP_OPENDIR, L"打开备份目录", 660, 53, 116, 30);
-        button(ID_BKP_INSPECT, L"检查", 784, 53, 76, 30);
-        button(ID_BKP_REFRESH, L"刷新", 868, 53, 72, 30);
+        label(ID_BKP_SUMMARY, sysclean::i18n::Text(L"就绪"), 16, 58, 636, 22);
+        button(ID_BKP_OPENDIR, sysclean::i18n::Text(L"打开备份目录"), 660, 53, 116, 30);
+        button(ID_BKP_INSPECT, sysclean::i18n::Text(L"检查"), 784, 53, 76, 30);
+        button(ID_BKP_REFRESH, sysclean::i18n::Text(L"刷新"), 868, 53, 72, 30);
 
         list(ID_BKP_LIST, 16, 90, 924, 228, {
-            {L"备份文件名", 270}, {L"修改时间", 146}, {L"大小", 82},
-            {L"键/值数", 82}, {L"来源与安全状态", 194}, {L"SHA-256 前缀", 126}
+            {sysclean::i18n::Text(L"备份文件名"), 270}, {sysclean::i18n::Text(L"修改时间"), 146}, {sysclean::i18n::Text(L"大小"), 82},
+            {sysclean::i18n::Text(L"键/值数"), 82}, {sysclean::i18n::Text(L"来源与安全状态"), 194}, {sysclean::i18n::Text(L"SHA-256 前缀"), 126}
         });
-        button(ID_BKP_MODE_INFO, L"▸ 概览与警告", 16, 326, 108, 26);
-        button(ID_BKP_MODE_KEYS, L"受影响键", 130, 326, 108, 26);
-        button(ID_BKP_MODE_RAW, L"文件内容", 244, 326, 108, 26);
+        button(ID_BKP_MODE_INFO, sysclean::i18n::Text(L"▸ 概览与警告"), 16, 326, 108, 26);
+        button(ID_BKP_MODE_KEYS, sysclean::i18n::Text(L"受影响键"), 130, 326, 108, 26);
+        button(ID_BKP_MODE_RAW, sysclean::i18n::Text(L"文件内容"), 244, 326, 108, 26);
         label(ID_BKP_ORIGIN_HINT, L"", 364, 330, 576, 20);
         add(ID_BKP_DETAIL, L"EDIT", L"", 16, 358, 924, 176,
             WS_TABSTOP | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
 
-        button(ID_BKP_IMPORT, L"安全导入备份...", 16, 544, 170, 32);
-        button(ID_BKP_DELETE, L"删除备份", 196, 544, 116, 32);
+        button(ID_BKP_IMPORT, sysclean::i18n::Text(L"安全导入备份..."), 16, 544, 170, 32);
+        button(ID_BKP_DELETE, sysclean::i18n::Text(L"删除备份"), 196, 544, 116, 32);
         label(ID_BKP_RESULT_HINT, L"", 328, 550, 612, 20);
 
-        label(ID_STATUS, L"就绪", 16, 586, 924, 22);
+        label(ID_STATUS, sysclean::i18n::Text(L"就绪"), 16, 586, 924, 22);
 
         SwitchView(0);
         if (smoke_) {
@@ -466,7 +467,7 @@ public:
             RefillFacetCombos();
             ApplyAndRenderHistory();
             RenderBackups();
-            set(ID_STATUS, L"冒烟模式已加载演示数据（未访问真实磁盘或注册表）");
+            set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式已加载演示数据（未访问真实磁盘或注册表）"));
         } else {
             ReloadHistoryAsync();
         }
@@ -493,7 +494,7 @@ public:
                 ResetHistoryFilters();
                 break;
             case ID_HIST_REFRESH:
-                if (smoke_) set(ID_STATUS, L"冒烟模式：不读取真实历史文件");
+                if (smoke_) set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式：不读取真实历史文件"));
                 else ReloadHistoryAsync();
                 break;
             case ID_HIST_EXPORT:
@@ -501,10 +502,10 @@ public:
                 break;
             case ID_HIST_RECYCLE:
                 if (smoke_) {
-                    set(ID_STATUS, L"冒烟模式：已模拟打开回收站");
+                    set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式：已模拟打开回收站"));
                 } else {
                     ShellExecuteW(hwnd, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL);
-                    set(ID_STATUS, L"已打开系统回收站");
+                    set(ID_STATUS, sysclean::i18n::Text(L"已打开系统回收站"));
                 }
                 break;
             case ID_HIST_CLEAR:
@@ -518,7 +519,7 @@ public:
                 InspectSelectedBackupAsync();
                 break;
             case ID_BKP_REFRESH:
-                if (smoke_) set(ID_STATUS, L"冒烟模式：不扫描真实备份目录");
+                if (smoke_) set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式：不扫描真实备份目录"));
                 else ReloadBackupsAsync();
                 break;
             case ID_BKP_MODE_INFO: SetBackupMode(0); break;
@@ -555,7 +556,7 @@ public:
         }
         if (msg == WM_CLOSE && busy()) {
             cancel = true;
-            set(ID_STATUS, L"后台任务正在进行中，请等待当前操作完成后关闭窗口...");
+            set(ID_STATUS, sysclean::i18n::Text(L"后台任务正在进行中，请等待当前操作完成后关闭窗口..."));
             res = 0;
             return true;
         }
@@ -612,10 +613,10 @@ private:
 
     void SwitchView(int viewIdx) {
         vm_.activeView = viewIdx;
-        set(ID_TAB_HISTORY, viewIdx == 0 ? L"▸ 历史操作记录" : L"历史操作记录");
-        set(ID_TAB_BACKUPS, viewIdx == 1 ? L"▸ 注册表备份与恢复" : L"注册表备份与恢复");
+        set(ID_TAB_HISTORY, viewIdx == 0 ? sysclean::i18n::Text(L"▸ 历史操作记录") : sysclean::i18n::Text(L"历史操作记录"));
+        set(ID_TAB_BACKUPS, viewIdx == 1 ? sysclean::i18n::Text(L"▸ 注册表备份与恢复") : sysclean::i18n::Text(L"注册表备份与恢复"));
         if (!smoke_) {
-            set(ID_LBL_DIR, viewIdx == 0 ? (L"历史目录: " + historyDir_) : (L"备份目录: " + backupDir_));
+            set(ID_LBL_DIR, viewIdx == 0 ? (sysclean::i18n::Text(L"历史目录: ") + historyDir_) : (sysclean::i18n::Text(L"备份目录: ") + backupDir_));
         }
         SetGroupVisible({
             ID_HIST_DATE_LBL, ID_HIST_DATE, ID_HIST_ACTION_LBL, ID_HIST_ACTION,
@@ -632,22 +633,16 @@ private:
 
     void SetBackupMode(int mode) {
         vm_.backupMode = mode;
-        set(ID_BKP_MODE_INFO, mode == 0 ? L"▸ 概览与警告" : L"概览与警告");
-        set(ID_BKP_MODE_KEYS, mode == 1 ? L"▸ 受影响键" : L"受影响键");
-        set(ID_BKP_MODE_RAW, mode == 2 ? L"▸ 文件内容" : L"文件内容");
+        set(ID_BKP_MODE_INFO, mode == 0 ? sysclean::i18n::Text(L"▸ 概览与警告") : sysclean::i18n::Text(L"概览与警告"));
+        set(ID_BKP_MODE_KEYS, mode == 1 ? sysclean::i18n::Text(L"▸ 受影响键") : sysclean::i18n::Text(L"受影响键"));
+        set(ID_BKP_MODE_RAW, mode == 2 ? sysclean::i18n::Text(L"▸ 文件内容") : sysclean::i18n::Text(L"文件内容"));
         RenderBackupDetails();
     }
 
     std::wstring ComboValueOrEmpty(int id) const {
-        HWND h = ctl(id);
-        int idx = static_cast<int>(SendMessageW(h, CB_GETCURSEL, 0, 0));
-        if (idx <= 0) return L"";
-        LRESULT len = SendMessageW(h, CB_GETLBTEXTLEN, static_cast<WPARAM>(idx), 0);
-        if (len <= 0) return L"";
-        std::wstring s(static_cast<size_t>(len) + 1, L'\0');
-        SendMessageW(h, CB_GETLBTEXT, static_cast<WPARAM>(idx), reinterpret_cast<LPARAM>(s.data()));
-        s.resize(static_cast<size_t>(len));
-        return s;
+        const auto& values = id==ID_HIST_ACTION ? vm_.distinctActions : vm_.distinctStatuses;
+        const int idx = static_cast<int>(SendMessageW(ctl(id), CB_GETCURSEL, 0, 0));
+        return idx>0 && static_cast<size_t>(idx-1)<values.size() ? values[static_cast<size_t>(idx-1)] : std::wstring{};
     }
 
     void RefillFacetCombos() {
@@ -658,13 +653,13 @@ private:
             SendMessageW(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(allLabel.c_str()));
             int sel = 0;
             for (size_t i = 0; i < vals.size(); ++i) {
-                SendMessageW(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(vals[i].c_str()));
+                SendMessageW(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sysclean::i18n::Display(vals[i]).c_str()));
                 if (!keep.empty() && util::EqualsI(vals[i], keep)) sel = static_cast<int>(i + 1);
             }
             SendMessageW(h, CB_SETCURSEL, static_cast<WPARAM>(sel), 0);
         };
-        fill(ID_HIST_ACTION, L"全部类型", vm_.distinctActions, vm_.actionFilter);
-        fill(ID_HIST_STATUS, L"全部状态", vm_.distinctStatuses, vm_.statusFilter);
+        fill(ID_HIST_ACTION, sysclean::i18n::Text(L"全部类型"), vm_.distinctActions, vm_.actionFilter);
+        fill(ID_HIST_STATUS, sysclean::i18n::Text(L"全部状态"), vm_.distinctStatuses, vm_.statusFilter);
         updating_ = false;
     }
 
@@ -696,9 +691,9 @@ private:
             uint64_t space = r.bytesFreed + r.bytesRecycled;
             row(ID_HIST_LIST, {
                 r.timestampLocal.empty() ? FormatUnixLocal(r.timestampUnix) : r.timestampLocal,
-                r.action, r.target, r.status, util::FormatCount(static_cast<size_t>(r.itemCount)),
+                sysclean::i18n::Display(r.action), r.target, sysclean::i18n::Display(r.status), util::FormatCount(static_cast<size_t>(r.itemCount)),
                 space > 0 ? util::FormatBytes(space) : L"-",
-                r.backupFile.empty() ? L"无" : util::GetFileName(r.backupFile)
+                r.backupFile.empty() ? sysclean::i18n::Text(L"无") : util::GetFileName(r.backupFile)
             });
         }
         if (vm_.selectedHistoryIdx >= 0 && vm_.selectedHistoryIdx < static_cast<int>(vm_.filteredRecords.size())) {
@@ -727,8 +722,8 @@ private:
             ListView_SetItemState(ctl(ID_BKP_LIST), vm_.selectedBackupIdx, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         }
         updating_ = false;
-        std::wstring sum = L"共发现 " + util::FormatCount(vm_.backups.size()) + L" 个注册表备份文件";
-        if (unknownCount > 0) sum += L" · 注意: " + util::FormatCount(unknownCount) + L" 个来源未知（导入需二次确认）";
+        std::wstring sum = sysclean::i18n::Text(L"共发现 ") + util::FormatCount(vm_.backups.size()) + sysclean::i18n::Text(L" 个注册表备份文件");
+        if (unknownCount > 0) sum += sysclean::i18n::Text(L" · 注意: ") + util::FormatCount(unknownCount) + sysclean::i18n::Text(L" 个来源未知（导入需二次确认）");
         set(ID_BKP_SUMMARY, sum);
         RenderBackupDetails();
     }
@@ -746,7 +741,7 @@ private:
     void ReloadHistoryAsync() {
         if (busy()) return;
         SetActionsEnabled(false);
-        set(ID_STATUS, L"正在异步加载操作历史日志...");
+        set(ID_STATUS, sysclean::i18n::Text(L"正在异步加载操作历史日志..."));
         auto recs = std::make_shared<std::vector<HistoryRecord>>();
         auto skipped = std::make_shared<size_t>(0);
         auto err = std::make_shared<std::wstring>();
@@ -763,21 +758,21 @@ private:
                 vm_.RefreshFacets();
                 RefillFacetCombos();
                 ApplyAndRenderHistory();
-                set(ID_STATUS, L"历史记录加载完成，共 " + util::FormatCount(vm_.allRecords.size()) + L" 条。");
+                set(ID_STATUS, sysclean::i18n::Text(L"历史记录加载完成，共 ") + util::FormatCount(vm_.allRecords.size()) + sysclean::i18n::Text(L" 条。"));
             } else {
-                set(ID_STATUS, L"加载历史失败: " + (*err));
+                set(ID_STATUS, sysclean::i18n::Text(L"加载历史失败: ") + (*err));
             }
         });
     }
 
     void ExportCsvAction() {
-        if (smoke_) { set(ID_STATUS, L"冒烟模式：已模拟 CSV 导出，不写入磁盘"); return; }
+        if (smoke_) { set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式：已模拟 CSV 导出，不写入磁盘")); return; }
         if (busy()) return;
-        if (vm_.filteredRecords.empty()) { info(L"当前筛选结果为空，没有可导出的历史记录。"); return; }
+        if (vm_.filteredRecords.empty()) { info(sysclean::i18n::Text(L"当前筛选结果为空，没有可导出的历史记录。")); return; }
         std::wstring path = PickCsvSavePath(hwnd);
         if (path.empty()) return;
         SetActionsEnabled(false);
-        set(ID_STATUS, L"正在异步导出 CSV...");
+        set(ID_STATUS, sysclean::i18n::Text(L"正在异步导出 CSV..."));
         auto rows = vm_.filteredRecords;
         auto err = std::make_shared<std::wstring>();
         auto ok = std::make_shared<bool>(false);
@@ -787,21 +782,21 @@ private:
             SetActionsEnabled(true);
             if (*ok) {
                 RecordOperation(L"导出历史", path, L"成功", rows.size(), 0, 0, L"已导出筛选后的操作历史 CSV");
-                set(ID_STATUS, L"已导出 CSV: " + path);
-                info(L"导出成功：\n" + path);
+                set(ID_STATUS, sysclean::i18n::Text(L"已导出 CSV: ") + path);
+                info(sysclean::i18n::Text(L"导出成功：\n") + path);
             } else {
-                set(ID_STATUS, L"导出失败: " + (*err));
-                info(L"导出 CSV 失败：\n" + (*err));
+                set(ID_STATUS, sysclean::i18n::Text(L"导出失败: ") + (*err));
+                info(sysclean::i18n::Text(L"导出 CSV 失败：\n") + (*err));
             }
         });
     }
 
     void ClearHistoryAction() {
-        if (smoke_) { set(ID_STATUS, L"冒烟模式：不清除真实历史记录"); return; }
+        if (smoke_) { set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式：不清除真实历史记录")); return; }
         if (busy()) return;
-        if (!confirm(L"确定要清除所有 SysClean 月度历史记录文件吗？\n\n注意：此操作仅清除历史日志，不会删除任何已清理的文件或注册表备份文件。")) return;
+        if (!confirm(sysclean::i18n::Text(L"确定要清除所有 SysClean 月度历史记录文件吗？\n\n注意：此操作仅清除历史日志，不会删除任何已清理的文件或注册表备份文件。"))) return;
         SetActionsEnabled(false);
-        set(ID_STATUS, L"正在清除历史日志...");
+        set(ID_STATUS, sysclean::i18n::Text(L"正在清除历史日志..."));
         std::wstring dir = historyDir_;
         auto removed = std::make_shared<size_t>(0);
         auto err = std::make_shared<std::wstring>();
@@ -818,10 +813,10 @@ private:
                 vm_.RefreshFacets();
                 RefillFacetCombos();
                 ApplyAndRenderHistory();
-                set(ID_STATUS, L"已清除 " + util::FormatCount(*removed) + L" 个历史日志文件（未删除备份或业务文件）。");
+                set(ID_STATUS, sysclean::i18n::Text(L"已清除 ") + util::FormatCount(*removed) + sysclean::i18n::Text(L" 个历史日志文件（未删除备份或业务文件）。"));
             } else {
-                set(ID_STATUS, L"清除历史失败: " + (*err));
-                info(L"清除历史失败：\n" + (*err));
+                set(ID_STATUS, sysclean::i18n::Text(L"清除历史失败: ") + (*err));
+                info(sysclean::i18n::Text(L"清除历史失败：\n") + (*err));
             }
         });
     }
@@ -829,7 +824,7 @@ private:
     void ReloadBackupsAsync() {
         if (busy()) return;
         SetActionsEnabled(false);
-        set(ID_STATUS, L"正在异步扫描并校验注册表备份...");
+        set(ID_STATUS, sysclean::i18n::Text(L"正在异步扫描并校验注册表备份..."));
         auto listOut = std::make_shared<std::vector<BackupFileInfo>>();
         auto err = std::make_shared<std::wstring>();
         auto ok = std::make_shared<bool>(false);
@@ -842,21 +837,21 @@ private:
             if (*ok) {
                 vm_.backups = std::move(*listOut);
                 RenderBackups();
-                set(ID_STATUS, L"已发现 " + util::FormatCount(vm_.backups.size()) + L" 个备份文件。");
+                set(ID_STATUS, sysclean::i18n::Text(L"已发现 ") + util::FormatCount(vm_.backups.size()) + sysclean::i18n::Text(L" 个备份文件。"));
             } else {
-                set(ID_STATUS, L"扫描备份失败: " + (*err));
+                set(ID_STATUS, sysclean::i18n::Text(L"扫描备份失败: ") + (*err));
             }
         });
     }
 
     void InspectSelectedBackupAsync() {
         if (vm_.selectedBackupIdx < 0 || vm_.selectedBackupIdx >= static_cast<int>(vm_.backups.size())) return;
-        if (smoke_) { RenderBackupDetails(); set(ID_STATUS, L"冒烟模式：已刷新演示备份详情"); return; }
+        if (smoke_) { RenderBackupDetails(); set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式：已刷新演示备份详情")); return; }
         if (busy()) return;
         std::wstring path = vm_.backups[static_cast<size_t>(vm_.selectedBackupIdx)].filePath;
         int idx = vm_.selectedBackupIdx;
         SetActionsEnabled(false);
-        set(ID_STATUS, L"正在检查备份文件与 SHA-256 摘要...");
+        set(ID_STATUS, sysclean::i18n::Text(L"正在检查备份文件与 SHA-256 摘要..."));
         auto outInfo = std::make_shared<BackupFileInfo>();
         auto err = std::make_shared<std::wstring>();
         auto ok = std::make_shared<bool>(false);
@@ -868,46 +863,46 @@ private:
             if (*ok && idx >= 0 && idx < static_cast<int>(vm_.backups.size())) {
                 vm_.backups[static_cast<size_t>(idx)] = std::move(*outInfo);
                 RenderBackups();
-                set(ID_STATUS, L"检查完成: " + vm_.backups[static_cast<size_t>(idx)].fileName);
+                set(ID_STATUS, sysclean::i18n::Text(L"检查完成: ") + vm_.backups[static_cast<size_t>(idx)].fileName);
             } else {
-                set(ID_STATUS, L"检查失败: " + (*err));
-                info(L"检查备份失败：\n" + (*err));
+                set(ID_STATUS, sysclean::i18n::Text(L"检查失败: ") + (*err));
+                info(sysclean::i18n::Text(L"检查备份失败：\n") + (*err));
             }
         });
     }
 
     void OpenBackupDirAction() {
-        if (smoke_) { set(ID_STATUS, L"冒烟模式：已模拟打开备份目录"); return; }
+        if (smoke_) { set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式：已模拟打开备份目录")); return; }
         if (vm_.selectedBackupIdx >= 0 && vm_.selectedBackupIdx < static_cast<int>(vm_.backups.size())) {
             std::wstring param = L"/select,\"" + vm_.backups[static_cast<size_t>(vm_.selectedBackupIdx)].filePath + L"\"";
             ShellExecuteW(hwnd, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOWNORMAL);
         } else if (!backupDir_.empty()) {
             ShellExecuteW(hwnd, L"open", backupDir_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
-        set(ID_STATUS, L"已打开备份目录");
+        set(ID_STATUS, sysclean::i18n::Text(L"已打开备份目录"));
     }
 
     bool ShowImportConfirmOnUiThread(const BackupImportConfirmRequest* req) {
         if (!req || !req->info) return false;
         const auto& b = *req->info;
         if (req->requiresUnknownOriginConfirm) {
-            std::wstring msg = L"【二次安全确认 — 未知来源备份】\n\n";
-            msg += L"文件: " + b.fileName + L"\n";
-            msg += L"SHA-256: " + (b.sha256Hex.empty() ? L"未知" : b.sha256Hex) + L"\n\n";
+            std::wstring msg = sysclean::i18n::Text(L"【二次安全确认 — 未知来源备份】\n\n");
+            msg += sysclean::i18n::Text(L"文件: ") + b.fileName + L"\n";
+            msg += L"SHA-256: " + (b.sha256Hex.empty() ? sysclean::i18n::Text(L"未知") : b.sha256Hex) + L"\n\n";
             if (!req->warning.empty()) msg += req->warning + L"\n\n";
-            msg += L"此文件的 SHA-256 摘要未出现在 SysClean 操作历史中，无法确认来源可靠性。\n";
-            msg += L"仍要继续导入（并先创建新的回滚备份）吗？";
-            return MessageBoxW(hwnd, msg.c_str(), L"SysClean — 未知来源备份二次确认",
+            msg += sysclean::i18n::Text(L"此文件的 SHA-256 摘要未出现在 SysClean 操作历史中，无法确认来源可靠性。\n");
+            msg += sysclean::i18n::Text(L"仍要继续导入（并先创建新的回滚备份）吗？");
+            return sysclean::i18n::LocalizedMessageBox(hwnd, msg.c_str(), sysclean::i18n::Text(L"SysClean — 未知来源备份二次确认"),
                                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
         }
-        std::wstring msg = L"【确认安全导入注册表备份】\n\n";
-        msg += L"文件: " + b.fileName + L"\n";
-        msg += L"受影响键数: " + util::FormatCount(b.keyCount) + L"    值数: " + util::FormatCount(b.valueCount) + L"\n";
-        msg += L"来源状态: " + HistoryViewModel::FormatBackupStatus(b) + L"\n\n";
+        std::wstring msg = sysclean::i18n::Text(L"【确认安全导入注册表备份】\n\n");
+        msg += sysclean::i18n::Text(L"文件: ") + b.fileName + L"\n";
+        msg += sysclean::i18n::Text(L"受影响键数: ") + util::FormatCount(b.keyCount) + sysclean::i18n::Text(L"    值数: ") + util::FormatCount(b.valueCount) + L"\n";
+        msg += sysclean::i18n::Text(L"来源状态: ") + HistoryViewModel::FormatBackupStatus(b) + L"\n\n";
         if (!req->summary.empty()) msg += req->summary + L"\n\n";
-        if (!req->warning.empty()) msg += L"警告: " + req->warning + L"\n\n";
-        msg += L"导入前 SysClean 会强制生成当前注册表状态的回滚备份。\n是否继续？";
-        return MessageBoxW(hwnd, msg.c_str(), L"SysClean — 确认导入备份",
+        if (!req->warning.empty()) msg += sysclean::i18n::Text(L"警告: ") + req->warning + L"\n\n";
+        msg += sysclean::i18n::Text(L"导入前 SysClean 会强制生成当前注册表状态的回滚备份。\n是否继续？");
+        return sysclean::i18n::LocalizedMessageBox(hwnd, msg.c_str(), sysclean::i18n::Text(L"SysClean — 确认导入备份"),
                            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
     }
 
@@ -915,18 +910,18 @@ private:
         if (vm_.selectedBackupIdx < 0 || vm_.selectedBackupIdx >= static_cast<int>(vm_.backups.size())) return;
         const auto& sel = vm_.backups[static_cast<size_t>(vm_.selectedBackupIdx)];
         if (!HistoryViewModel::CanImportBackup(sel)) {
-            info(L"该备份未通过安全校验，禁止导入：\n" + HistoryViewModel::BuildBackupOriginHint(sel));
+            info(sysclean::i18n::Text(L"该备份未通过安全校验，禁止导入：\n") + HistoryViewModel::BuildBackupOriginHint(sel));
             return;
         }
         if (smoke_) {
-            set(ID_STATUS, L"冒烟模式：不执行真实注册表导入");
+            set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式：不执行真实注册表导入"));
             return;
         }
         if (busy()) return;
         std::wstring path = sel.filePath;
         std::wstring name = sel.fileName;
         SetActionsEnabled(false);
-        set(ID_STATUS, L"正在校验并等待确认导入: " + name);
+        set(ID_STATUS, sysclean::i18n::Text(L"正在校验并等待确认导入: ") + name);
         auto resOut = std::make_shared<BackupImportResult>();
         auto uiConfirm = [this](const BackupImportConfirmRequest& req) -> bool {
             if (cancel.load() || !IsWindow(hwnd)) return false;
@@ -944,17 +939,17 @@ private:
                                 L"已处理键数=" + util::FormatCount(resOut->keysProcessed) +
                                 L", 跳过值数=" + util::FormatCount(resOut->valuesSkipped),
                                 resOut->rollbackBackupFile);
-                set(ID_BKP_RESULT_HINT, L"回滚备份: " + resOut->rollbackBackupFile);
-                set(ID_STATUS, L"导入成功，已生成回滚备份。");
+                set(ID_BKP_RESULT_HINT, sysclean::i18n::Text(L"回滚备份: ") + resOut->rollbackBackupFile);
+                set(ID_STATUS, sysclean::i18n::Text(L"导入成功，已生成回滚备份。"));
                 info(text);
                 ReloadBackupsAsync();
             } else if (resOut->cancelled) {
-                set(ID_BKP_RESULT_HINT, L"已取消导入");
-                set(ID_STATUS, L"已取消导入: " + name);
+                set(ID_BKP_RESULT_HINT, sysclean::i18n::Text(L"已取消导入"));
+                set(ID_STATUS, sysclean::i18n::Text(L"已取消导入: ") + name);
             } else {
                 RecordOperation(L"导入备份", path, L"失败", 0, 0, 0, resOut->error, resOut->rollbackBackupFile);
-                set(ID_BKP_RESULT_HINT, L"导入失败");
-                set(ID_STATUS, L"导入失败: " + resOut->error);
+                set(ID_BKP_RESULT_HINT, sysclean::i18n::Text(L"导入失败"));
+                set(ID_STATUS, sysclean::i18n::Text(L"导入失败: ") + resOut->error);
                 info(text);
             }
         });
@@ -963,13 +958,13 @@ private:
     void DeleteSelectedBackupAction() {
         if (vm_.selectedBackupIdx < 0 || vm_.selectedBackupIdx >= static_cast<int>(vm_.backups.size())) return;
         const auto& sel = vm_.backups[static_cast<size_t>(vm_.selectedBackupIdx)];
-        if (smoke_) { set(ID_STATUS, L"冒烟模式：不删除真实备份文件"); return; }
+        if (smoke_) { set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式：不删除真实备份文件")); return; }
         if (busy()) return;
-        if (!confirm(L"确定要永久删除备份文件吗？\n\n" + sel.filePath + L"\n\n删除后无法通过此备份回滚。")) return;
+        if (!confirm(sysclean::i18n::Text(L"确定要永久删除备份文件吗？\n\n") + sel.filePath + sysclean::i18n::Text(L"\n\n删除后无法通过此备份回滚。"))) return;
         std::wstring path = sel.filePath;
         std::wstring name = sel.fileName;
         SetActionsEnabled(false);
-        set(ID_STATUS, L"正在删除备份...");
+        set(ID_STATUS, sysclean::i18n::Text(L"正在删除备份..."));
         auto err = std::make_shared<std::wstring>();
         auto ok = std::make_shared<bool>(false);
         async([path, err, ok] {
@@ -979,12 +974,12 @@ private:
             SetActionsEnabled(true);
             if (*ok) {
                 RecordOperation(L"删除备份", path, L"成功", 1, 0, 0, L"用户确认删除注册表备份");
-                set(ID_STATUS, L"已删除备份: " + name);
+                set(ID_STATUS, sysclean::i18n::Text(L"已删除备份: ") + name);
                 ReloadBackupsAsync();
             } else {
                 RecordOperation(L"删除备份", path, L"失败", 0, 0, 0, *err);
-                set(ID_STATUS, L"删除备份失败: " + (*err));
-                info(L"删除备份失败：\n" + (*err));
+                set(ID_STATUS, sysclean::i18n::Text(L"删除备份失败: ") + (*err));
+                info(sysclean::i18n::Text(L"删除备份失败：\n") + (*err));
             }
         });
     }
@@ -1001,7 +996,7 @@ void ShowHistory(HWND parent, bool dark, bool smoke) {
         ~Guard() { flag.store(false); }
     } guard{sOpen};
     HistoryWindow wnd(smoke);
-    wnd.show(parent, dark, L"SysClean — 操作历史与注册表备份", 980, 680, smoke);
+    wnd.show(parent, dark, sysclean::i18n::Text(L"SysClean — 操作历史与注册表备份"), 980, 680, smoke);
 }
 
 bool TestHistoryUI(std::string& error) {

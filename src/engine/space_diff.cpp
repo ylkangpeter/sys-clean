@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "sysclean/space_diff.hpp"
 #include "sysclean/wsl_manager.hpp"
 #include "engine/win_utils.hpp"
@@ -697,7 +698,7 @@ SpaceSnapshot CaptureSpaceSnapshot(
         sp.dirsScanned = dirsScanned.load(std::memory_order_relaxed);
         sp.filesScanned = filesScanned.load(std::memory_order_relaxed);
         sp.bytesScanned = snap.nodes[0].totalBytes;
-        sp.currentDir = cancelFlag.load() ? L"快照扫描已取消" : L"快照扫描完成";
+        sp.currentDir = cancelFlag.load() ? sysclean::i18n::Text(L"快照扫描已取消") : sysclean::i18n::Text(L"快照扫描完成");
         onProgress(sp);
     }
     return snap;
@@ -708,11 +709,11 @@ SpaceSnapshot CaptureSpaceSnapshot(
 bool SaveSpaceSnapshot(SpaceSnapshot& snap, const std::wstring& snapshotDir, std::wstring& outError) {
     outError.clear();
     if (snap.nodes.empty()) {
-        outError = L"空快照无法保存";
+        outError = sysclean::i18n::Text(L"空快照无法保存");
         return false;
     }
     if (!EnsureDirRecursive(snapshotDir)) {
-        outError = L"无法创建快照目录: " + snapshotDir;
+        outError = sysclean::i18n::Text(L"无法创建快照目录: ") + snapshotDir;
         return false;
     }
 
@@ -722,7 +723,7 @@ bool SaveSpaceSnapshot(SpaceSnapshot& snap, const std::wstring& snapshotDir, std
     HANDLE hFile = CreateFileW(
         ToLongPath(fullPath).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) {
-        outError = L"无法写入快照文件: " + fullPath;
+        outError = sysclean::i18n::Text(L"无法写入快照文件: ") + fullPath;
         return false;
     }
 
@@ -746,7 +747,7 @@ bool SaveSpaceSnapshot(SpaceSnapshot& snap, const std::wstring& snapshotDir, std
 
     if (!ok) {
         DeleteFileW(ToLongPath(fullPath).c_str());
-        outError = L"写入快照数据失败";
+        outError = sysclean::i18n::Text(L"写入快照数据失败");
         return false;
     }
     snap.filePath = fullPath;
@@ -760,7 +761,7 @@ bool LoadSpaceSnapshot(const std::wstring& filePath, SpaceSnapshot& outSnap, std
     HANDLE hFile = CreateFileW(
         ToLongPath(filePath).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) {
-        outError = L"无法打开快照文件: " + filePath;
+        outError = sysclean::i18n::Text(L"无法打开快照文件: ") + filePath;
         return false;
     }
 
@@ -768,7 +769,7 @@ bool LoadSpaceSnapshot(const std::wstring& filePath, SpaceSnapshot& outSnap, std
     if (!ReadAll(hFile, &hdr, sizeof(hdr)) || hdr.magic != kSnapMagic || hdr.version != kSnapVersion ||
         hdr.nodeCount == 0 || hdr.nodeCount > 5000000 || hdr.stringPoolBytes > 256ULL * 1024 * 1024) {
         CloseHandle(hFile);
-        outError = L"快照文件格式无效或版本不兼容";
+        outError = sysclean::i18n::Text(L"快照文件格式无效或版本不兼容");
         return false;
     }
 
@@ -782,7 +783,7 @@ bool LoadSpaceSnapshot(const std::wstring& filePath, SpaceSnapshot& outSnap, std
 
     if (!ok) {
         outSnap = {};
-        outError = L"读取快照数据损坏";
+        outError = sysclean::i18n::Text(L"读取快照数据损坏");
         return false;
     }
 

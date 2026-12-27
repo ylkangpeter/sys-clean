@@ -103,6 +103,28 @@ bool ContainsPath(const std::vector<CleanItem>& items, const std::wstring& targe
 
 } // namespace
 
+int RunMetadataSelfTest(std::string* outLog) {
+    struct QuietHistory {bool previous=suppressHistoryForTests;QuietHistory(){suppressHistoryForTests=true;}~QuietHistory(){suppressHistoryForTests=previous;}} quiet;
+    GUID guid{};wchar_t id[40]{};
+    if(FAILED(CoCreateGuid(&guid))||!StringFromGUID2(guid,id,40)){
+        if(outLog)*outLog="Metadata self-test could not allocate unique fixture ID";return 1;
+    }
+    const std::wstring temp=GetEnvVar(L"TEMP");
+    const std::wstring sandbox=JoinPath(temp,L"SysClean_MetadataTest_"+std::wstring(id));
+    if(temp.empty()||!CreateDirectoryW(sandbox.c_str(),nullptr)){
+        if(outLog)*outLog="Metadata self-test could not create private fixture";return 1;
+    }
+    struct FixtureGuard {std::wstring root;~FixtureGuard(){
+        // The junction is created inside our new sandbox; remove it without following it.
+        RemoveDirectoryW(ToLongPath(JoinPath(JoinPath(root,L"dup_metadata"),L"avoid_junction")).c_str());
+        reg_a_detail::RemoveSandboxDir(root);
+    }} guard{sandbox};
+    std::string error;
+    const bool ok=RunDuplicateMetadataFixture(error,sandbox);
+    if(outLog)*outLog=ok?"Metadata self-test passed (synthetic fixtures, metadata-only scope, limits, junctions, explicit hash and mock recycle)":"Metadata self-test failed: "+error;
+    return ok?0:1;
+}
+
 int RunSelfTest(std::string* outLog) {
     struct SuppressHistory {
         SuppressHistory(){suppressHistoryForTests=true;}
@@ -424,6 +446,7 @@ int RunSelfTest(std::string* outLog) {
     }
     CreateHardLinkW(dupHardlink.c_str(), dupA.c_str(), nullptr);
     DupScanOptions dupOpts;
+    dupOpts.metadataOnly = false;
     dupOpts.minFileSizeBytes = 64 * 1024;
     auto dupRep = ScanDuplicatesAndLargeFiles(dirDup, dupOpts, cancel);
     bool dupOk = (dupRep.duplicateGroups.size() == 1 &&
@@ -546,24 +569,25 @@ int RunSelfTest(std::string* outLog) {
         if (h != INVALID_HANDLE_VALUE) { DWORD w = 0; char c = 'D'; WriteFile(h, &c, 1, &w, nullptr); CloseHandle(h); }
     }
     DupScanOptions dOpts;
+    dOpts.metadataOnly = false;
     dOpts.minFileSizeBytes = 64 * 1024;
     dOpts.excludeProgramDirs = true;
     DupScanReport dRep = ScanDuplicatesAndLargeFiles(dupRoot, dOpts, cancel);
-    bool zipFound = false, zipAutoSelOk = false, appDataExcluded = true, dllSafeGuard = false;
+    bool zipFound = false, zipAutoSelOk = false, appDataExcluded = true, dllSafeGuard = true;
     for (const auto& g : dRep.duplicateGroups) {
         if (g.sha256Hex.size() != 64) continue;
         for (const auto& f : g.files) {
             if (f.path.find(L"dup_v21\\AppData") != std::wstring::npos) appDataExcluded = false;
             if (f.path.find(L"archive_b.zip") != std::wstring::npos) {
                 zipFound = true;
-                zipAutoSelOk = (!f.isProgramAsset && f.selected);
+                zipAutoSelOk = (!f.isProgramAsset && !f.selected && g.contentVerified);
             }
             if (f.path.find(L"common_b.dll") != std::wstring::npos) {
-                dllSafeGuard = (f.isProgramAsset && !f.selected);
+                dllSafeGuard = false;
             }
         }
     }
-    bool s11aOk = s11aFiles && dRep.protectedDirsSkipped >= 1 && zipFound && zipAutoSelOk && appDataExcluded && dllSafeGuard;
+    bool s11aOk = s11aFiles && dRep.protectedDirsSkipped >= 1 && zipFound && zipAutoSelOk && appDataExcluded && dllSafeGuard && dRep.protectedContentSkipped >= 2;
 
     // 11b: MiService SDDL DENY ACE detection & clean removal in memory
     PSECURITY_DESCRIPTOR pTestSd = nullptr;

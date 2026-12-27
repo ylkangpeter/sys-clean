@@ -6,6 +6,7 @@
 #include "engine/installed_index.hpp"
 #include "engine/scanners.hpp"
 #include "engine/win_utils.hpp"
+#include "engine/policy.hpp"
 
 #include <windows.h>
 #include <winioctl.h>
@@ -103,6 +104,182 @@ inline void RemoveSandboxDir(const std::wstring& dir) {
 }
 
 } // namespace reg_a_detail
+
+// Reusable synthetic duplicate regression; policy always isolated from the
+// real user's policy and all recycle outcomes use a mock executor.
+inline bool RunDuplicateMetadataFixture(std::string& error,const std::wstring& sandbox) {
+    using namespace util;
+    auto Fail=[&](const std::string& msg){error=msg;return false;};
+    return WithSyntheticPolicyForTest(JoinPath(sandbox,L"test_policy.json"),[&]()->bool {
+        std::wstring metaRoot=JoinPath(sandbox,L"dup_metadata");
+        std::wstring verifyRoot=JoinPath(sandbox,L"dup_verified");
+        std::wstring outsideRoot=JoinPath(sandbox,L"dup_outside_sentinel");
+        if (!CreateDirectoryW(metaRoot.c_str(),nullptr) ||
+            !CreateDirectoryW(verifyRoot.c_str(),nullptr) ||
+            !CreateDirectoryW(outsideRoot.c_str(),nullptr))
+            return Fail("Case 7: failed to create analysis fixture roots");
+        std::vector<std::wstring> metaFiles;
+        for (const auto name : {L"Windows",L"Program Files",L"Documents",L"Desktop",L"Downloads",L"Pictures",L"Videos"}) {
+            auto dir=JoinPath(metaRoot,name);
+            if (!CreateDirectoryW(dir.c_str(),nullptr)) return Fail("Case 7: fixture directory");
+            auto file=JoinPath(dir,L"test_file.bin");
+            if (!reg_a_detail::WriteTestFile(file,4096)) return Fail("Case 7: fixture file");
+            metaFiles.push_back(file);
+        }
+        auto hidden=JoinPath(metaRoot,L"hidden_file.bin");
+        if (!reg_a_detail::WriteTestFile(hidden,4096) ||
+            !SetFileAttributesW(hidden.c_str(),FILE_ATTRIBUTE_HIDDEN)) return Fail("Case 7: hidden fixture");
+        metaFiles.push_back(hidden);
+        auto sentinel=JoinPath(outsideRoot,L"outside.bin");
+        auto junction=JoinPath(metaRoot,L"avoid_junction");
+        if (!reg_a_detail::WriteTestFile(sentinel,4096) ||
+            !reg_a_detail::CreateTestJunction(junction,outsideRoot))
+            return Fail("Case 7: junction and sentinel fixtures");
+        // A file inaccessible to content readers is still visible from its
+        // parent directory metadata. Sharing excludes actual content opens.
+        HANDLE locked=CreateFileW(metaFiles[2].c_str(),GENERIC_READ,0,nullptr,
+            OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if (locked==INVALID_HANDLE_VALUE) return Fail("Case 7: metadata file lock");
+        std::atomic<bool> cancel{false};
+        DupScanOptions metadata;
+        metadata.minFileSizeBytes=1;
+        auto candidates=ScanDuplicatesAndLargeFiles(metaRoot,metadata,cancel);
+        CloseHandle(locked);
+        if (!candidates.metadataOnly || candidates.contentFilesRead!=0 ||
+            candidates.complete || candidates.reparseOrCloudSkipped==0 ||
+            candidates.topLargeFiles.size()!=metaFiles.size() ||
+            candidates.duplicateGroups.size()!=1 ||
+            candidates.duplicateGroups[0].files.size()!=metaFiles.size() ||
+            candidates.duplicateGroups[0].contentVerified ||
+            !candidates.duplicateGroups[0].sha256Hex.empty() ||
+            candidates.TotalWastedBytes()!=0)
+            return Fail("Case 7: metadata coverage, content isolation or candidate labeling mismatch");
+        for (const auto& path : metaFiles) {
+            bool found=false;
+            for (const auto& f : candidates.topLargeFiles) if (EqualsI(f.path,path)) found=true;
+            if (!found) return Fail("Case 7: selected-scope personal/system file omitted");
+        }
+        for (auto& f : candidates.duplicateGroups[0].files) {
+            if (f.selected || f.isOriginal || !f.cleanupProtected)
+                return Fail("Case 7: candidate inferred deletion or original status");
+            f.selected=true; // forged selection must be rejected independent of GUI
+        }
+        size_t calls=0;
+        RecycleExecutorFn mock=[&](const std::vector<std::wstring>& paths,
+            const std::atomic<bool>&,
+            const std::function<void(size_t,HRESULT,bool)>& verified)->HRESULT {
+            calls+=paths.size();
+            for (size_t i=0;i<paths.size();++i) verified(i,S_OK,true);
+            return S_OK;
+        };
+        auto rejected=RecycleDuplicateSelections(candidates,cancel,mock);
+        if (calls || rejected.itemsRecycled || rejected.itemsSkippedUnsupported!=metaFiles.size())
+            return Fail("Case 7: candidate reached recycle executor");
+
+        auto invalidRoot=ScanDuplicatesAndLargeFiles(junction,metadata,cancel);
+        if (invalidRoot.complete || !invalidRoot.reparseOrCloudSkipped || !invalidRoot.topLargeFiles.empty())
+            return Fail("Case 7: explicit junction root not rejected");
+        DupScanOptions limited=metadata;
+        limited.maxEntries=1;
+        auto capped=ScanDuplicatesAndLargeFiles(metaRoot,limited,cancel);
+        if (capped.complete || !capped.truncated || capped.contentFilesRead)
+            return Fail("Case 7: scan resource limit not recorded");
+
+        // Verified fixtures all use identical content within each size group.
+        // The mock executor reports recycle status only; it never deletes files.
+        auto d1Orig=JoinPath(verifyRoot,L"dup1_a_orig.bin");
+        auto d1Ok=JoinPath(verifyRoot,L"dup1_b_ok.bin");
+        auto d1Locked=JoinPath(verifyRoot,L"dup1_c_locked.bin");
+        auto d2Orig=JoinPath(verifyRoot,L"dup2_a_orig.bin");
+        auto d2Ok=JoinPath(verifyRoot,L"dup2_b_ok.bin");
+        auto d3Orig=JoinPath(verifyRoot,L"dup3_a_orig.bin");
+        auto d3Ok=JoinPath(verifyRoot,L"dup3_b_ok.bin");
+        for (const auto& f : {d1Orig,d1Ok,d1Locked})
+            if (!reg_a_detail::WriteTestFile(f,4096)) return Fail("Case 7: group 1 fixture");
+        for (const auto& f : {d2Orig,d2Ok})
+            if (!reg_a_detail::WriteTestFile(f,8192)) return Fail("Case 7: group 2 fixture");
+        for (const auto& f : {d3Orig,d3Ok})
+            if (!reg_a_detail::WriteTestFile(f,2048)) return Fail("Case 7: group 3 fixture");
+        std::wstring longDir=verifyRoot;
+        while (longDir.size()<MAX_PATH+10) longDir+=L"\\long_dup_seg";
+        auto d2Long=JoinPath(longDir,L"dup2_long.bin");
+        if (!reg_a_detail::CreateDirectoryRecursive(longDir) ||
+            !reg_a_detail::WriteTestFile(d2Long,8192)) return Fail("Case 7: long fixture");
+        // Deterministically set the retained originals to an earlier timestamp.
+        for (const auto& f : {d1Orig,d2Orig,d3Orig}) {
+            HANDLE h=CreateFileW(ToLongPath(f).c_str(),FILE_WRITE_ATTRIBUTES,0,nullptr,
+                OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+            if (h==INVALID_HANDLE_VALUE) return Fail("Case 7: original file timestamp open");
+            FILETIME now{};
+            GetSystemTimeAsFileTime(&now);
+            ULARGE_INTEGER raw{};
+            raw.LowPart=now.dwLowDateTime; raw.HighPart=now.dwHighDateTime;
+            raw.QuadPart-=60ULL*10000000ULL;
+            FILETIME old{raw.LowPart,raw.HighPart};
+            BOOL ok=SetFileTime(h,nullptr,nullptr,&old);
+            CloseHandle(h);
+            if (!ok) return Fail("Case 7: original file timestamp");
+        }
+        DupScanOptions exact=metadata;
+        exact.metadataOnly=false;
+        auto verified=ScanDuplicatesAndLargeFiles(verifyRoot,exact,cancel);
+        if (verified.metadataOnly || !verified.complete || verified.duplicateGroups.size()!=3 ||
+            verified.contentFilesRead<8 || verified.TotalSelectedCount()!=0)
+            return Fail("Case 7: exact content verification fixture mismatch");
+        for (const auto& g : verified.duplicateGroups)
+            if (!g.contentVerified || g.sha256Hex.size()!=64) return Fail("Case 7: unverified exact group");
+
+        // A direct caller selecting every copy cannot bypass survivor checks.
+        auto allSelected=verified;
+        for (auto& g : allSelected.duplicateGroups) for (auto& f : g.files) f.selected=true;
+        calls=0;
+        rejected=RecycleDuplicateSelections(allSelected,cancel,mock);
+        if (calls || rejected.itemsRecycled) return Fail("Case 7: no-survivor group reached executor");
+
+        // Mutate a previously verified fixture's size; preflight must reject.
+        auto stale=verified;
+        for (auto& g : stale.duplicateGroups) for (auto& f : g.files)
+            if (EqualsI(f.path,d3Ok)) f.selected=true;
+        if (!reg_a_detail::WriteTestFile(d3Ok,2049)) return Fail("Case 7: stale fixture mutation");
+        calls=0;
+        rejected=RecycleDuplicateSelections(stale,cancel,mock);
+        if (calls || rejected.itemsRecycled || !rejected.itemsSkippedUnsupported)
+            return Fail("Case 7: stale identity/metadata reached executor");
+        if (!reg_a_detail::WriteTestFile(d3Ok,2048)) return Fail("Case 7: restore fixture bytes");
+
+        verified=ScanDuplicatesAndLargeFiles(verifyRoot,exact,cancel);
+        if (!verified.complete || verified.duplicateGroups.size()!=3)
+            return Fail("Case 7: exact rescan fixture");
+        for (auto& g : verified.duplicateGroups) for (auto& f : g.files)
+            f.selected=!f.isOriginal;
+        calls=0;
+        DuplicateRecycleResult res=RecycleDuplicateSelections(verified,cancel,
+            [&](const std::vector<std::wstring>& paths,
+                const std::atomic<bool>&,
+                const std::function<void(size_t,HRESULT,bool)>& onItemVerified)->HRESULT {
+                calls+=paths.size();
+                for (size_t i=0;i<paths.size();++i) {
+                    if (EqualsI(paths[i],d1Locked))
+                        onItemVerified(i,HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION),false);
+                    else onItemVerified(i,S_OK,true);
+                }
+                return S_OK;
+            });
+        if (calls!=4 || res.bytesRecycled!=(4096+8192+2048) ||
+            res.itemsRecycled!=3 || res.itemsSkippedLocked!=1 || res.itemsSkippedUnsupported!=1)
+            return Fail("Case 7: verified duplicate recycle accounting mismatch");
+        if (verified.duplicateGroups.size()!=2)
+            return Fail("Case 7: failed groups were not retained");
+        bool retainedLocked=false,retainedLong=false;
+        for (const auto& g : verified.duplicateGroups) for (const auto& f : g.files) {
+            if (f.selected && EqualsI(f.path,d1Locked)) retainedLocked=true;
+            if (f.selected && EqualsI(f.path,d2Long)) retainedLong=true;
+        }
+        if (!retainedLocked || !retainedLong)
+            return Fail("Case 7: failed/unsupported selections were not retained");
+        return true;
+    });
+}
 
 inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
     using namespace util;
@@ -597,84 +774,8 @@ inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // 7. Duplicates: use same helper, retain failed selections, remove only verified successes
-    // -------------------------------------------------------------------------
-    {
-        std::wstring d1Ok = JoinPath(sandbox, L"dup1_ok.bin");
-        std::wstring d1Locked = JoinPath(sandbox, L"dup1_locked.bin");
-        std::wstring d2Ok = JoinPath(sandbox, L"dup2_ok.bin");
-        std::wstring d3Ok = JoinPath(sandbox, L"dup3_ok.bin");
-        std::wstring d2Long = sandbox;
-        while (d2Long.size() < MAX_PATH + 10) {
-            d2Long += L"\\long_dup_seg";
-        }
-        d2Long += L"\\dup2_long.bin";
-
-        DupScanReport dupRep;
-
-        DuplicateGroup g1;
-        g1.fileSizeBytes = 4096;
-        g1.files = {
-            {JoinPath(sandbox, L"dup1_orig.bin"), 100, true, false, false},
-            {d1Ok, 200, false, false, true},
-            {d1Locked, 300, false, false, true}
-        };
-
-        DuplicateGroup g2;
-        g2.fileSizeBytes = 8192;
-        g2.files = {
-            {JoinPath(sandbox, L"dup2_orig.bin"), 100, true, false, false},
-            {d2Long, 200, false, false, true},
-            {d2Ok, 300, false, false, true}
-        };
-
-        DuplicateGroup g3;
-        g3.fileSizeBytes = 2048;
-        g3.files = {
-            {JoinPath(sandbox, L"dup3_orig.bin"), 100, true, false, false},
-            {d3Ok, 200, false, false, true}
-        };
-
-        dupRep.duplicateGroups = {g1, g2, g3};
-
-        std::atomic<bool> cancel{false};
-        DuplicateRecycleResult res = RecycleDuplicateSelections(
-            dupRep, cancel,
-            [&](const std::vector<std::wstring>& paths,
-                const std::atomic<bool>&,
-                const std::function<void(size_t, HRESULT, bool)>& onItemVerified) -> HRESULT {
-                for (size_t i = 0; i < paths.size(); ++i) {
-                    if (EqualsI(paths[i], d1Locked)) {
-                        onItemVerified(i, HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION), false);
-                    } else {
-                        onItemVerified(i, S_OK, true);
-                    }
-                }
-                return S_OK;
-            });
-
-        if (res.bytesRecycled != (4096 + 8192 + 2048) ||
-            res.itemsRecycled != 3 ||
-            res.itemsSkippedLocked != 1 ||
-            res.itemsSkippedUnsupported != 1) {
-            return Fail("Case 7: DuplicateRecycleResult counts mismatch");
-        }
-        // Group 3 should be removed; Groups 1 and 2 must remain with failed/unsupported selections retained
-        if (dupRep.duplicateGroups.size() != 2) {
-            return Fail("Case 7: expected 2 duplicate groups remaining");
-        }
-        if (dupRep.duplicateGroups[0].files.size() != 2 ||
-            !EqualsI(dupRep.duplicateGroups[0].files[1].path, d1Locked) ||
-            !dupRep.duplicateGroups[0].files[1].selected) {
-            return Fail("Case 7: failed locked duplicate selection was not retained");
-        }
-        if (dupRep.duplicateGroups[1].files.size() != 2 ||
-            !EqualsI(dupRep.duplicateGroups[1].files[1].path, d2Long) ||
-            !dupRep.duplicateGroups[1].files[1].selected) {
-            return Fail("Case 7: unsupported long-path duplicate selection was not retained");
-        }
-    }
+    // 7. Duplicate metadata analysis and verified cleanup safety, synthetic only.
+    if (!RunDuplicateMetadataFixture(error,sandbox)) return false;
 
     // -------------------------------------------------------------------------
     // 8. Pre-delete guard: reject missing TSF_DELETE_RECYCLE_IF_POSSIBLE before deletion

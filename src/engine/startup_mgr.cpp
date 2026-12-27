@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "sysclean/startup_mgr.hpp"
 #include "sysclean/security_audit.hpp"
 #include "engine/scanners.hpp"
@@ -62,7 +63,7 @@ bool WriteStartupApprovedEnabled(HKEY root, const std::wstring& approvedKey, con
     HKeyGuard hKey;
     LSTATUS st = RegCreateKeyExW(root, approvedKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr);
     if (st != ERROR_SUCCESS) {
-        outError = L"无法写入 StartupApproved 注册表键，错误码 " + std::to_wstring(st);
+        outError = sysclean::i18n::Text(L"无法写入 StartupApproved 注册表键，错误码 ") + std::to_wstring(st);
         return false;
     }
     BYTE data[12] = {};
@@ -77,7 +78,7 @@ bool WriteStartupApprovedEnabled(HKEY root, const std::wstring& approvedKey, con
     }
     st = RegSetValueExW(hKey, valueName.c_str(), 0, REG_BINARY, data, sizeof(data));
     if (st != ERROR_SUCCESS) {
-        outError = L"更新启动项状态失败，错误码 " + std::to_wstring(st);
+        outError = sysclean::i18n::Text(L"更新启动项状态失败，错误码 ") + std::to_wstring(st);
         return false;
     }
     return true;
@@ -408,7 +409,7 @@ void ScanContextMenuRoot(const std::wstring& rootSubKey, const std::wstring& lab
         item.isDisabled = disabled;
         item.selected = isDead;
         item.targetDetail = isDead
-                                ? (L"死链 DLL（右键菜单卡顿元凶）: " + expandedDll)
+                                ? (sysclean::i18n::Text(L"死链 DLL（右键菜单卡顿元凶）: ") + expandedDll)
                                 : (expandedDll.empty() ? clsid : expandedDll);
         out.push_back(std::move(item));
     }
@@ -421,10 +422,10 @@ void ScanPathEnvHive(HKEY root, const wchar_t* hiveLabel, const std::wstring& su
     for (const auto& d : res.removedDeadEntries) {
         RegistryDoctorItem it;
         it.kind = DoctorItemKind::PathDeadOrDuplicate;
-        it.title = std::wstring(hiveLabel) + L" PATH 死路径";
+        it.title = std::wstring(hiveLabel) + sysclean::i18n::Text(L" PATH 死路径");
         it.regPath = std::wstring(hiveLabel) + L"\\" + subKey;
         it.valueName = L"Path";
-        it.targetDetail = L"目录已不存在: " + d;
+        it.targetDetail = sysclean::i18n::Text(L"目录已不存在: ") + d;
         it.isDead = true;
         it.selected = true;
         out.push_back(std::move(it));
@@ -432,10 +433,10 @@ void ScanPathEnvHive(HKEY root, const wchar_t* hiveLabel, const std::wstring& su
     for (const auto& dup : res.removedDuplicateEntries) {
         RegistryDoctorItem it;
         it.kind = DoctorItemKind::PathDeadOrDuplicate;
-        it.title = std::wstring(hiveLabel) + L" PATH 重复路径";
+        it.title = std::wstring(hiveLabel) + sysclean::i18n::Text(L" PATH 重复路径");
         it.regPath = std::wstring(hiveLabel) + L"\\" + subKey;
         it.valueName = L"Path";
-        it.targetDetail = L"重复条目: " + dup;
+        it.targetDetail = sysclean::i18n::Text(L"重复条目: ") + dup;
         it.isDuplicate = true;
         it.selected = true;
         out.push_back(std::move(it));
@@ -471,10 +472,10 @@ void ScanFirewallDeadRules(const std::atomic<bool>& cancelFlag, std::vector<Regi
 
         RegistryDoctorItem it;
         it.kind = DoctorItemKind::FirewallDeadRule;
-        it.title = L"防火墙死链规则";
+        it.title = sysclean::i18n::Text(L"防火墙死链规则");
         it.regPath = L"HKLM\\" + fwSub;
         it.valueName.assign(valName, vLen);
-        it.targetDetail = L"目标程序已删除: " + app;
+        it.targetDetail = sysclean::i18n::Text(L"目标程序已删除: ") + app;
         it.isDead = true;
         it.selected = false;
         out.push_back(std::move(it));
@@ -502,9 +503,9 @@ void ScanBrokenFileAssocs(std::vector<RegistryDoctorItem>& out) {
 
         RegistryDoctorItem it;
         it.kind = DoctorItemKind::BrokenFileAssoc;
-        it.title = L"损坏文件关联: " + progId;
+        it.title = sysclean::i18n::Text(L"损坏文件关联: ") + progId;
         it.regPath = L"HKCU\\Software\\Classes\\" + progId;
-        it.targetDetail = L"关联程序已不存在: " + exe;
+        it.targetDetail = sysclean::i18n::Text(L"关联程序已不存在: ") + exe;
         it.isDead = true;
         it.selected = false;
         out.push_back(std::move(it));
@@ -700,7 +701,7 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
         ComGuard com(COINIT_APARTMENTTHREADED);
         ITaskService* svc = nullptr;
         if (FAILED(CoCreateInstance(kClsidTaskScheduler, nullptr, CLSCTX_INPROC_SERVER, kIidTaskService, reinterpret_cast<void**>(&svc))) || !svc) {
-            outError = L"无法连接到 Windows 计划任务服务";
+            outError = sysclean::i18n::Text(L"无法连接到 Windows 计划任务服务");
             return false;
         }
         VARIANT empty;
@@ -720,7 +721,7 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
                         item.enabled = enable;
                         ok = true;
                     } else {
-                        outError = L"修改计划任务状态失败（需要管理员权限）";
+                        outError = sysclean::i18n::Text(L"修改计划任务状态失败（需要管理员权限）");
                     }
                     task->Release();
                 }
@@ -735,7 +736,7 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
     if (item.channel == StartupChannel::ThirdPartyService) {
         SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
         if (!scm) {
-            outError = L"无法打开服务管理器，错误码 " + std::to_wstring(GetLastError());
+            outError = sysclean::i18n::Text(L"无法打开服务管理器，错误码 ") + std::to_wstring(GetLastError());
             return false;
         }
         auto applyStartType = [&](SC_HANDLE hSvc) -> bool {
@@ -743,8 +744,8 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
                                            SERVICE_NO_CHANGE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
             if (!ok) {
                 DWORD err = GetLastError();
-                outError = L"更改服务启动类型失败，错误码 " + std::to_wstring(err) +
-                           (err == ERROR_ACCESS_DENIED ? L"（可能被内核安全驱动如火绒/Sysdiag 拦截）" : L"");
+                outError = sysclean::i18n::Text(L"更改服务启动类型失败，错误码 ") + std::to_wstring(err) +
+                           (err == ERROR_ACCESS_DENIED ? sysclean::i18n::Text(L"（可能被内核安全驱动如火绒/Sysdiag 拦截）") : L"");
                 return false;
             }
             item.enabled = enable;
@@ -762,7 +763,7 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
         DWORD openErr = GetLastError();
         if (openErr != ERROR_ACCESS_DENIED) {
             CloseServiceHandle(scm);
-            outError = L"打开服务配置失败，错误码 " + std::to_wstring(openErr);
+            outError = sysclean::i18n::Text(L"打开服务配置失败，错误码 ") + std::to_wstring(openErr);
             return false;
         }
 
@@ -774,7 +775,7 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
 
         if (isPpl) {
             CloseServiceHandle(scm);
-            outError = L"该服务受 Windows PPL 内核保护（系统/反病毒核心服务），禁止修改启动类型";
+            outError = sysclean::i18n::Text(L"该服务受 Windows PPL 内核保护（系统/反病毒核心服务），禁止修改启动类型");
             return false;
         }
 
@@ -782,25 +783,25 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
         std::wstring winDir = GetWindowsDir() + L"\\";
         if (!svcExe.empty() && StartsWithI(svcExe, winDir)) {
             CloseServiceHandle(scm);
-            outError = L"拒绝修改 Windows 系统目录服务的安全描述符: " + item.valueName;
+            outError = sysclean::i18n::Text(L"拒绝修改 Windows 系统目录服务的安全描述符: ") + item.valueName;
             return false;
         }
 
-        if (DetectGovernanceStatus().IsEnterpriseManaged()) {
+        if (DetectGovernanceStatus().PolicyMutationBlocked()) {
             CloseServiceHandle(scm);
-            outError = L"当前设备处于企业/域/MDM 托管状态，已禁止自动修改服务 DACL 权限";
+            outError = sysclean::i18n::Text(L"当前设备处于企业/域/MDM 托管状态，已禁止自动修改服务 DACL 权限");
             return false;
         }
 
         if (!hasDenyDacl) {
             CloseServiceHandle(scm);
-            outError = L"打开服务配置被拒绝 (ERROR_ACCESS_DENIED / 5)，可能被安全软件自保护驱动（如火绒/Sysdiag）拦截";
+            outError = sysclean::i18n::Text(L"打开服务配置被拒绝 (ERROR_ACCESS_DENIED / 5)，可能被安全软件自保护驱动（如火绒/Sysdiag）拦截");
             return false;
         }
 
         if (!allowClearSelfDefenseDacl) {
             CloseServiceHandle(scm);
-            outError = L"服务 DACL 含厂商防修改拒绝项 (Deny SERVICE_CHANGE_CONFIG)，需确认后移除拒绝项";
+            outError = sysclean::i18n::Text(L"服务 DACL 含厂商防修改拒绝项 (Deny SERVICE_CHANGE_CONFIG)，需确认后移除拒绝项");
             return false;
         }
 
@@ -808,8 +809,8 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
         if (!hDac) {
             DWORD dacErr = GetLastError();
             CloseServiceHandle(scm);
-            outError = L"无法获取服务 WRITE_DAC 权限，错误码 " + std::to_wstring(dacErr) +
-                       L"（可能被安全软件内核驱动拦截）";
+            outError = sysclean::i18n::Text(L"无法获取服务 WRITE_DAC 权限，错误码 ") + std::to_wstring(dacErr) +
+                       sysclean::i18n::Text(L"（可能被安全软件内核驱动拦截）");
             return false;
         }
 
@@ -820,7 +821,7 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
             DWORD qErr = GetLastError();
             CloseServiceHandle(hDac);
             CloseServiceHandle(scm);
-            outError = L"读取服务 DACL 失败，错误码 " + std::to_wstring(qErr);
+            outError = sysclean::i18n::Text(L"读取服务 DACL 失败，错误码 ") + std::to_wstring(qErr);
             return false;
         }
 
@@ -829,7 +830,7 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
         if (!BuildSdWithoutServiceConfigDenyAce(sdBuf.data(), newSd, modified) || !modified) {
             CloseServiceHandle(hDac);
             CloseServiceHandle(scm);
-            outError = L"未能解析或移除服务 DACL 中的拒绝配置项";
+            outError = sysclean::i18n::Text(L"未能解析或移除服务 DACL 中的拒绝配置项");
             return false;
         }
 
@@ -837,8 +838,8 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
             DWORD sErr = GetLastError();
             CloseServiceHandle(hDac);
             CloseServiceHandle(scm);
-            outError = L"写入服务 DACL 失败，错误码 " + std::to_wstring(sErr) +
-                       L"（可能被厂商或安全软件驱动拦截）";
+            outError = sysclean::i18n::Text(L"写入服务 DACL 失败，错误码 ") + std::to_wstring(sErr) +
+                       sysclean::i18n::Text(L"（可能被厂商或安全软件驱动拦截）");
             return false;
         }
         CloseServiceHandle(hDac);
@@ -848,7 +849,7 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
         if (!hSvcRetry) {
             DWORD rErr = GetLastError();
             CloseServiceHandle(scm);
-            outError = L"已移除 DACL 拒绝项，但重新打开服务配置仍失败，错误码 " + std::to_wstring(rErr);
+            outError = sysclean::i18n::Text(L"已移除 DACL 拒绝项，但重新打开服务配置仍失败，错误码 ") + std::to_wstring(rErr);
             return false;
         }
         bool ok = applyStartType(hSvcRetry);
@@ -861,10 +862,10 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
 
 std::vector<RegistryDoctorItem> ScanRegistryDoctor(std::atomic<bool>& cancelFlag) {
     std::vector<RegistryDoctorItem> out;
-    ScanContextMenuRoot(L"*\\shellex\\ContextMenuHandlers", L"文件右键", out);
-    ScanContextMenuRoot(L"Directory\\shellex\\ContextMenuHandlers", L"目录右键", out);
-    ScanContextMenuRoot(L"Directory\\Background\\shellex\\ContextMenuHandlers", L"空白处右键", out);
-    ScanContextMenuRoot(L"Folder\\shellex\\ContextMenuHandlers", L"文件夹右键", out);
+    ScanContextMenuRoot(L"*\\shellex\\ContextMenuHandlers", sysclean::i18n::Text(L"文件右键"), out);
+    ScanContextMenuRoot(L"Directory\\shellex\\ContextMenuHandlers", sysclean::i18n::Text(L"目录右键"), out);
+    ScanContextMenuRoot(L"Directory\\Background\\shellex\\ContextMenuHandlers", sysclean::i18n::Text(L"空白处右键"), out);
+    ScanContextMenuRoot(L"Folder\\shellex\\ContextMenuHandlers", sysclean::i18n::Text(L"文件夹右键"), out);
     ScanPathEnvHive(HKEY_CURRENT_USER, L"HKCU", L"Environment", out);
     ScanPathEnvHive(HKEY_LOCAL_MACHINE, L"HKLM", L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", out);
     if (!cancelFlag.load()) ScanFirewallDeadRules(cancelFlag, out);
@@ -877,20 +878,20 @@ bool ToggleContextMenuHandler(RegistryDoctorItem& item, bool enable, std::wstrin
     HKEY root = nullptr;
     std::wstring sub;
     if (!ParseRegistryPath(item.regPath, root, sub)) {
-        outError = L"无效的注册表路径";
+        outError = sysclean::i18n::Text(L"无效的注册表路径");
         return false;
     }
     HKeyGuard hKey;
     LSTATUS st = RegOpenKeyExW(root, sub.c_str(), 0, KEY_READ | KEY_SET_VALUE, &hKey);
     if (st != ERROR_SUCCESS) {
-        outError = L"无法打开右键菜单注册表键，错误码 " + std::to_wstring(st);
+        outError = sysclean::i18n::Text(L"无法打开右键菜单注册表键，错误码 ") + std::to_wstring(st);
         return false;
     }
     std::wstring newVal = enable ? item.valueName : (L"-" + item.valueName);
     st = RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(newVal.c_str()),
                         static_cast<DWORD>((newVal.size() + 1) * sizeof(wchar_t)));
     if (st != ERROR_SUCCESS) {
-        outError = L"修改右键菜单状态失败，错误码 " + std::to_wstring(st);
+        outError = sysclean::i18n::Text(L"修改右键菜单状态失败，错误码 ") + std::to_wstring(st);
         return false;
     }
     item.isDisabled = !enable;
@@ -1000,8 +1001,8 @@ ScanReport ScanLeftoversForApp(const InstalledAppEntry& app, std::atomic<bool>& 
     RuleResult rule;
     rule.id = "app_uninstall_residue";
     rule.category = CategoryId::InstallLeftovers;
-    rule.name = L"卸载残留: " + app.displayName;
-    rule.description = L"卸载后定向追踪到的目录与注册表配置尾巴";
+    rule.name = sysclean::i18n::Text(L"卸载残留: ") + app.displayName;
+    rule.description = sysclean::i18n::Text(L"卸载后定向追踪到的目录与注册表配置尾巴");
     rule.risk = RiskLevel::Moderate;
 
     // 1. InstallLocation if still on disk
@@ -1014,7 +1015,7 @@ ScanReport ScanLeftoversForApp(const InstalledAppEntry& app, std::atomic<bool>& 
             ci.path = loc;
             ci.sizeBytes = st.totalBytes;
             ci.actionKind = ItemActionKind::DeleteDirectoryTree;
-            ci.detail = L"原安装目录残留";
+            ci.detail = sysclean::i18n::Text(L"原安装目录残留");
             ci.selected = true;
             rule.items.push_back(std::move(ci));
         }
@@ -1038,7 +1039,7 @@ ScanReport ScanLeftoversForApp(const InstalledAppEntry& app, std::atomic<bool>& 
                     ci.path = full;
                     ci.sizeBytes = st.totalBytes;
                     ci.actionKind = ItemActionKind::DeleteDirectoryTree;
-                    ci.detail = L"匹配软件名的配置/缓存残留";
+                    ci.detail = sysclean::i18n::Text(L"匹配软件名的配置/缓存残留");
                     ci.selected = false;
                     rule.items.push_back(std::move(ci));
                 }
@@ -1054,14 +1055,14 @@ bool LaunchAppUninstallerAndWait(const InstalledAppEntry& app, const std::atomic
     outError.clear();
     std::wstring cmd = ExpandEnv(app.uninstallString);
     if (cmd.empty()) {
-        outError = L"卸载命令为空";
+        outError = sysclean::i18n::Text(L"卸载命令为空");
         return false;
     }
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
     if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-        outError = L"启动卸载程序失败，错误码 " + std::to_wstring(GetLastError());
+        outError = sysclean::i18n::Text(L"启动卸载程序失败，错误码 ") + std::to_wstring(GetLastError());
         return false;
     }
     while (!cancelFlag.load()) {

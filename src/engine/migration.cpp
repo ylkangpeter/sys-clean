@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/migration.hpp"
 #include "engine/win_utils.hpp"
 
@@ -159,7 +160,7 @@ std::wstring FormatWinError(DWORD err) {
         LocalFree(msg);
     }
     if (out.empty()) {
-        out = L"错误代码 " + std::to_wstring(err);
+        out = sysclean::i18n::Text(L"错误代码 ") + std::to_wstring(err);
     } else {
         out += L" (" + std::to_wstring(err) + L")";
     }
@@ -396,22 +397,22 @@ bool GetDirectoryIdentity(const std::wstring& dirPath, uint32_t& outVolSerial, u
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        outErr = L"无法打开目录读取身份信息：" + dirPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"无法打开目录读取身份信息：") + dirPath + L" - " + FormatWinError(GetLastError());
         return false;
     }
     HandleGuard hg(h);
 
     BY_HANDLE_FILE_INFORMATION info = {};
     if (!GetFileInformationByHandle(hg, &info)) {
-        outErr = L"无法获取目录标识：" + dirPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"无法获取目录标识：") + dirPath + L" - " + FormatWinError(GetLastError());
         return false;
     }
     if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-        outErr = L"路径不是目录：" + dirPath;
+        outErr = sysclean::i18n::Text(L"路径不是目录：") + dirPath;
         return false;
     }
     if (IsReparsePoint(info.dwFileAttributes)) {
-        outErr = L"检测到目录为重解析点/符号链接/联接，已拒绝：" + dirPath;
+        outErr = sysclean::i18n::Text(L"检测到目录为重解析点/符号链接/联接，已拒绝：") + dirPath;
         return false;
     }
     outVolSerial = info.dwVolumeSerialNumber;
@@ -437,25 +438,25 @@ bool CheckDirectoryAclWritable(const std::wstring& dirPath, std::wstring& outErr
     GetFileSecurityW(lp.c_str(), secInfo, nullptr, 0, &needed);
     DWORD err = GetLastError();
     if (needed == 0) {
-        outErr = L"无法读取目录 ACL 安全描述符：" + dirPath + L" - " + FormatWinError(err);
+        outErr = sysclean::i18n::Text(L"无法读取目录 ACL 安全描述符：") + dirPath + L" - " + FormatWinError(err);
         return false;
     }
     std::vector<BYTE> sdBuf(needed);
     if (!GetFileSecurityW(lp.c_str(), secInfo, sdBuf.data(), needed, &needed)) {
-        outErr = L"读取目录 ACL 失败：" + dirPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"读取目录 ACL 失败：") + dirPath + L" - " + FormatWinError(GetLastError());
         return false;
     }
 
     HANDLE hProcTok = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &hProcTok)) {
-        outErr = L"无法打开当前进程令牌以校验 ACL：" + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"无法打开当前进程令牌以校验 ACL：") + FormatWinError(GetLastError());
         return false;
     }
     HandleGuard procTok(hProcTok);
 
     HANDLE hImpTok = nullptr;
     if (!DuplicateToken(procTok, SecurityImpersonation, &hImpTok)) {
-        outErr = L"无法复制模拟令牌以校验 ACL：" + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"无法复制模拟令牌以校验 ACL：") + FormatWinError(GetLastError());
         return false;
     }
     HandleGuard impTok(hImpTok);
@@ -484,11 +485,11 @@ bool CheckDirectoryAclWritable(const std::wstring& dirPath, std::wstring& outErr
             reinterpret_cast<PPRIVILEGE_SET>(privBuf.data()), &privLen, &granted, &accessStatus);
     }
     if (!ok) {
-        outErr = L"ACL 写入权限检查失败：" + dirPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"ACL 写入权限检查失败：") + dirPath + L" - " + FormatWinError(GetLastError());
         return false;
     }
     if (!accessStatus || (granted & desired) != desired) {
-        outErr = L"当前用户对目标目录没有足够的写入/创建权限 (ACL)：" + dirPath;
+        outErr = sysclean::i18n::Text(L"当前用户对目标目录没有足够的写入/创建权限 (ACL)：") + dirPath;
         return false;
     }
     return true;
@@ -501,7 +502,7 @@ bool IsDirectoryCompletelyEmpty(const std::wstring& dirPath, bool& outEmpty, std
     WIN32_FIND_DATAW wfd = {};
     FindGuard fg(FindFirstFileExW(search.c_str(), FindExInfoBasic, &wfd, FindExSearchNameMatch, nullptr, 0));
     if (!fg.valid()) {
-        outErr = L"无法枚举目标目录：" + dirPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"无法枚举目标目录：") + dirPath + L" - " + FormatWinError(GetLastError());
         return false;
     }
     do {
@@ -515,7 +516,7 @@ bool IsDirectoryCompletelyEmpty(const std::wstring& dirPath, bool& outEmpty, std
 
     DWORD err = GetLastError();
     if (err != ERROR_NO_MORE_FILES && err != ERROR_SUCCESS) {
-        outErr = L"枚举目标目录中断：" + dirPath + L" - " + FormatWinError(err);
+        outErr = sysclean::i18n::Text(L"枚举目标目录中断：") + dirPath + L" - " + FormatWinError(err);
         return false;
     }
     outEmpty = true;
@@ -532,7 +533,7 @@ bool HasAlternateDataStream(const std::wstring& path, bool& outHasAds, std::wstr
         if (err == ERROR_HANDLE_EOF) {
             return true;
         }
-        outErr = L"无法检查文件备用数据流 (ADS)：" + path + L" - " + FormatWinError(err);
+        outErr = sysclean::i18n::Text(L"无法检查文件备用数据流 (ADS)：") + path + L" - " + FormatWinError(err);
         return false;
     }
     FindGuard fg(h);
@@ -544,7 +545,7 @@ bool HasAlternateDataStream(const std::wstring& path, bool& outHasAds, std::wstr
     } while (FindNextStreamW(fg, &fsd));
     DWORD err = GetLastError();
     if (err != ERROR_HANDLE_EOF && err != ERROR_SUCCESS) {
-        outErr = L"枚举备用数据流中断：" + path + L" - " + FormatWinError(err);
+        outErr = sysclean::i18n::Text(L"枚举备用数据流中断：") + path + L" - " + FormatWinError(err);
         return false;
     }
     return true;
@@ -607,22 +608,22 @@ bool ComputeFileSha256AndMeta(
         FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        outErr = L"无法打开文件读取/校验（可能被占用或无权限）：" + path + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"无法打开文件读取/校验（可能被占用或无权限）：") + path + L" - " + FormatWinError(GetLastError());
         return false;
     }
     HandleGuard hg(h);
 
     BY_HANDLE_FILE_INFORMATION info = {};
     if (!GetFileInformationByHandle(hg, &info)) {
-        outErr = L"无法读取文件元数据：" + path + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"无法读取文件元数据：") + path + L" - " + FormatWinError(GetLastError());
         return false;
     }
     if (IsReparsePoint(info.dwFileAttributes) || IsCloudPlaceholder(info.dwFileAttributes)) {
-        outErr = L"检测到重解析点或云占位符文件：" + path;
+        outErr = sysclean::i18n::Text(L"检测到重解析点或云占位符文件：") + path;
         return false;
     }
     if (info.nNumberOfLinks > 1) {
-        outErr = L"检测到硬链接文件（链接数 > 1），不支持迁移：" + path;
+        outErr = sysclean::i18n::Text(L"检测到硬链接文件（链接数 > 1），不支持迁移：") + path;
         return false;
     }
     outSize = CombineFileSize(info.nFileSizeHigh, info.nFileSizeLow);
@@ -632,12 +633,12 @@ bool ComputeFileSha256AndMeta(
 
     BCryptAlgGuard alg;
     if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg.h, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) {
-        outErr = L"初始化 SHA-256 校验器失败";
+        outErr = sysclean::i18n::Text(L"初始化 SHA-256 校验器失败");
         return false;
     }
     BCryptHashGuard hash;
     if (!BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash.h, nullptr, 0, nullptr, 0, 0))) {
-        outErr = L"创建 SHA-256 上下文失败";
+        outErr = sysclean::i18n::Text(L"创建 SHA-256 上下文失败");
         return false;
     }
 
@@ -645,35 +646,35 @@ bool ComputeFileSha256AndMeta(
     while (true) {
         if (cancelFlag.load(std::memory_order_relaxed)) {
             outCancelled = true;
-            outErr = L"操作已取消";
+            outErr = sysclean::i18n::Text(L"操作已取消");
             return false;
         }
         DWORD readBytes = 0;
         if (!ReadFile(hg, buf.data(), static_cast<DWORD>(buf.size()), &readBytes, nullptr)) {
-            outErr = L"读取文件校验失败：" + path + L" - " + FormatWinError(GetLastError());
+            outErr = sysclean::i18n::Text(L"读取文件校验失败：") + path + L" - " + FormatWinError(GetLastError());
             return false;
         }
         if (readBytes == 0) break;
         if (!BCRYPT_SUCCESS(BCryptHashData(hash, buf.data(), readBytes, 0))) {
-            outErr = L"计算 SHA-256 失败：" + path;
+            outErr = sysclean::i18n::Text(L"计算 SHA-256 失败：") + path;
             return false;
         }
     }
 
     BY_HANDLE_FILE_INFORMATION after = {};
     if (!GetFileInformationByHandle(hg, &after)) {
-        outErr = L"读取校验后元数据失败：" + path;
+        outErr = sysclean::i18n::Text(L"读取校验后元数据失败：") + path;
         return false;
     }
     if (CombineFileSize(after.nFileSizeHigh, after.nFileSizeLow) != outSize ||
         FileTimeToUnixSeconds(after.ftLastWriteTime) != outLastWriteUnix) {
-        outErr = L"文件在校验期间发生变化：" + path;
+        outErr = sysclean::i18n::Text(L"文件在校验期间发生变化：") + path;
         return false;
     }
 
     BYTE digest[32] = {};
     if (!BCRYPT_SUCCESS(BCryptFinishHash(hash, digest, sizeof(digest), 0))) {
-        outErr = L"完成 SHA-256 校验失败：" + path;
+        outErr = sysclean::i18n::Text(L"完成 SHA-256 校验失败：") + path;
         return false;
     }
     outHex = BytesToHexLower(digest, sizeof(digest));
@@ -685,19 +686,19 @@ bool EnsureDirectoryRecursiveSafe(const std::wstring& dirPath, std::wstring& out
     outErr.clear();
     std::wstring norm = CleanLocalPath(dirPath);
     if (norm.empty()) {
-        outErr = L"目录路径为空";
+        outErr = sysclean::i18n::Text(L"目录路径为空");
         return false;
     }
     if (IsDirectoryRaw(norm)) {
         DWORD attrs = GetFileAttributesW(ToLongPath(norm).c_str());
         if (IsReparsePoint(attrs)) {
-            outErr = L"目录为重解析点，已拒绝：" + norm;
+            outErr = sysclean::i18n::Text(L"目录为重解析点，已拒绝：") + norm;
             return false;
         }
         return true;
     }
     if (PathExistsRaw(norm)) {
-        outErr = L"同名文件已存在，无法创建目录：" + norm;
+        outErr = sysclean::i18n::Text(L"同名文件已存在，无法创建目录：") + norm;
         return false;
     }
     std::wstring parent = GetParentDir(norm);
@@ -707,13 +708,13 @@ bool EnsureDirectoryRecursiveSafe(const std::wstring& dirPath, std::wstring& out
     if (!CreateDirectoryW(ToLongPath(norm).c_str(), nullptr)) {
         DWORD err = GetLastError();
         if (err != ERROR_ALREADY_EXISTS || !IsDirectoryRaw(norm)) {
-            outErr = L"创建目录失败：" + norm + L" - " + FormatWinError(err);
+            outErr = sysclean::i18n::Text(L"创建目录失败：") + norm + L" - " + FormatWinError(err);
             return false;
         }
     }
     DWORD attrs = GetFileAttributesW(ToLongPath(norm).c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(attrs)) {
-        outErr = L"创建的目录异常或为重解析点：" + norm;
+        outErr = sysclean::i18n::Text(L"创建的目录异常或为重解析点：") + norm;
         return false;
     }
     return true;
@@ -761,14 +762,14 @@ bool WriteUserEnvReg(const wchar_t* name, const std::wstring& value, bool isExpa
     HKeyGuard hKey;
     LSTATUS st = RegCreateKeyExW(HKEY_CURRENT_USER, kUserEnvKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr);
     if (st != ERROR_SUCCESS) {
-        outErr = L"无法打开 HKCU\\Environment：" + FormatWinError(static_cast<DWORD>(st));
+        outErr = sysclean::i18n::Text(L"无法打开 HKCU\\Environment：") + FormatWinError(static_cast<DWORD>(st));
         return false;
     }
     DWORD type = isExpandSz ? REG_EXPAND_SZ : REG_SZ;
     DWORD bytes = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
     st = RegSetValueExW(hKey, name, 0, type, reinterpret_cast<const BYTE*>(value.c_str()), bytes);
     if (st != ERROR_SUCCESS) {
-        outErr = L"写入用户环境变量失败：" + std::wstring(name) + L" - " + FormatWinError(static_cast<DWORD>(st));
+        outErr = sysclean::i18n::Text(L"写入用户环境变量失败：") + std::wstring(name) + L" - " + FormatWinError(static_cast<DWORD>(st));
         return false;
     }
     SendMessageTimeoutW(
@@ -783,12 +784,12 @@ bool DeleteUserEnvReg(const wchar_t* name, std::wstring& outErr) {
     LSTATUS st = RegOpenKeyExW(HKEY_CURRENT_USER, kUserEnvKey, 0, KEY_SET_VALUE, &hKey);
     if (st == ERROR_FILE_NOT_FOUND) return true;
     if (st != ERROR_SUCCESS) {
-        outErr = L"无法打开 HKCU\\Environment：" + FormatWinError(static_cast<DWORD>(st));
+        outErr = sysclean::i18n::Text(L"无法打开 HKCU\\Environment：") + FormatWinError(static_cast<DWORD>(st));
         return false;
     }
     st = RegDeleteValueW(hKey, name);
     if (st != ERROR_SUCCESS && st != ERROR_FILE_NOT_FOUND) {
-        outErr = L"删除用户环境变量失败：" + std::wstring(name) + L" - " + FormatWinError(static_cast<DWORD>(st));
+        outErr = sysclean::i18n::Text(L"删除用户环境变量失败：") + std::wstring(name) + L" - " + FormatWinError(static_cast<DWORD>(st));
         return false;
     }
     SendMessageTimeoutW(
@@ -830,18 +831,18 @@ bool ReadFileBytesLimited(const std::wstring& path, size_t maxBytes, std::string
         ToLongPath(path).c_str(), GENERIC_READ,
         FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        outErr = L"无法读取文件：" + path + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"无法读取文件：") + path + L" - " + FormatWinError(GetLastError());
         return false;
     }
     HandleGuard hg(h);
     BY_HANDLE_FILE_INFORMATION info = {};
     if (!GetFileInformationByHandle(hg, &info) || IsReparsePoint(info.dwFileAttributes)) {
-        outErr = L"拒绝读取重解析点或异常文件：" + path;
+        outErr = sysclean::i18n::Text(L"拒绝读取重解析点或异常文件：") + path;
         return false;
     }
     uint64_t sz = CombineFileSize(info.nFileSizeHigh, info.nFileSizeLow);
     if (sz > maxBytes) {
-        outErr = L"文件过大，已拒绝读取：" + path;
+        outErr = sysclean::i18n::Text(L"文件过大，已拒绝读取：") + path;
         return false;
     }
     outData.resize(static_cast<size_t>(sz));
@@ -850,7 +851,7 @@ bool ReadFileBytesLimited(const std::wstring& path, size_t maxBytes, std::string
         DWORD toRead = static_cast<DWORD>(std::min<size_t>(outData.size() - totalRead, 1024 * 1024));
         DWORD got = 0;
         if (!ReadFile(hg, outData.data() + totalRead, toRead, &got, nullptr) || got == 0) {
-            outErr = L"读取文件内容失败：" + path;
+            outErr = sysclean::i18n::Text(L"读取文件内容失败：") + path;
             return false;
         }
         totalRead += got;
@@ -878,7 +879,7 @@ bool WriteFileAtomicUtf8(const std::wstring& finalPath, const std::string& conte
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        outErr = L"创建临时日志失败：" + tmpPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"创建临时日志失败：") + tmpPath + L" - " + FormatWinError(GetLastError());
         return false;
     }
     HandleGuard hg(h);
@@ -888,7 +889,7 @@ bool WriteFileAtomicUtf8(const std::wstring& finalPath, const std::string& conte
         DWORD toWrite = static_cast<DWORD>(std::min<size_t>(content.size() - writtenTotal, 1024 * 1024));
         DWORD written = 0;
         if (!WriteFile(hg, content.data() + writtenTotal, toWrite, &written, nullptr) || written != toWrite) {
-            outErr = L"写入临时日志失败：" + tmpPath + L" - " + FormatWinError(GetLastError());
+            outErr = sysclean::i18n::Text(L"写入临时日志失败：") + tmpPath + L" - " + FormatWinError(GetLastError());
             hg.reset();
             DeleteFileW(ToLongPath(tmpPath).c_str());
             return false;
@@ -896,7 +897,7 @@ bool WriteFileAtomicUtf8(const std::wstring& finalPath, const std::string& conte
         writtenTotal += written;
     }
     if (!FlushFileBuffers(hg)) {
-        outErr = L"刷盘临时日志失败：" + tmpPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"刷盘临时日志失败：") + tmpPath + L" - " + FormatWinError(GetLastError());
         hg.reset();
         DeleteFileW(ToLongPath(tmpPath).c_str());
         return false;
@@ -905,7 +906,7 @@ bool WriteFileAtomicUtf8(const std::wstring& finalPath, const std::string& conte
 
     if (!MoveFileExW(ToLongPath(tmpPath).c_str(), ToLongPath(finalPath).c_str(),
                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        outErr = L"原子替换日志失败：" + finalPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"原子替换日志失败：") + finalPath + L" - " + FormatWinError(GetLastError());
         DeleteFileW(ToLongPath(tmpPath).c_str());
         return false;
     }
@@ -949,11 +950,11 @@ const wchar_t* EnvVarNameForKind(MigrationTargetKind kind) {
 std::wstring RestartNoteForKind(MigrationTargetKind kind) {
     switch (kind) {
         case MigrationTargetKind::Downloads:
-            return L"已通过 Windows Known Folder API 切换下载目录；部分已打开的资源管理器或应用需重启/刷新后生效。原目录已保留，确认无误后再单独清理。";
+            return sysclean::i18n::Text(L"已通过 Windows Known Folder API 切换下载目录；部分已打开的资源管理器或应用需重启/刷新后生效。原目录已保留，确认无误后再单独清理。");
         case MigrationTargetKind::NpmCache:
-            return L"已更新用户环境变量 NPM_CONFIG_CACHE。请重启终端、IDE、npm 进程或重新登录 Windows 后新配置才会生效；确认无误前请保留原目录。";
+            return sysclean::i18n::Text(L"已更新用户环境变量 NPM_CONFIG_CACHE。请重启终端、IDE、npm 进程或重新登录 Windows 后新配置才会生效；确认无误前请保留原目录。");
         case MigrationTargetKind::PipCache:
-            return L"已更新用户环境变量 PIP_CACHE_DIR。请重启终端、Python/pip、IDE 或重新登录 Windows 后新配置才会生效；确认无误前请保留原目录。";
+            return sysclean::i18n::Text(L"已更新用户环境变量 PIP_CACHE_DIR。请重启终端、Python/pip、IDE 或重新登录 Windows 后新配置才会生效；确认无误前请保留原目录。");
     }
     return {};
 }
@@ -973,7 +974,7 @@ bool RealGetCurrentSetting(
         CoTaskMemGuard guard;
         guard.p = raw;
         if (FAILED(hr) || !raw) {
-            outErr = L"无法读取 Downloads Known Folder 路径";
+            outErr = sysclean::i18n::Text(L"无法读取 Downloads Known Folder 路径");
             return false;
         }
         outPath = CleanLocalPath(raw);
@@ -990,7 +991,7 @@ bool RealGetCurrentSetting(
     bool exists = false, isExp = false;
     std::wstring regVal;
     if (!ReadRegStringWithType(HKEY_CURRENT_USER, kUserEnvKey, envName, exists, isExp, regVal)) {
-        outErr = L"无法读取用户环境变量注册表项：" + std::wstring(envName);
+        outErr = sysclean::i18n::Text(L"无法读取用户环境变量注册表项：") + std::wstring(envName);
         return false;
     }
     outState.exists = exists;
@@ -1025,7 +1026,7 @@ bool RealSetPath(
     if (kind == MigrationTargetKind::Downloads) {
         HRESULT hr = SHSetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, norm.c_str());
         if (FAILED(hr)) {
-            outErr = L"SHSetKnownFolderPath(Downloads) 失败，HRESULT=0x" + [&]() {
+            outErr = sysclean::i18n::Text(L"SHSetKnownFolderPath(Downloads) 失败，HRESULT=0x") + [&]() {
                 wchar_t b[16] = {};
                 swprintf(b, 16, L"%08lx", static_cast<unsigned long>(hr));
                 return std::wstring(b);
@@ -1046,12 +1047,12 @@ bool RealValidateSetting(MigrationTargetKind kind, const std::wstring& expectedP
         CoTaskMemGuard guard;
         guard.p = raw;
         if (FAILED(hr) || !raw) {
-            outErr = L"校验 Downloads Known Folder 失败";
+            outErr = sysclean::i18n::Text(L"校验 Downloads Known Folder 失败");
             return false;
         }
         std::wstring actual = CleanLocalPath(raw);
         if (CanonicalKey(actual) != expectedKey) {
-            outErr = L"Downloads 路径校验不一致，当前：" + actual + L"，期望：" + expectedPath;
+            outErr = sysclean::i18n::Text(L"Downloads 路径校验不一致，当前：") + actual + sysclean::i18n::Text(L"，期望：") + expectedPath;
             return false;
         }
         return true;
@@ -1061,12 +1062,12 @@ bool RealValidateSetting(MigrationTargetKind kind, const std::wstring& expectedP
     bool exists = false, isExp = false;
     std::wstring regVal;
     if (!ReadRegStringWithType(HKEY_CURRENT_USER, kUserEnvKey, envName, exists, isExp, regVal) || !exists) {
-        outErr = L"校验用户环境变量失败，未找到：" + std::wstring(envName);
+        outErr = sysclean::i18n::Text(L"校验用户环境变量失败，未找到：") + std::wstring(envName);
         return false;
     }
     std::wstring actual = CleanLocalPath(ExpandEnv(regVal));
     if (CanonicalKey(actual) != expectedKey) {
-        outErr = L"环境变量校验不一致，当前：" + actual + L"，期望：" + expectedPath;
+        outErr = sysclean::i18n::Text(L"环境变量校验不一致，当前：") + actual + sysclean::i18n::Text(L"，期望：") + expectedPath;
         return false;
     }
     return true;
@@ -1084,7 +1085,7 @@ bool RealRestoreSetting(
                                          : CleanLocalPath(fallbackSource);
         HRESULT hr = SHSetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, restoreTarget.c_str());
         if (FAILED(hr)) {
-            outErr = L"恢复 Downloads Known Folder 失败，HRESULT=0x" + [&]() {
+            outErr = sysclean::i18n::Text(L"恢复 Downloads Known Folder 失败，HRESULT=0x") + [&]() {
                 wchar_t b[16] = {};
                 swprintf(b, 16, L"%08lx", static_cast<unsigned long>(hr));
                 return std::wstring(b);
@@ -1122,7 +1123,7 @@ bool LoadEffectivePolicy(
         return true;
     }
     if (!localPolicy.Load(outErr)) {
-        if (outErr.empty()) outErr = L"无法加载 ProtectionPolicy 保护策略，已安全中止";
+        if (outErr.empty()) outErr = sysclean::i18n::Text(L"无法加载 ProtectionPolicy 保护策略，已安全中止");
         return false;
     }
     outPolicy = &localPolicy;
@@ -1158,7 +1159,7 @@ public:
         if (!ParseValue(out, 0, err)) return false;
         SkipWs();
         if (pos_ != s_.size()) {
-            err = L"日志 JSON 包含多余尾随内容";
+            err = sysclean::i18n::Text(L"日志 JSON 包含多余尾随内容");
             return false;
         }
         return true;
@@ -1207,7 +1208,7 @@ private:
 
     bool ParseString(std::string& out, std::wstring& err) {
         if (pos_ >= s_.size() || s_[pos_] != '"') {
-            err = L"日志 JSON 字符串格式错误";
+            err = sysclean::i18n::Text(L"日志 JSON 字符串格式错误");
             return false;
         }
         ++pos_;
@@ -1216,7 +1217,7 @@ private:
             char c = s_[pos_++];
             if (c == '"') return true;
             if (static_cast<unsigned char>(c) < 0x20) {
-                err = L"日志 JSON 字符串包含非法控制字符";
+                err = sysclean::i18n::Text(L"日志 JSON 字符串包含非法控制字符");
                 return false;
             }
             if (c != '\\') {
@@ -1224,7 +1225,7 @@ private:
                 continue;
             }
             if (pos_ >= s_.size()) {
-                err = L"日志 JSON 转义不完整";
+                err = sysclean::i18n::Text(L"日志 JSON 转义不完整");
                 return false;
             }
             char e = s_[pos_++];
@@ -1240,18 +1241,18 @@ private:
                 case 'u': {
                     uint32_t cp = 0;
                     if (!ParseHex4(cp)) {
-                        err = L"日志 JSON \\u 转义无效";
+                        err = sysclean::i18n::Text(L"日志 JSON \\u 转义无效");
                         return false;
                     }
                     if (cp >= 0xD800 && cp <= 0xDBFF) {
                         if (pos_ + 2 > s_.size() || s_[pos_] != '\\' || s_[pos_ + 1] != 'u') {
-                            err = L"日志 JSON 代理对不完整";
+                            err = sysclean::i18n::Text(L"日志 JSON 代理对不完整");
                             return false;
                         }
                         pos_ += 2;
                         uint32_t low = 0;
                         if (!ParseHex4(low) || low < 0xDC00 || low > 0xDFFF) {
-                            err = L"日志 JSON 代理对无效";
+                            err = sysclean::i18n::Text(L"日志 JSON 代理对无效");
                             return false;
                         }
                         cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
@@ -1260,11 +1261,11 @@ private:
                     break;
                 }
                 default:
-                    err = L"日志 JSON 未知转义字符";
+                    err = sysclean::i18n::Text(L"日志 JSON 未知转义字符");
                     return false;
             }
         }
-        err = L"日志 JSON 字符串未闭合";
+        err = sysclean::i18n::Text(L"日志 JSON 字符串未闭合");
         return false;
     }
 
@@ -1274,14 +1275,14 @@ private:
         while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') {
             uint64_t digit = static_cast<uint64_t>(s_[pos_] - '0');
             if (val > (std::numeric_limits<uint64_t>::max() - digit) / 10) {
-                err = L"日志 JSON 整数溢出";
+                err = sysclean::i18n::Text(L"日志 JSON 整数溢出");
                 return false;
             }
             val = val * 10 + digit;
             ++pos_;
         }
         if (pos_ == start) {
-            err = L"日志 JSON 数字无效";
+            err = sysclean::i18n::Text(L"日志 JSON 数字无效");
             return false;
         }
         out = val;
@@ -1290,12 +1291,12 @@ private:
 
     bool ParseValue(JsonValue& out, int depth, std::wstring& err) {
         if (depth > 16) {
-            err = L"日志 JSON 嵌套过深";
+            err = sysclean::i18n::Text(L"日志 JSON 嵌套过深");
             return false;
         }
         SkipWs();
         if (pos_ >= s_.size()) {
-            err = L"日志 JSON 意外结束";
+            err = sysclean::i18n::Text(L"日志 JSON 意外结束");
             return false;
         }
         char c = s_[pos_];
@@ -1345,10 +1346,10 @@ private:
                     ++pos_;
                     return true;
                 }
-                err = L"日志 JSON 数组格式错误";
+                err = sysclean::i18n::Text(L"日志 JSON 数组格式错误");
                 return false;
             }
-            err = L"日志 JSON 数组未闭合";
+            err = sysclean::i18n::Text(L"日志 JSON 数组未闭合");
             return false;
         }
         if (c == '{') {
@@ -1365,14 +1366,14 @@ private:
                 if (!ParseString(key, err)) return false;
                 SkipWs();
                 if (pos_ >= s_.size() || s_[pos_] != ':') {
-                    err = L"日志 JSON 缺少冒号";
+                    err = sysclean::i18n::Text(L"日志 JSON 缺少冒号");
                     return false;
                 }
                 ++pos_;
                 JsonValue val;
                 if (!ParseValue(val, depth + 1, err)) return false;
                 if (out.objVal.count(key) > 0) {
-                    err = L"日志 JSON 包含重复键";
+                    err = sysclean::i18n::Text(L"日志 JSON 包含重复键");
                     return false;
                 }
                 out.objVal.emplace(std::move(key), std::move(val));
@@ -1385,13 +1386,13 @@ private:
                     ++pos_;
                     return true;
                 }
-                err = L"日志 JSON 对象格式错误";
+                err = sysclean::i18n::Text(L"日志 JSON 对象格式错误");
                 return false;
             }
-            err = L"日志 JSON 对象未闭合";
+            err = sysclean::i18n::Text(L"日志 JSON 对象未闭合");
             return false;
         }
-        err = L"日志 JSON 非法字符";
+        err = sysclean::i18n::Text(L"日志 JSON 非法字符");
         return false;
     }
 
@@ -1526,93 +1527,93 @@ bool RequireBool(const JsonValue& obj, const char* key, bool& out) {
 bool ValidateJournalStrict(const MigrationJournal& j, std::wstring& outErr) {
     outErr.clear();
     if (j.version != kJournalVersion) {
-        outErr = L"不支持的迁移日志版本";
+        outErr = sysclean::i18n::Text(L"不支持的迁移日志版本");
         return false;
     }
     if (!IsSafeJournalId(j.journalId)) {
-        outErr = L"迁移日志 ID 非法";
+        outErr = sysclean::i18n::Text(L"迁移日志 ID 非法");
         return false;
     }
     std::wstring currentSid = GetCurrentUserSidString();
     if (currentSid.empty() || !EqualsI(j.userSid, currentSid)) {
-        outErr = L"迁移日志用户 SID 与当前登录用户不匹配，已拒绝";
+        outErr = sysclean::i18n::Text(L"迁移日志用户 SID 与当前登录用户不匹配，已拒绝");
         return false;
     }
     int kindInt = static_cast<int>(j.kind);
     if (kindInt < 0 || kindInt > 2) {
-        outErr = L"迁移日志类型无效";
+        outErr = sysclean::i18n::Text(L"迁移日志类型无效");
         return false;
     }
     int phaseInt = static_cast<int>(j.phase);
     if (phaseInt < 0 || phaseInt > 10) {
-        outErr = L"迁移日志阶段无效";
+        outErr = sysclean::i18n::Text(L"迁移日志阶段无效");
         return false;
     }
     if (!IsFixedLocalPath(j.sourcePath) || !IsFixedLocalPath(j.targetPath) ||
         IsDriveRoot(j.sourcePath) || IsDriveRoot(j.targetPath) ||
         HasInvalidPathCharsOrSegments(j.sourcePath, true) ||
         HasInvalidPathCharsOrSegments(j.targetPath, true)) {
-        outErr = L"迁移日志源/目标路径非法或不是固定本地子目录";
+        outErr = sysclean::i18n::Text(L"迁移日志源/目标路径非法或不是固定本地子目录");
         return false;
     }
     if (PathsEqualOrOverlap(j.sourcePath, j.targetPath)) {
-        outErr = L"迁移日志源路径与目标路径重叠";
+        outErr = sysclean::i18n::Text(L"迁移日志源路径与目标路径重叠");
         return false;
     }
     if (IsDangerousRootTarget(j.targetPath)) {
-        outErr = L"迁移日志目标路径指向受保护或系统目录";
+        outErr = sysclean::i18n::Text(L"迁移日志目标路径指向受保护或系统目录");
         return false;
     }
     if (j.sourceVolumeSerial == 0 || j.sourceRootFileId == 0) {
-        outErr = L"迁移日志缺少源目录卷/文件身份信息";
+        outErr = sysclean::i18n::Text(L"迁移日志缺少源目录卷/文件身份信息");
         return false;
     }
     if (j.targetVolumeSerial == 0 || j.targetRootFileId == 0) {
-        outErr = L"迁移日志缺少目标目录卷/文件身份信息";
+        outErr = sysclean::i18n::Text(L"迁移日志缺少目标目录卷/文件身份信息");
         return false;
     }
     if (j.files.size() > kMaxFilesPerMigration || j.totalFiles != j.files.size()) {
-        outErr = L"迁移日志清单数量不一致";
+        outErr = sysclean::i18n::Text(L"迁移日志清单数量不一致");
         return false;
     }
     std::unordered_set<std::wstring> seen;
     uint64_t sumBytes = 0;
     for (const auto& f : j.files) {
         if (!IsValidRelativePath(f.relPath)) {
-            outErr = L"迁移日志包含非法相对路径：" + f.relPath;
+            outErr = sysclean::i18n::Text(L"迁移日志包含非法相对路径：") + f.relPath;
             return false;
         }
         std::wstring key = CanonicalKey(f.relPath);
         if (!seen.insert(key).second) {
-            outErr = L"迁移日志包含重复相对路径：" + f.relPath;
+            outErr = sysclean::i18n::Text(L"迁移日志包含重复相对路径：") + f.relPath;
             return false;
         }
         if (AddOverflowU64(sumBytes, f.sizeBytes, sumBytes)) {
-            outErr = L"迁移日志总字节数溢出";
+            outErr = sysclean::i18n::Text(L"迁移日志总字节数溢出");
             return false;
         }
         if ((f.copied || f.verified) && !IsValidSha256Hex(f.sha256Hex)) {
-            outErr = L"迁移日志缺少有效的 SHA-256 摘要：" + f.relPath;
+            outErr = sysclean::i18n::Text(L"迁移日志缺少有效的 SHA-256 摘要：") + f.relPath;
             return false;
         }
         if (!f.sha256Hex.empty() && !IsValidSha256Hex(f.sha256Hex)) {
-            outErr = L"迁移日志 SHA-256 摘要格式非法：" + f.relPath;
+            outErr = sysclean::i18n::Text(L"迁移日志 SHA-256 摘要格式非法：") + f.relPath;
             return false;
         }
     }
     if (sumBytes != j.totalBytes) {
-        outErr = L"迁移日志总大小校验不一致";
+        outErr = sysclean::i18n::Text(L"迁移日志总大小校验不一致");
         return false;
     }
     if (!IsValidSha256Hex(j.integritySha256)) {
-        outErr = L"迁移日志缺少完整性校验摘要";
+        outErr = sysclean::i18n::Text(L"迁移日志缺少完整性校验摘要");
         return false;
     }
     std::string expectedPayload = CanonicalJournalPayload(j);
     std::string computedHex;
     if (!ComputeBufferSha256(expectedPayload.data(), expectedPayload.size(), computedHex) ||
         computedHex != j.integritySha256) {
-        outErr = L"迁移日志完整性校验失败（文件可能已被修改或损坏），已拒绝执行";
+        outErr = sysclean::i18n::Text(L"迁移日志完整性校验失败（文件可能已被修改或损坏），已拒绝执行");
         return false;
     }
     return true;
@@ -1627,7 +1628,7 @@ bool LoadJournalFromFile(const std::wstring& filePath, MigrationJournal& outJour
     JsonValue root;
     JsonParser parser(text);
     if (!parser.Parse(root, outErr) || root.type != JsonValue::Type::Object) {
-        if (outErr.empty()) outErr = L"迁移日志根节点不是 JSON 对象";
+        if (outErr.empty()) outErr = sysclean::i18n::Text(L"迁移日志根节点不是 JSON 对象");
         return false;
     }
 
@@ -1658,11 +1659,11 @@ bool LoadJournalFromFile(const std::wstring& filePath, MigrationJournal& outJour
         !RequireUInt(root, "updatedUnix", outJournal.updatedUnix) ||
         !RequireStr(root, "lastError", outJournal.lastError) ||
         !RequireStrUtf8(root, "integritySha256", outJournal.integritySha256)) {
-        outErr = L"迁移日志字段缺失或类型错误";
+        outErr = sysclean::i18n::Text(L"迁移日志字段缺失或类型错误");
         return false;
     }
     if (ver > UINT32_MAX || srcVol > UINT32_MAX || dstVol > UINT32_MAX || kind > 2 || phase > 10) {
-        outErr = L"迁移日志数值字段超出范围";
+        outErr = sysclean::i18n::Text(L"迁移日志数值字段超出范围");
         return false;
     }
     outJournal.version = static_cast<uint32_t>(ver);
@@ -1674,13 +1675,13 @@ bool LoadJournalFromFile(const std::wstring& filePath, MigrationJournal& outJour
 
     const JsonValue* filesArr = root.Get("files");
     if (!filesArr || filesArr->type != JsonValue::Type::Array) {
-        outErr = L"迁移日志缺少 files 数组";
+        outErr = sysclean::i18n::Text(L"迁移日志缺少 files 数组");
         return false;
     }
     outJournal.files.reserve(filesArr->arrVal.size());
     for (const auto& fv : filesArr->arrVal) {
         if (fv.type != JsonValue::Type::Object) {
-            outErr = L"迁移日志 files 元素无效";
+            outErr = sysclean::i18n::Text(L"迁移日志 files 元素无效");
             return false;
         }
         MigrationFileRecord rec;
@@ -1696,11 +1697,11 @@ bool LoadJournalFromFile(const std::wstring& filePath, MigrationJournal& outJour
             !RequireBool(fv, "copied", rec.copied) ||
             !RequireBool(fv, "verified", rec.verified) ||
             !RequireBool(fv, "cleaned", rec.cleaned)) {
-            outErr = L"迁移日志 file 记录字段缺失或类型错误";
+            outErr = sysclean::i18n::Text(L"迁移日志 file 记录字段缺失或类型错误");
             return false;
         }
         if (sVol > UINT32_MAX || dVol > UINT32_MAX) {
-            outErr = L"迁移日志 file 卷序列号超出范围";
+            outErr = sysclean::i18n::Text(L"迁移日志 file 卷序列号超出范围");
             return false;
         }
         rec.srcVolumeSerial = static_cast<uint32_t>(sVol);
@@ -1756,7 +1757,7 @@ bool EnumerateTreeStrictImpl(
     }
     if (depth > kMaxTreeDepth) {
         ++counters.skippedUnsupported;
-        outBlockers.push_back(L"目录层级超过安全限制 (" + std::to_wstring(kMaxTreeDepth) + L")：" + curRel);
+        outBlockers.push_back(sysclean::i18n::Text(L"目录层级超过安全限制 (") + std::to_wstring(kMaxTreeDepth) + L")：" + curRel);
         return false;
     }
 
@@ -1766,7 +1767,7 @@ bool EnumerateTreeStrictImpl(
     FindGuard fg(FindFirstFileExW(search.c_str(), FindExInfoBasic, &wfd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
     if (!fg.valid()) {
         ++counters.skippedLocked;
-        outBlockers.push_back(L"无法枚举目录：" + curDir + L" - " + FormatWinError(GetLastError()));
+        outBlockers.push_back(sysclean::i18n::Text(L"无法枚举目录：") + curDir + L" - " + FormatWinError(GetLastError()));
         return false;
     }
 
@@ -1783,17 +1784,17 @@ bool EnumerateTreeStrictImpl(
         std::wstring childFull = JoinPath(rootDir, childRel);
         if (!IsValidRelativePath(childRel)) {
             ++counters.skippedUnsupported;
-            outBlockers.push_back(L"发现非法/不支持的文件名：" + childRel);
+            outBlockers.push_back(sysclean::i18n::Text(L"发现非法/不支持的文件名：") + childRel);
             continue;
         }
         if (IsReparsePoint(wfd.dwFileAttributes)) {
             ++counters.skippedReparse;
-            outBlockers.push_back(L"检测到符号链接/联接/重解析点，已阻断：" + childRel);
+            outBlockers.push_back(sysclean::i18n::Text(L"检测到符号链接/联接/重解析点，已阻断：") + childRel);
             continue;
         }
         if (IsCloudPlaceholder(wfd.dwFileAttributes)) {
             ++counters.skippedCloud;
-            outBlockers.push_back(L"检测到云端占位符文件，已阻断：" + childRel);
+            outBlockers.push_back(sysclean::i18n::Text(L"检测到云端占位符文件，已阻断：") + childRel);
             continue;
         }
         if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
@@ -1804,7 +1805,7 @@ bool EnumerateTreeStrictImpl(
                 outBlockers.push_back(adsErr);
             } else if (hasAds) {
                 ++counters.skippedStreams;
-                outBlockers.push_back(L"检测到目录备用数据流 (ADS)，已阻断：" + childRel);
+                outBlockers.push_back(sysclean::i18n::Text(L"检测到目录备用数据流 (ADS)，已阻断：") + childRel);
             }
             EnumerateTreeStrictImpl(rootDir, childRel, depth + 1, cancelFlag, outFiles, counters, outBlockers, outCancelled);
             if (outCancelled) return false;
@@ -1812,13 +1813,13 @@ bool EnumerateTreeStrictImpl(
         }
         if (wfd.dwFileAttributes & (FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_VIRTUAL)) {
             ++counters.skippedUnsupported;
-            outBlockers.push_back(L"检测到不支持的特殊文件类型：" + childRel);
+            outBlockers.push_back(sysclean::i18n::Text(L"检测到不支持的特殊文件类型：") + childRel);
             continue;
         }
 
         if (outFiles.size() >= kMaxFilesPerMigration) {
             ++counters.skippedUnsupported;
-            outBlockers.push_back(L"文件数量超过安全上限 (" + std::to_wstring(kMaxFilesPerMigration) + L")");
+            outBlockers.push_back(sysclean::i18n::Text(L"文件数量超过安全上限 (") + std::to_wstring(kMaxFilesPerMigration) + L")");
             return false;
         }
 
@@ -1832,29 +1833,29 @@ bool EnumerateTreeStrictImpl(
             nullptr);
         if (h == INVALID_HANDLE_VALUE) {
             ++counters.skippedLocked;
-            outBlockers.push_back(L"文件被锁定或无法读取：" + childRel + L" - " + FormatWinError(GetLastError()));
+            outBlockers.push_back(sysclean::i18n::Text(L"文件被锁定或无法读取：") + childRel + L" - " + FormatWinError(GetLastError()));
             continue;
         }
         HandleGuard hg(h);
         BY_HANDLE_FILE_INFORMATION info = {};
         if (!GetFileInformationByHandle(hg, &info)) {
             ++counters.skippedLocked;
-            outBlockers.push_back(L"无法获取文件信息：" + childRel);
+            outBlockers.push_back(sysclean::i18n::Text(L"无法获取文件信息：") + childRel);
             continue;
         }
         if (IsReparsePoint(info.dwFileAttributes)) {
             ++counters.skippedReparse;
-            outBlockers.push_back(L"检测到重解析点文件，已阻断：" + childRel);
+            outBlockers.push_back(sysclean::i18n::Text(L"检测到重解析点文件，已阻断：") + childRel);
             continue;
         }
         if (IsCloudPlaceholder(info.dwFileAttributes)) {
             ++counters.skippedCloud;
-            outBlockers.push_back(L"检测到云端占位符文件，已阻断：" + childRel);
+            outBlockers.push_back(sysclean::i18n::Text(L"检测到云端占位符文件，已阻断：") + childRel);
             continue;
         }
         if (info.nNumberOfLinks > 1) {
             ++counters.skippedHardlink;
-            outBlockers.push_back(L"检测到硬链接文件（链接数=" + std::to_wstring(info.nNumberOfLinks) + L"），已阻断：" + childRel);
+            outBlockers.push_back(sysclean::i18n::Text(L"检测到硬链接文件（链接数=") + std::to_wstring(info.nNumberOfLinks) + sysclean::i18n::Text(L"），已阻断：") + childRel);
             continue;
         }
         hg.reset();
@@ -1868,7 +1869,7 @@ bool EnumerateTreeStrictImpl(
         }
         if (hasAds) {
             ++counters.skippedStreams;
-            outBlockers.push_back(L"检测到备用数据流 (ADS)，已阻断：" + childRel);
+            outBlockers.push_back(sysclean::i18n::Text(L"检测到备用数据流 (ADS)，已阻断：") + childRel);
             continue;
         }
 
@@ -1884,7 +1885,7 @@ bool EnumerateTreeStrictImpl(
     DWORD err = GetLastError();
     if (err != ERROR_NO_MORE_FILES && err != ERROR_SUCCESS) {
         ++counters.skippedLocked;
-        outBlockers.push_back(L"枚举目录异常中断：" + curDir + L" - " + FormatWinError(err));
+        outBlockers.push_back(sysclean::i18n::Text(L"枚举目录异常中断：") + curDir + L" - " + FormatWinError(err));
         return false;
     }
     return outBlockers.empty();
@@ -1937,22 +1938,22 @@ bool CopyFileWithSha256(
         FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr);
     if (hSrc == INVALID_HANDLE_VALUE) {
-        outErr = L"无法打开源文件复制（可能被占用或已删除）：" + srcPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"无法打开源文件复制（可能被占用或已删除）：") + srcPath + L" - " + FormatWinError(GetLastError());
         return false;
     }
     HandleGuard srcGuard(hSrc);
 
     BY_HANDLE_FILE_INFORMATION srcInfo = {};
     if (!GetFileInformationByHandle(srcGuard, &srcInfo)) {
-        outErr = L"无法读取源文件元数据：" + srcPath;
+        outErr = sysclean::i18n::Text(L"无法读取源文件元数据：") + srcPath;
         return false;
     }
     if (IsReparsePoint(srcInfo.dwFileAttributes) || IsCloudPlaceholder(srcInfo.dwFileAttributes)) {
-        outErr = L"源文件变为重解析点或云占位符，已中止：" + srcPath;
+        outErr = sysclean::i18n::Text(L"源文件变为重解析点或云占位符，已中止：") + srcPath;
         return false;
     }
     if (srcInfo.nNumberOfLinks > 1) {
-        outErr = L"源文件变为硬链接，已中止：" + srcPath;
+        outErr = sysclean::i18n::Text(L"源文件变为硬链接，已中止：") + srcPath;
         return false;
     }
     uint64_t srcSize = CombineFileSize(srcInfo.nFileSizeHigh, srcInfo.nFileSizeLow);
@@ -1961,7 +1962,7 @@ bool CopyFileWithSha256(
     if (expectSrcMeta) {
         if (srcSize != expectedSrc.sizeBytes || srcMtime != expectedSrc.lastWriteUnix ||
             srcId != expectedSrc.srcFileId || srcInfo.dwVolumeSerialNumber != expectedSrc.srcVolumeSerial) {
-            outErr = L"源文件在复制前发生变更，已安全中止：" + expectedSrc.relPath;
+            outErr = sysclean::i18n::Text(L"源文件在复制前发生变更，已安全中止：") + expectedSrc.relPath;
             return false;
         }
     }
@@ -1976,7 +1977,7 @@ bool CopyFileWithSha256(
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
     if (hDst == INVALID_HANDLE_VALUE) {
-        outErr = L"无法创建目标临时文件：" + tmpDst + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"无法创建目标临时文件：") + tmpDst + L" - " + FormatWinError(GetLastError());
         return false;
     }
     HandleGuard dstGuard(hDst);
@@ -1989,13 +1990,13 @@ bool CopyFileWithSha256(
     BCryptAlgGuard alg;
     if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg.h, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) {
         cleanupTemp();
-        outErr = L"初始化 SHA-256 失败";
+        outErr = sysclean::i18n::Text(L"初始化 SHA-256 失败");
         return false;
     }
     BCryptHashGuard hash;
     if (!BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash.h, nullptr, 0, nullptr, 0, 0))) {
         cleanupTemp();
-        outErr = L"创建 SHA-256 上下文失败";
+        outErr = sysclean::i18n::Text(L"创建 SHA-256 上下文失败");
         return false;
     }
 
@@ -2005,25 +2006,25 @@ bool CopyFileWithSha256(
         if (cancelFlag.load(std::memory_order_relaxed)) {
             cleanupTemp();
             outCancelled = true;
-            outErr = L"已取消复制";
+            outErr = sysclean::i18n::Text(L"已取消复制");
             return false;
         }
         DWORD readBytes = 0;
         if (!ReadFile(srcGuard, buf.data(), static_cast<DWORD>(buf.size()), &readBytes, nullptr)) {
             cleanupTemp();
-            outErr = L"读取源文件失败：" + srcPath + L" - " + FormatWinError(GetLastError());
+            outErr = sysclean::i18n::Text(L"读取源文件失败：") + srcPath + L" - " + FormatWinError(GetLastError());
             return false;
         }
         if (readBytes == 0) break;
         if (!BCRYPT_SUCCESS(BCryptHashData(hash, buf.data(), readBytes, 0))) {
             cleanupTemp();
-            outErr = L"计算 SHA-256 失败：" + srcPath;
+            outErr = sysclean::i18n::Text(L"计算 SHA-256 失败：") + srcPath;
             return false;
         }
         DWORD written = 0;
         if (!WriteFile(dstGuard, buf.data(), readBytes, &written, nullptr) || written != readBytes) {
             cleanupTemp();
-            outErr = L"写入目标文件失败（可能是空间不足）：" + dstPath + L" - " + FormatWinError(GetLastError());
+            outErr = sysclean::i18n::Text(L"写入目标文件失败（可能是空间不足）：") + dstPath + L" - " + FormatWinError(GetLastError());
             return false;
         }
         copiedTotal += readBytes;
@@ -2036,27 +2037,27 @@ bool CopyFileWithSha256(
         FileTimeToUnixSeconds(srcAfter.ftLastWriteTime) != srcMtime ||
         copiedTotal != srcSize) {
         cleanupTemp();
-        outErr = L"源文件在复制过程中发生变更，已安全中止：" + srcPath;
+        outErr = sysclean::i18n::Text(L"源文件在复制过程中发生变更，已安全中止：") + srcPath;
         return false;
     }
 
     BYTE digest[32] = {};
     if (!BCRYPT_SUCCESS(BCryptFinishHash(hash, digest, sizeof(digest), 0))) {
         cleanupTemp();
-        outErr = L"完成 SHA-256 失败：" + srcPath;
+        outErr = sysclean::i18n::Text(L"完成 SHA-256 失败：") + srcPath;
         return false;
     }
     SetFileTime(dstGuard, &srcInfo.ftCreationTime, &srcInfo.ftLastAccessTime, &srcInfo.ftLastWriteTime);
     if (!FlushFileBuffers(dstGuard)) {
         cleanupTemp();
-        outErr = L"刷盘目标文件失败：" + dstPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"刷盘目标文件失败：") + dstPath + L" - " + FormatWinError(GetLastError());
         return false;
     }
 
     BY_HANDLE_FILE_INFORMATION dstInfo = {};
     if (!GetFileInformationByHandle(dstGuard, &dstInfo)) {
         cleanupTemp();
-        outErr = L"无法获取目标文件标识：" + dstPath;
+        outErr = sysclean::i18n::Text(L"无法获取目标文件标识：") + dstPath;
         return false;
     }
     outDstVolSerial = dstInfo.dwVolumeSerialNumber;
@@ -2065,7 +2066,7 @@ bool CopyFileWithSha256(
 
     if (!MoveFileExW(ToLongPath(tmpDst).c_str(), ToLongPath(dstPath).c_str(),
                      (expectSrcMeta ? 0 : MOVEFILE_REPLACE_EXISTING) | MOVEFILE_WRITE_THROUGH)) {
-        outErr = L"原子落盘目标文件失败：" + dstPath + L" - " + FormatWinError(GetLastError());
+        outErr = sysclean::i18n::Text(L"原子落盘目标文件失败：") + dstPath + L" - " + FormatWinError(GetLastError());
         DeleteFileW(ToLongPath(tmpDst).c_str());
         return false;
     }
@@ -2122,7 +2123,7 @@ bool VerifyJournalTrees(
     }
     if (srcVol != journal.sourceVolumeSerial || srcId != journal.sourceRootFileId) {
         outHasConflict = true;
-        outErr = L"源目录身份已变更（卷序列号或目录 ID 不匹配），已停止校验";
+        outErr = sysclean::i18n::Text(L"源目录身份已变更（卷序列号或目录 ID 不匹配），已停止校验");
         return false;
     }
     if (!GetDirectoryIdentity(journal.targetPath, dstVol, dstId, dstFinal, outErr)) {
@@ -2131,7 +2132,7 @@ bool VerifyJournalTrees(
     }
     if (dstVol != journal.targetVolumeSerial || dstId != journal.targetRootFileId) {
         outHasConflict = true;
-        outErr = L"目标目录身份已变更（卷序列号或目录 ID 不匹配），已停止校验";
+        outErr = sysclean::i18n::Text(L"目标目录身份已变更（卷序列号或目录 ID 不匹配），已停止校验");
         return false;
     }
 
@@ -2139,15 +2140,15 @@ bool VerifyJournalTrees(
     TreeScanCounters c1, c2;
     std::vector<std::wstring> blockers;
     if (!EnumerateTreeStrict(journal.sourcePath, cancelFlag, srcFiles, c1, blockers, outCancelled)) {
-        if (outCancelled) { outErr = L"校验已取消"; return false; }
+        if (outCancelled) { outErr = sysclean::i18n::Text(L"校验已取消"); return false; }
         outHasConflict = true;
-        outErr = blockers.empty() ? L"源目录枚举失败" : blockers[0];
+        outErr = blockers.empty() ? sysclean::i18n::Text(L"源目录枚举失败") : blockers[0];
         return false;
     }
     if (!EnumerateTreeStrict(journal.targetPath, cancelFlag, dstFiles, c2, blockers, outCancelled)) {
-        if (outCancelled) { outErr = L"校验已取消"; return false; }
+        if (outCancelled) { outErr = sysclean::i18n::Text(L"校验已取消"); return false; }
         outHasConflict = true;
-        outErr = blockers.empty() ? L"目标目录枚举失败" : blockers[0];
+        outErr = blockers.empty() ? sysclean::i18n::Text(L"目标目录枚举失败") : blockers[0];
         return false;
     }
 
@@ -2157,9 +2158,9 @@ bool VerifyJournalTrees(
 
     if (srcFiles.size() != journal.files.size() || dstFiles.size() != journal.files.size()) {
         outHasConflict = true;
-        outErr = L"文件数量不一致（日志=" + std::to_wstring(journal.files.size()) +
-                 L"，源=" + std::to_wstring(srcFiles.size()) +
-                 L"，目标=" + std::to_wstring(dstFiles.size()) + L"）";
+        outErr = sysclean::i18n::Text(L"文件数量不一致（日志=") + std::to_wstring(journal.files.size()) +
+                 sysclean::i18n::Text(L"，源=") + std::to_wstring(srcFiles.size()) +
+                 sysclean::i18n::Text(L"，目标=") + std::to_wstring(dstFiles.size()) + L"）";
         return false;
     }
 
@@ -2167,12 +2168,12 @@ bool VerifyJournalTrees(
         std::wstring k = CanonicalKey(f.relPath);
         if (srcMap.count(k) == 0) {
             outHasConflict = true;
-            outErr = L"源目录缺少文件：" + f.relPath;
+            outErr = sysclean::i18n::Text(L"源目录缺少文件：") + f.relPath;
             return false;
         }
         if (dstMap.count(k) == 0) {
             outHasConflict = true;
-            outErr = L"目标目录缺少文件：" + f.relPath;
+            outErr = sysclean::i18n::Text(L"目标目录缺少文件：") + f.relPath;
             return false;
         }
     }
@@ -2182,10 +2183,10 @@ bool VerifyJournalTrees(
     for (auto& rec : journal.files) {
         if (cancelFlag.load(std::memory_order_relaxed)) {
             outCancelled = true;
-            outErr = L"校验已取消";
+            outErr = sysclean::i18n::Text(L"校验已取消");
             return false;
         }
-        EmitProgress(onProgress, MigrationPhase::Verifying, L"正在 SHA-256 双向校验",
+        EmitProgress(onProgress, MigrationPhase::Verifying, sysclean::i18n::Text(L"正在 SHA-256 双向校验"),
                      rec.relPath, bytesDone, journal.totalBytes, filesDone, journal.totalFiles);
 
         std::wstring srcFull = JoinPath(journal.sourcePath, rec.relPath);
@@ -2201,7 +2202,7 @@ bool VerifyJournalTrees(
         if (sSize != rec.sizeBytes || sMtime != rec.lastWriteUnix ||
             sVol != rec.srcVolumeSerial || sId != rec.srcFileId) {
             outHasConflict = true;
-            outErr = L"源文件身份或修改时间已变更：" + rec.relPath;
+            outErr = sysclean::i18n::Text(L"源文件身份或修改时间已变更：") + rec.relPath;
             return false;
         }
         if (!ComputeFileSha256AndMeta(dstFull, cancelFlag, dstHash, dSize, dMtime, dVol, dId, outCancelled, outErr)) {
@@ -2211,7 +2212,7 @@ bool VerifyJournalTrees(
         if (dSize != rec.sizeBytes || srcHash != dstHash ||
             (!rec.sha256Hex.empty() && srcHash != rec.sha256Hex)) {
             outHasConflict = true;
-            outErr = L"SHA-256 校验不一致：" + rec.relPath;
+            outErr = sysclean::i18n::Text(L"SHA-256 校验不一致：") + rec.relPath;
             return false;
         }
         rec.sha256Hex = srcHash;
@@ -2224,7 +2225,7 @@ bool VerifyJournalTrees(
         ++filesDone;
     }
 
-    EmitProgress(onProgress, MigrationPhase::Verifying, L"SHA-256 双向校验完成",
+    EmitProgress(onProgress, MigrationPhase::Verifying, sysclean::i18n::Text(L"SHA-256 双向校验完成"),
                  journal.targetPath, journal.totalBytes, journal.totalBytes, journal.totalFiles, journal.totalFiles);
     return true;
 }
@@ -2243,63 +2244,63 @@ bool ValidateTargetPreflight(
 
     std::wstring targetPath = CleanLocalPath(rawTargetPath);
     if (targetPath.empty() || !IsFixedLocalPath(targetPath) || HasInvalidPathCharsOrSegments(targetPath, true)) {
-        outBlockers.push_back(L"目标路径无效，必须是绝对本地固定盘目录路径");
+        outBlockers.push_back(sysclean::i18n::Text(L"目标路径无效，必须是绝对本地固定盘目录路径"));
         return false;
     }
     if (IsDriveRoot(targetPath)) {
-        outBlockers.push_back(L"目标不能是磁盘根目录，请选择专用的空子目录");
+        outBlockers.push_back(sysclean::i18n::Text(L"目标不能是磁盘根目录，请选择专用的空子目录"));
         return false;
     }
     if (IsDangerousRootTarget(targetPath)) {
-        outBlockers.push_back(L"目标路径属于系统或受保护目录，已拒绝：" + targetPath);
+        outBlockers.push_back(sysclean::i18n::Text(L"目标路径属于系统或受保护目录，已拒绝：") + targetPath);
         return false;
     }
     if (LooksLikeCloudPath(targetPath)) {
-        outBlockers.push_back(L"目标路径疑似云盘同步目录，已拒绝：" + targetPath);
+        outBlockers.push_back(sysclean::i18n::Text(L"目标路径疑似云盘同步目录，已拒绝：") + targetPath);
         return false;
     }
     if (PathsEqualOrOverlap(sourcePath, targetPath)) {
-        outBlockers.push_back(L"目标路径与源路径相同或存在包含重叠");
+        outBlockers.push_back(sysclean::i18n::Text(L"目标路径与源路径相同或存在包含重叠"));
         return false;
     }
 
     std::wstring badReparse;
     if (HasReparsePointInExistingAncestors(targetPath, badReparse)) {
-        outBlockers.push_back(L"目标路径或其父目录包含重解析点/联接：" + badReparse);
+        outBlockers.push_back(sysclean::i18n::Text(L"目标路径或其父目录包含重解析点/联接：") + badReparse);
         return false;
     }
 
     if (!QueryVolumeInfoForPath(sourcePath, outSrcVol)) {
-        outBlockers.push_back(L"无法查询源目录所在卷信息");
+        outBlockers.push_back(sysclean::i18n::Text(L"无法查询源目录所在卷信息"));
         return false;
     }
     if (!QueryVolumeInfoForPath(targetPath, outDstVol)) {
-        outBlockers.push_back(L"无法查询目标目录所在卷信息");
+        outBlockers.push_back(sysclean::i18n::Text(L"无法查询目标目录所在卷信息"));
         return false;
     }
     if (!outDstVol.isFixedNtfs) {
-        outBlockers.push_back(L"目标磁盘必须是固定本地 NTFS 磁盘（当前：" + outDstVol.fileSystem + L"）");
+        outBlockers.push_back(sysclean::i18n::Text(L"目标磁盘必须是固定本地 NTFS 磁盘（当前：") + outDstVol.fileSystem + L"）");
         return false;
     }
     if (!opts.allowSystemDriveTargetForTest && outDstVol.isSystemDrive) {
-        outBlockers.push_back(L"目标不能位于系统盘 (" + outDstVol.rootPath + L")");
+        outBlockers.push_back(sysclean::i18n::Text(L"目标不能位于系统盘 (") + outDstVol.rootPath + L")");
         return false;
     }
     if (!opts.allowSameVolumeForTest &&
         !outSrcVol.volumeGuid.empty() && !outDstVol.volumeGuid.empty() &&
         EqualsI(outSrcVol.volumeGuid, outDstVol.volumeGuid)) {
-        outBlockers.push_back(L"目标磁盘必须与源目录所在磁盘不同");
+        outBlockers.push_back(sysclean::i18n::Text(L"目标磁盘必须与源目录所在磁盘不同"));
         return false;
     }
 
     if (PathExistsRaw(targetPath)) {
         DWORD attrs = GetFileAttributesW(ToLongPath(targetPath).c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-            outBlockers.push_back(L"目标路径已存在且不是目录：" + targetPath);
+            outBlockers.push_back(sysclean::i18n::Text(L"目标路径已存在且不是目录：") + targetPath);
             return false;
         }
         if (IsReparsePoint(attrs) || IsCloudPlaceholder(attrs)) {
-            outBlockers.push_back(L"目标目录为重解析点或云占位符：" + targetPath);
+            outBlockers.push_back(sysclean::i18n::Text(L"目标目录为重解析点或云占位符：") + targetPath);
             return false;
         }
         bool empty = false;
@@ -2309,7 +2310,7 @@ bool ValidateTargetPreflight(
             return false;
         }
         if (!empty) {
-            outBlockers.push_back(L"目标目录非空；请指定一个全新的或空的专用目录：" + targetPath);
+            outBlockers.push_back(sysclean::i18n::Text(L"目标目录非空；请指定一个全新的或空的专用目录：") + targetPath);
             return false;
         }
         std::wstring dstFinal, idErr;
@@ -2323,7 +2324,7 @@ bool ValidateTargetPreflight(
             std::wstring sFinal, sErr;
             if (GetDirectoryIdentity(sourcePath, sVol, sId, sFinal, sErr) && !sFinal.empty()) {
                 if (PathsEqualOrOverlap(sFinal, dstFinal)) {
-                    outBlockers.push_back(L"解析真实路径后发现源与目标重叠");
+                    outBlockers.push_back(sysclean::i18n::Text(L"解析真实路径后发现源与目标重叠"));
                     return false;
                 }
             }
@@ -2336,7 +2337,7 @@ bool ValidateTargetPreflight(
     } else {
         std::wstring ancestor = FindNearestExistingAncestor(targetPath);
         if (ancestor.empty()) {
-            outBlockers.push_back(L"无法定位目标路径的有效父目录：" + targetPath);
+            outBlockers.push_back(sysclean::i18n::Text(L"无法定位目标路径的有效父目录：") + targetPath);
             return false;
         }
         std::wstring aclErr;
@@ -2359,28 +2360,28 @@ MigrationEngine::MigrationEngine(MigrationOptions options)
 
 std::wstring MigrationEngine::KindDisplayName(MigrationTargetKind kind) {
     switch (kind) {
-        case MigrationTargetKind::Downloads: return L"下载文件夹 (Downloads)";
-        case MigrationTargetKind::NpmCache: return L"npm 包缓存";
-        case MigrationTargetKind::PipCache: return L"pip 包缓存";
+        case MigrationTargetKind::Downloads: return sysclean::i18n::Text(L"下载文件夹 (Downloads)");
+        case MigrationTargetKind::NpmCache: return sysclean::i18n::Text(L"npm 包缓存");
+        case MigrationTargetKind::PipCache: return sysclean::i18n::Text(L"pip 包缓存");
     }
-    return L"未知项";
+    return sysclean::i18n::Text(L"未知项");
 }
 
 std::wstring MigrationEngine::PhaseDisplayName(MigrationPhase phase) {
     switch (phase) {
-        case MigrationPhase::Idle: return L"空闲";
-        case MigrationPhase::Planned: return L"已规划";
-        case MigrationPhase::Copying: return L"复制中";
-        case MigrationPhase::Verifying: return L"校验中";
-        case MigrationPhase::Switching: return L"切换配置中";
-        case MigrationPhase::Switched: return L"已切换（待确认清理原目录）";
-        case MigrationPhase::Completed: return L"已完成";
-        case MigrationPhase::RolledBack: return L"已回滚";
-        case MigrationPhase::Conflict: return L"存在冲突（已阻止）";
-        case MigrationPhase::Failed: return L"失败（原目录已保留）";
-        case MigrationPhase::Cancelled: return L"已取消";
+        case MigrationPhase::Idle: return sysclean::i18n::Text(L"空闲");
+        case MigrationPhase::Planned: return sysclean::i18n::Text(L"已规划");
+        case MigrationPhase::Copying: return sysclean::i18n::Text(L"复制中");
+        case MigrationPhase::Verifying: return sysclean::i18n::Text(L"校验中");
+        case MigrationPhase::Switching: return sysclean::i18n::Text(L"切换配置中");
+        case MigrationPhase::Switched: return sysclean::i18n::Text(L"已切换（待确认清理原目录）");
+        case MigrationPhase::Completed: return sysclean::i18n::Text(L"已完成");
+        case MigrationPhase::RolledBack: return sysclean::i18n::Text(L"已回滚");
+        case MigrationPhase::Conflict: return sysclean::i18n::Text(L"存在冲突（已阻止）");
+        case MigrationPhase::Failed: return sysclean::i18n::Text(L"失败（原目录已保留）");
+        case MigrationPhase::Cancelled: return sysclean::i18n::Text(L"已取消");
     }
-    return L"未知状态";
+    return sysclean::i18n::Text(L"未知状态");
 }
 
 std::wstring MigrationEngine::DefaultJournalDirectory() {
@@ -2432,7 +2433,7 @@ std::vector<MigrationCandidate> MigrationEngine::DiscoverCandidates() const {
                 c.estimatedBytes = ts.totalBytes;
                 c.estimatedFiles = ts.fileCount;
                 if (ts.hitLimit) {
-                    c.warnings.push_back(L"文件数或层级较大，体积为估算值；执行计划时会进行完整预检。");
+                    c.warnings.push_back(sysclean::i18n::Text(L"文件数或层级较大，体积为估算值；执行计划时会进行完整预检。"));
                 }
             }
         }
@@ -2450,7 +2451,7 @@ std::vector<MigrationCandidate> MigrationEngine::DiscoverCandidates() const {
         std::wstring err;
         if (!backend.getCurrent(c.kind, c.currentPath, st, err) || c.currentPath.empty()) {
             c.state = MigrationDetectState::UnsupportedOrUnknown;
-            c.statusText = err.empty() ? L"无法识别当前 Downloads 目录" : err;
+            c.statusText = err.empty() ? sysclean::i18n::Text(L"无法识别当前 Downloads 目录") : err;
         } else {
             finalizeSizeAndVolume(c);
 
@@ -2472,31 +2473,31 @@ std::vector<MigrationCandidate> MigrationEngine::DiscoverCandidates() const {
 
             if (policyBlocksChange) {
                 c.state = MigrationDetectState::ManagedOrPolicy;
-                c.statusText = L"检测到组策略限制修改个人目录，已跳过";
+                c.statusText = sysclean::i18n::Text(L"检测到组策略限制修改个人目录，已跳过");
             } else if (LooksLikeCloudPath(c.currentPath) || IsCloudPlaceholder(attrs)) {
                 c.state = MigrationDetectState::CloudRedirected;
-                c.statusText = L"检测到云盘重定向或占位符目录，已安全跳过";
+                c.statusText = sysclean::i18n::Text(L"检测到云盘重定向或占位符目录，已安全跳过");
             } else if (attrs != INVALID_FILE_ATTRIBUTES && IsReparsePoint(attrs)) {
                 c.state = MigrationDetectState::CloudRedirected;
-                c.statusText = L"Downloads 为重解析点/符号链接，已安全跳过";
+                c.statusText = sysclean::i18n::Text(L"Downloads 为重解析点/符号链接，已安全跳过");
             } else if (!PathExistsRaw(c.currentPath) || !IsDirectoryRaw(c.currentPath)) {
                 c.state = MigrationDetectState::Missing;
-                c.statusText = L"当前 Downloads 目录不存在，请先修复系统默认位置";
+                c.statusText = sysclean::i18n::Text(L"当前 Downloads 目录不存在，请先修复系统默认位置");
             } else if (IsDangerousRootTarget(c.currentPath) || regConflict) {
                 c.state = MigrationDetectState::Conflict;
-                c.statusText = regConflict ? L"Known Folder 与 User Shell Folders 注册表配置不一致，已跳过"
-                                           : L"Downloads 指向系统/根敏感路径，已安全跳过";
+                c.statusText = regConflict ? sysclean::i18n::Text(L"Known Folder 与 User Shell Folders 注册表配置不一致，已跳过")
+                                           : sysclean::i18n::Text(L"Downloads 指向系统/根敏感路径，已安全跳过");
             } else if (!c.onSystemDrive) {
                 MigrationVolumeInfo vi;
                 QueryVolumeInfoForPath(c.currentPath, vi);
                 c.state = vi.isFixedNtfs ? MigrationDetectState::AlreadyMigrated : MigrationDetectState::UnsupportedOrUnknown;
-                c.statusText = vi.isFixedNtfs ? L"已位于非系统固定 NTFS 磁盘"
-                                              : L"当前位于非固定 NTFS 卷，无法安全迁移";
+                c.statusText = vi.isFixedNtfs ? sysclean::i18n::Text(L"已位于非系统固定 NTFS 磁盘")
+                                              : sysclean::i18n::Text(L"当前位于非固定 NTFS 卷，无法安全迁移");
             } else {
                 c.state = MigrationDetectState::Ready;
                 c.canMigrate = !c.hasPendingJournal;
-                c.statusText = c.hasPendingJournal ? L"存在未完成的迁移日志，请先恢复校验或回滚"
-                                                   : L"可安全迁移至其他固定 NTFS 磁盘";
+                c.statusText = c.hasPendingJournal ? sysclean::i18n::Text(L"存在未完成的迁移日志，请先恢复校验或回滚")
+                                                   : sysclean::i18n::Text(L"可安全迁移至其他固定 NTFS 磁盘");
             }
         }
         result.push_back(std::move(c));
@@ -2535,7 +2536,7 @@ std::vector<MigrationCandidate> MigrationEngine::DiscoverCandidates() const {
         MigrationSettingState st;
         std::wstring err;
         backend.getCurrent(c.kind, c.currentPath, st, err);
-        c.configSource = userExists ? L"用户环境变量 NPM_CONFIG_CACHE" : L"默认目录 (%LocalAppData%\\npm-cache)";
+        c.configSource = userExists ? sysclean::i18n::Text(L"用户环境变量 NPM_CONFIG_CACHE") : sysclean::i18n::Text(L"默认目录 (%LocalAppData%\\npm-cache)");
         finalizeSizeAndVolume(c);
 
         std::wstring pLocal = CleanLocalPath(JoinPath(localApp, L"npm-cache"));
@@ -2545,43 +2546,43 @@ std::vector<MigrationCandidate> MigrationEngine::DiscoverCandidates() const {
 
         if (machExists || hasGlobalRc) {
             c.state = MigrationDetectState::ManagedOrPolicy;
-            c.statusText = machExists ? L"检测到系统级 NPM_CONFIG_CACHE 托管配置，已跳过"
-                                      : L"检测到全局 npmrc 配置 cache=" + globalRcCache + L"，已跳过";
+            c.statusText = machExists ? sysclean::i18n::Text(L"检测到系统级 NPM_CONFIG_CACHE 托管配置，已跳过")
+                                      : sysclean::i18n::Text(L"检测到全局 npmrc 配置 cache=") + globalRcCache + sysclean::i18n::Text(L"，已跳过");
         } else if (hasUserRc) {
             c.state = MigrationDetectState::Conflict;
-            c.statusText = L"检测到用户 .npmrc 中显式配置了 cache=" + userRcCache + L"，避免与环境变量冲突已跳过";
+            c.statusText = sysclean::i18n::Text(L"检测到用户 .npmrc 中显式配置了 cache=") + userRcCache + sysclean::i18n::Text(L"，避免与环境变量冲突已跳过");
         } else if (userExists && !procVal.empty() && CanonicalKey(ExpandEnv(userVal)) != CanonicalKey(ExpandEnv(procVal))) {
             c.state = MigrationDetectState::Conflict;
-            c.statusText = L"当前进程 NPM_CONFIG_CACHE 与用户注册表不一致，已跳过";
+            c.statusText = sysclean::i18n::Text(L"当前进程 NPM_CONFIG_CACHE 与用户注册表不一致，已跳过");
         } else if (!userExists && !procVal.empty()) {
             c.state = MigrationDetectState::Conflict;
-            c.statusText = L"检测到临时进程级 NPM_CONFIG_CACHE（未写入用户环境变量），已跳过";
+            c.statusText = sysclean::i18n::Text(L"检测到临时进程级 NPM_CONFIG_CACHE（未写入用户环境变量），已跳过");
         } else if (bothDefaultExist) {
             c.state = MigrationDetectState::Conflict;
-            c.statusText = L"同时存在 LocalAppData 与 Roaming 两个 npm-cache 目录，无法确定当前使用项，已跳过";
+            c.statusText = sysclean::i18n::Text(L"同时存在 LocalAppData 与 Roaming 两个 npm-cache 目录，无法确定当前使用项，已跳过");
         } else if (c.currentPath.empty()) {
             c.state = MigrationDetectState::UnsupportedOrUnknown;
-            c.statusText = L"无法确定 npm 缓存路径";
+            c.statusText = sysclean::i18n::Text(L"无法确定 npm 缓存路径");
         } else {
             DWORD attrs = GetFileAttributesW(ToLongPath(c.currentPath).c_str());
             if (LooksLikeCloudPath(c.currentPath) || IsCloudPlaceholder(attrs) ||
                 (attrs != INVALID_FILE_ATTRIBUTES && IsReparsePoint(attrs))) {
                 c.state = MigrationDetectState::CloudRedirected;
-                c.statusText = L"npm 缓存位于云盘/重解析点目录，已跳过";
+                c.statusText = sysclean::i18n::Text(L"npm 缓存位于云盘/重解析点目录，已跳过");
             } else if (!IsDirectoryRaw(c.currentPath)) {
                 c.state = MigrationDetectState::Missing;
-                c.statusText = L"未检测到现有的 npm 缓存目录";
+                c.statusText = sysclean::i18n::Text(L"未检测到现有的 npm 缓存目录");
             } else if (!c.onSystemDrive) {
                 MigrationVolumeInfo vi;
                 QueryVolumeInfoForPath(c.currentPath, vi);
                 c.state = vi.isFixedNtfs ? MigrationDetectState::AlreadyMigrated : MigrationDetectState::UnsupportedOrUnknown;
-                c.statusText = vi.isFixedNtfs ? L"已位于非系统固定 NTFS 磁盘"
-                                              : L"当前位于非固定 NTFS 卷，无法安全迁移";
+                c.statusText = vi.isFixedNtfs ? sysclean::i18n::Text(L"已位于非系统固定 NTFS 磁盘")
+                                              : sysclean::i18n::Text(L"当前位于非固定 NTFS 卷，无法安全迁移");
             } else {
                 c.state = MigrationDetectState::Ready;
                 c.canMigrate = !c.hasPendingJournal;
-                c.statusText = c.hasPendingJournal ? L"存在未完成的迁移日志，请先恢复校验或回滚"
-                                                   : L"可通过用户环境变量 NPM_CONFIG_CACHE 迁移";
+                c.statusText = c.hasPendingJournal ? sysclean::i18n::Text(L"存在未完成的迁移日志，请先恢复校验或回滚")
+                                                   : sysclean::i18n::Text(L"可通过用户环境变量 NPM_CONFIG_CACHE 迁移");
             }
         }
         result.push_back(std::move(c));
@@ -2627,49 +2628,49 @@ std::vector<MigrationCandidate> MigrationEngine::DiscoverCandidates() const {
         MigrationSettingState st;
         std::wstring err;
         backend.getCurrent(c.kind, c.currentPath, st, err);
-        c.configSource = userExists ? L"用户环境变量 PIP_CACHE_DIR" : L"默认目录 (%LocalAppData%\\pip\\Cache)";
+        c.configSource = userExists ? sysclean::i18n::Text(L"用户环境变量 PIP_CACHE_DIR") : sysclean::i18n::Text(L"默认目录 (%LocalAppData%\\pip\\Cache)");
         finalizeSizeAndVolume(c);
 
         if (machExists || hasGlobalIni) {
             c.state = MigrationDetectState::ManagedOrPolicy;
-            c.statusText = machExists ? L"检测到系统级 PIP_CACHE_DIR 托管配置，已跳过"
-                                      : L"检测到全局 pip.ini 配置 cache-dir=" + globalIniVal + L"，已跳过";
+            c.statusText = machExists ? sysclean::i18n::Text(L"检测到系统级 PIP_CACHE_DIR 托管配置，已跳过")
+                                      : sysclean::i18n::Text(L"检测到全局 pip.ini 配置 cache-dir=") + globalIniVal + sysclean::i18n::Text(L"，已跳过");
         } else if (!pipConfigEnv.empty()) {
             c.state = MigrationDetectState::Conflict;
-            c.statusText = L"检测到自定义 PIP_CONFIG_FILE 环境变量，无法确定优先级，已跳过";
+            c.statusText = sysclean::i18n::Text(L"检测到自定义 PIP_CONFIG_FILE 环境变量，无法确定优先级，已跳过");
         } else if (hasUserIni || hasUserNoCache || pipNoCache == L"1" || pipNoCache == L"true" || pipNoCache == L"yes") {
             c.state = MigrationDetectState::Conflict;
-            c.statusText = hasUserIni ? L"检测到 pip.ini 显式配置 cache-dir=" + userIniVal + L"，避免冲突已跳过"
-                                      : L"检测到 pip 禁用了缓存 (no-cache-dir)，已跳过";
+            c.statusText = hasUserIni ? sysclean::i18n::Text(L"检测到 pip.ini 显式配置 cache-dir=") + userIniVal + sysclean::i18n::Text(L"，避免冲突已跳过")
+                                      : sysclean::i18n::Text(L"检测到 pip 禁用了缓存 (no-cache-dir)，已跳过");
         } else if (userExists && !procVal.empty() && CanonicalKey(ExpandEnv(userVal)) != CanonicalKey(ExpandEnv(procVal))) {
             c.state = MigrationDetectState::Conflict;
-            c.statusText = L"当前进程 PIP_CACHE_DIR 与用户注册表不一致，已跳过";
+            c.statusText = sysclean::i18n::Text(L"当前进程 PIP_CACHE_DIR 与用户注册表不一致，已跳过");
         } else if (!userExists && !procVal.empty()) {
             c.state = MigrationDetectState::Conflict;
-            c.statusText = L"检测到临时进程级 PIP_CACHE_DIR（未写入用户环境变量），已跳过";
+            c.statusText = sysclean::i18n::Text(L"检测到临时进程级 PIP_CACHE_DIR（未写入用户环境变量），已跳过");
         } else if (c.currentPath.empty()) {
             c.state = MigrationDetectState::UnsupportedOrUnknown;
-            c.statusText = L"无法确定 pip 缓存路径";
+            c.statusText = sysclean::i18n::Text(L"无法确定 pip 缓存路径");
         } else {
             DWORD attrs = GetFileAttributesW(ToLongPath(c.currentPath).c_str());
             if (LooksLikeCloudPath(c.currentPath) || IsCloudPlaceholder(attrs) ||
                 (attrs != INVALID_FILE_ATTRIBUTES && IsReparsePoint(attrs))) {
                 c.state = MigrationDetectState::CloudRedirected;
-                c.statusText = L"pip 缓存位于云盘/重解析点目录，已跳过";
+                c.statusText = sysclean::i18n::Text(L"pip 缓存位于云盘/重解析点目录，已跳过");
             } else if (!IsDirectoryRaw(c.currentPath)) {
                 c.state = MigrationDetectState::Missing;
-                c.statusText = L"未检测到现有的 pip 缓存目录";
+                c.statusText = sysclean::i18n::Text(L"未检测到现有的 pip 缓存目录");
             } else if (!c.onSystemDrive) {
                 MigrationVolumeInfo vi;
                 QueryVolumeInfoForPath(c.currentPath, vi);
                 c.state = vi.isFixedNtfs ? MigrationDetectState::AlreadyMigrated : MigrationDetectState::UnsupportedOrUnknown;
-                c.statusText = vi.isFixedNtfs ? L"已位于非系统固定 NTFS 磁盘"
-                                              : L"当前位于非固定 NTFS 卷，无法安全迁移";
+                c.statusText = vi.isFixedNtfs ? sysclean::i18n::Text(L"已位于非系统固定 NTFS 磁盘")
+                                              : sysclean::i18n::Text(L"当前位于非固定 NTFS 卷，无法安全迁移");
             } else {
                 c.state = MigrationDetectState::Ready;
                 c.canMigrate = !c.hasPendingJournal;
-                c.statusText = c.hasPendingJournal ? L"存在未完成的迁移日志，请先恢复校验或回滚"
-                                                   : L"可通过用户环境变量 PIP_CACHE_DIR 迁移";
+                c.statusText = c.hasPendingJournal ? sysclean::i18n::Text(L"存在未完成的迁移日志，请先恢复校验或回滚")
+                                                   : sysclean::i18n::Text(L"可通过用户环境变量 PIP_CACHE_DIR 迁移");
             }
         }
         result.push_back(std::move(c));
@@ -2688,7 +2689,7 @@ std::vector<MigrationGuidanceItem> MigrationEngine::EstimateReadOnlyGuidance(con
     if (!cancelFlag.load(std::memory_order_relaxed)) {
         MigrationGuidanceItem d;
         d.id = "docker";
-        d.name = L"Docker Desktop 数据盘（仅估算与指引）";
+        d.name = sysclean::i18n::Text(L"Docker Desktop 数据盘（仅估算与指引）");
         std::vector<std::wstring> paths = {
             JoinPath(localApp, L"Docker\\wsl"),
             JoinPath(progData, L"DockerDesktop")
@@ -2707,7 +2708,7 @@ std::vector<MigrationGuidanceItem> MigrationEngine::EstimateReadOnlyGuidance(con
                 d.estimatedFiles += st.fileCount;
             }
         }
-        d.guidance = L"此项不自动迁移。请在 Docker Desktop → Settings → Resources → Advanced 中修改 Disk image location，或完全退出 Docker 并执行 wsl --shutdown 后手动迁移 vhdx。";
+        d.guidance = sysclean::i18n::Text(L"此项不自动迁移。请在 Docker Desktop → Settings → Resources → Advanced 中修改 Disk image location，或完全退出 Docker 并执行 wsl --shutdown 后手动迁移 vhdx。");
         items.push_back(std::move(d));
     }
 
@@ -2715,7 +2716,7 @@ std::vector<MigrationGuidanceItem> MigrationEngine::EstimateReadOnlyGuidance(con
     if (!cancelFlag.load(std::memory_order_relaxed)) {
         MigrationGuidanceItem w;
         w.id = "wsl";
-        w.name = L"WSL 发行版虚拟磁盘（仅估算与指引）";
+        w.name = sysclean::i18n::Text(L"WSL 发行版虚拟磁盘（仅估算与指引）");
         std::unordered_set<std::wstring> seen;
         HKeyGuard lxss;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Lxss", 0, KEY_READ, &lxss) == ERROR_SUCCESS) {
@@ -2742,7 +2743,7 @@ std::vector<MigrationGuidanceItem> MigrationEngine::EstimateReadOnlyGuidance(con
                 }
             }
         }
-        w.guidance = L"此项不自动迁移。建议执行 wsl --shutdown 后使用 wsl --export <发行版> <备份.tar>，再用 wsl --import <发行版> <新盘目录> <备份.tar> --version 2 迁移并在确认可用后注销旧实例。";
+        w.guidance = sysclean::i18n::Text(L"此项不自动迁移。建议执行 wsl --shutdown 后使用 wsl --export <发行版> <备份.tar>，再用 wsl --import <发行版> <新盘目录> <备份.tar> --version 2 迁移并在确认可用后注销旧实例。");
         items.push_back(std::move(w));
     }
 
@@ -2750,7 +2751,7 @@ std::vector<MigrationGuidanceItem> MigrationEngine::EstimateReadOnlyGuidance(con
     if (!cancelFlag.load(std::memory_order_relaxed)) {
         MigrationGuidanceItem a;
         a.id = "ai_models";
-        a.name = L"AI 本地模型缓存（仅估算与指引）";
+        a.name = sysclean::i18n::Text(L"AI 本地模型缓存（仅估算与指引）");
         std::vector<std::wstring> probes = {
             GetEnvVar(L"HF_HOME"),
             JoinPath(profile, L".cache\\huggingface"),
@@ -2777,7 +2778,7 @@ std::vector<MigrationGuidanceItem> MigrationEngine::EstimateReadOnlyGuidance(con
                 a.estimatedFiles += st.fileCount;
             }
         }
-        a.guidance = L"此项不自动迁移。建议停止推理/下载进程后，分别配置 HF_HOME、OLLAMA_MODELS、TORCH_HOME、MODELSCOPE_CACHE 或在客户端设置中更改模型目录。";
+        a.guidance = sysclean::i18n::Text(L"此项不自动迁移。建议停止推理/下载进程后，分别配置 HF_HOME、OLLAMA_MODELS、TORCH_HOME、MODELSCOPE_CACHE 或在客户端设置中更改模型目录。");
         items.push_back(std::move(a));
     }
 
@@ -2801,7 +2802,7 @@ MigrationPlan MigrationEngine::BuildPlan(
     std::wstring resolvedSource;
     std::wstring err;
     if (!backend.getCurrent(kind, resolvedSource, prevState, err)) {
-        plan.blockers.push_back(err.empty() ? L"无法读取当前源配置" : err);
+        plan.blockers.push_back(err.empty() ? sysclean::i18n::Text(L"无法读取当前源配置") : err);
         plan.error = plan.blockers[0];
         return plan;
     }
@@ -2811,13 +2812,13 @@ MigrationPlan MigrationEngine::BuildPlan(
     plan.previousSettingWasExpandSz = prevState.isExpandSz;
 
     if (plan.sourcePath.empty() || !IsFixedLocalPath(plan.sourcePath) || IsDriveRoot(plan.sourcePath)) {
-        plan.blockers.push_back(L"源目录路径无效或为磁盘根目录：" + plan.sourcePath);
+        plan.blockers.push_back(sysclean::i18n::Text(L"源目录路径无效或为磁盘根目录：") + plan.sourcePath);
     } else if (!IsDirectoryRaw(plan.sourcePath)) {
-        plan.blockers.push_back(L"源目录不存在或不是目录：" + plan.sourcePath);
+        plan.blockers.push_back(sysclean::i18n::Text(L"源目录不存在或不是目录：") + plan.sourcePath);
     } else if (LooksLikeCloudPath(plan.sourcePath)) {
-        plan.blockers.push_back(L"源目录疑似云盘同步目录，已拒绝迁移：" + plan.sourcePath);
+        plan.blockers.push_back(sysclean::i18n::Text(L"源目录疑似云盘同步目录，已拒绝迁移：") + plan.sourcePath);
     } else if (IsDangerousRootTarget(plan.sourcePath)) {
-        plan.blockers.push_back(L"源目录为受保护的系统目录，已拒绝迁移：" + plan.sourcePath);
+        plan.blockers.push_back(sysclean::i18n::Text(L"源目录为受保护的系统目录，已拒绝迁移：") + plan.sourcePath);
     }
 
     // Check ProtectionPolicy
@@ -2826,7 +2827,7 @@ MigrationPlan MigrationEngine::BuildPlan(
     if (!LoadEffectivePolicy(options_, localPol, pol, err)) {
         plan.blockers.push_back(err);
     } else if (pol->Blocks(plan.sourcePath, true)) {
-        plan.blockers.push_back(L"源目录受 ProtectionPolicy 保护，已阻止迁移：" + plan.sourcePath);
+        plan.blockers.push_back(sysclean::i18n::Text(L"源目录受 ProtectionPolicy 保护，已阻止迁移：") + plan.sourcePath);
     }
 
     // Check existing pending journals for conflicts
@@ -2834,7 +2835,7 @@ MigrationPlan MigrationEngine::BuildPlan(
     for (const auto& j : pending) {
         if (j.kind == kind || PathsEqualOrOverlap(j.sourcePath, plan.sourcePath) ||
             PathsEqualOrOverlap(j.targetPath, plan.targetPath)) {
-            plan.blockers.push_back(L"已存在未完成的迁移任务（ID=" + j.journalId + L"），请先恢复校验或回滚");
+            plan.blockers.push_back(sysclean::i18n::Text(L"已存在未完成的迁移任务（ID=") + j.journalId + sysclean::i18n::Text(L"），请先恢复校验或回滚"));
             break;
         }
     }
@@ -2869,7 +2870,7 @@ MigrationPlan MigrationEngine::BuildPlan(
         plan.skippedStreams = counters.skippedStreams;
         plan.skippedCloud = counters.skippedCloud;
         if (cancelled) {
-            plan.blockers.push_back(L"预检已取消");
+            plan.blockers.push_back(sysclean::i18n::Text(L"预检已取消"));
         }
     }
 
@@ -2878,7 +2879,7 @@ MigrationPlan MigrationEngine::BuildPlan(
         uint64_t totalBytes = 0;
         for (const auto& f : plan.files) {
             if (AddOverflowU64(totalBytes, f.sizeBytes, totalBytes)) {
-                plan.blockers.push_back(L"源目录总大小溢出");
+                plan.blockers.push_back(sysclean::i18n::Text(L"源目录总大小溢出"));
                 break;
             }
         }
@@ -2889,8 +2890,8 @@ MigrationPlan MigrationEngine::BuildPlan(
         }
         if (plan.targetFreeBytes < plan.requiredFreeBytes) {
             plan.blockers.push_back(
-                L"目标磁盘可用空间不足：需要 " + FormatBytes(plan.requiredFreeBytes) +
-                L"（含安全余量），当前可用 " + FormatBytes(plan.targetFreeBytes));
+                sysclean::i18n::Text(L"目标磁盘可用空间不足：需要 ") + FormatBytes(plan.requiredFreeBytes) +
+                sysclean::i18n::Text(L"（含安全余量），当前可用 ") + FormatBytes(plan.targetFreeBytes));
         }
     }
 
@@ -2898,7 +2899,7 @@ MigrationPlan MigrationEngine::BuildPlan(
     if (plan.blockers.empty() && pol) {
         for (const auto& f : plan.files) {
             if (pol->Blocks(JoinPath(plan.sourcePath, f.relPath), false)) {
-                plan.blockers.push_back(L"存在受 ProtectionPolicy 保护的文件，已阻止：" + f.relPath);
+                plan.blockers.push_back(sysclean::i18n::Text(L"存在受 ProtectionPolicy 保护的文件，已阻止：") + f.relPath);
                 break;
             }
         }
@@ -2923,19 +2924,19 @@ MigrationResult MigrationEngine::ExecuteMigration(
     res.restartNote = plan.restartNote;
 
     if (!plan.ok) {
-        res.message = plan.error.empty() ? L"迁移计划预检未通过，已拒绝执行" : plan.error;
+        res.message = plan.error.empty() ? sysclean::i18n::Text(L"迁移计划预检未通过，已拒绝执行") : plan.error;
         return res;
     }
     if (cancelFlag.load(std::memory_order_relaxed)) {
         res.cancelled = true;
         res.phase = MigrationPhase::Cancelled;
-        res.message = L"迁移已在开始前取消";
+        res.message = sysclean::i18n::Text(L"迁移已在开始前取消");
         return res;
     }
 
     std::wstring userSid = GetCurrentUserSidString();
     if (userSid.empty()) {
-        res.message = L"无法获取当前用户 SID，已安全中止";
+        res.message = sysclean::i18n::Text(L"无法获取当前用户 SID，已安全中止");
         return res;
     }
 
@@ -2947,7 +2948,7 @@ MigrationResult MigrationEngine::ExecuteMigration(
         srcVolSerialNow != plan.sourceVolumeSerial || srcRootIdNow != plan.sourceRootFileId) {
         res.hasConflict = true;
         res.phase = MigrationPhase::Conflict;
-        res.message = err.empty() ? L"源目录在预检后发生变更，已安全中止" : err;
+        res.message = err.empty() ? sysclean::i18n::Text(L"源目录在预检后发生变更，已安全中止") : err;
         return res;
     }
 
@@ -2959,13 +2960,13 @@ MigrationResult MigrationEngine::ExecuteMigration(
                                  dummyVol, dummyId, blockers)) {
         res.hasConflict = true;
         res.phase = MigrationPhase::Conflict;
-        res.message = blockers.empty() ? L"目标目录复检未通过" : blockers[0];
+        res.message = blockers.empty() ? sysclean::i18n::Text(L"目标目录复检未通过") : blockers[0];
         res.details = std::move(blockers);
         return res;
     }
     uint64_t freeNow = options_.hasTargetFreeBytesOverride ? options_.targetFreeBytesOverride : dstVolNow.freeBytes;
     if (freeNow < plan.requiredFreeBytes) {
-        res.message = L"目标磁盘可用空间已不足：" + FormatBytes(freeNow) + L" < " + FormatBytes(plan.requiredFreeBytes);
+        res.message = sysclean::i18n::Text(L"目标磁盘可用空间已不足：") + FormatBytes(freeNow) + L" < " + FormatBytes(plan.requiredFreeBytes);
         return res;
     }
 
@@ -2983,7 +2984,7 @@ MigrationResult MigrationEngine::ExecuteMigration(
     }
     MigrationVolumeInfo dstCreatedVol;
     if (!QueryVolumeInfoForPath(plan.targetPath, dstCreatedVol)) {
-        res.message = L"无法查询目标卷信息";
+        res.message = sysclean::i18n::Text(L"无法查询目标卷信息");
         return res;
     }
 
@@ -3014,7 +3015,7 @@ MigrationResult MigrationEngine::ExecuteMigration(
     journal.files = plan.files;
 
     if (!SaveJournalAtomic(options_, journal, res.journalPath, err)) {
-        res.message = L"无法持久化迁移日志，已中止：" + err;
+        res.message = sysclean::i18n::Text(L"无法持久化迁移日志，已中止：") + err;
         return res;
     }
 
@@ -3025,14 +3026,14 @@ MigrationResult MigrationEngine::ExecuteMigration(
         auto& rec = journal.files[i];
         if (cancelFlag.load(std::memory_order_relaxed)) {
             journal.phase = MigrationPhase::Cancelled;
-            journal.lastError = L"用户在复制阶段取消迁移";
+            journal.lastError = sysclean::i18n::Text(L"用户在复制阶段取消迁移");
             SaveJournalAtomic(options_, journal, res.journalPath, err);
             res.cancelled = true;
             res.phase = MigrationPhase::Cancelled;
-            res.message = L"迁移已取消，原目录和配置未做任何更改";
+            res.message = sysclean::i18n::Text(L"迁移已取消，原目录和配置未做任何更改");
             return res;
         }
-        EmitProgress(onProgress, MigrationPhase::Copying, L"正在复制到目标盘",
+        EmitProgress(onProgress, MigrationPhase::Copying, sysclean::i18n::Text(L"正在复制到目标盘"),
                      rec.relPath, bytesDone, journal.totalBytes, filesDone, journal.totalFiles);
 
         std::wstring srcFull = JoinPath(journal.sourcePath, rec.relPath);
@@ -3046,7 +3047,7 @@ MigrationResult MigrationEngine::ExecuteMigration(
                 srcFull, dstFull, L".sysclean_part", true, rec, cancelFlag,
                 [&](uint64_t delta) {
                     fileBytesSoFar += delta;
-                    EmitProgress(onProgress, MigrationPhase::Copying, L"正在复制到目标盘",
+                    EmitProgress(onProgress, MigrationPhase::Copying, sysclean::i18n::Text(L"正在复制到目标盘"),
                                  rec.relPath, bytesDone + fileBytesSoFar, journal.totalBytes, filesDone, journal.totalFiles);
                 },
                 sha, dVol, dId, cancelled, err)) {
@@ -3075,7 +3076,7 @@ MigrationResult MigrationEngine::ExecuteMigration(
     // Verify phase
     journal.phase = MigrationPhase::Verifying;
     if (!SaveJournalAtomic(options_, journal, res.journalPath, err)) {
-        res.message = L"更新校验阶段日志失败：" + err;
+        res.message = sysclean::i18n::Text(L"更新校验阶段日志失败：") + err;
         return res;
     }
 
@@ -3096,7 +3097,7 @@ MigrationResult MigrationEngine::ExecuteMigration(
     // Switch settings phase
     journal.phase = MigrationPhase::Switching;
     if (!SaveJournalAtomic(options_, journal, res.journalPath, err)) {
-        res.message = L"更新切换阶段日志失败：" + err;
+        res.message = sysclean::i18n::Text(L"更新切换阶段日志失败：") + err;
         return res;
     }
 
@@ -3106,7 +3107,7 @@ MigrationResult MigrationEngine::ExecuteMigration(
     prevState.value = journal.previousSettingValue;
     prevState.isExpandSz = journal.previousSettingWasExpandSz;
 
-    EmitProgress(onProgress, MigrationPhase::Switching, L"正在切换用户配置并校验",
+    EmitProgress(onProgress, MigrationPhase::Switching, sysclean::i18n::Text(L"正在切换用户配置并校验"),
                  journal.targetPath, journal.totalBytes, journal.totalBytes, journal.totalFiles, journal.totalFiles);
 
     std::wstring switchErr;
@@ -3114,8 +3115,8 @@ MigrationResult MigrationEngine::ExecuteMigration(
         std::wstring restoreErr;
         bool restored = backend.restore(journal.kind, prevState, journal.sourcePath, restoreErr);
         journal.phase = restored ? MigrationPhase::Failed : MigrationPhase::Conflict;
-        journal.lastError = switchErr.empty() ? L"切换配置失败" : switchErr;
-        if (!restored) journal.lastError += L"；且尝试恢复原配置失败：" + restoreErr;
+        journal.lastError = switchErr.empty() ? sysclean::i18n::Text(L"切换配置失败") : switchErr;
+        if (!restored) journal.lastError += sysclean::i18n::Text(L"；且尝试恢复原配置失败：") + restoreErr;
         std::wstring saveErr;
         SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
         res.hasConflict = !restored;
@@ -3129,8 +3130,8 @@ MigrationResult MigrationEngine::ExecuteMigration(
         std::wstring restoreErr;
         bool restored = backend.restore(journal.kind, prevState, journal.sourcePath, restoreErr);
         journal.phase = restored ? MigrationPhase::Failed : MigrationPhase::Conflict;
-        journal.lastError = validateErr.empty() ? L"切换后配置校验失败，已回退原配置" : validateErr;
-        if (!restored) journal.lastError += L"；且恢复原配置失败：" + restoreErr;
+        journal.lastError = validateErr.empty() ? sysclean::i18n::Text(L"切换后配置校验失败，已回退原配置") : validateErr;
+        if (!restored) journal.lastError += sysclean::i18n::Text(L"；且恢复原配置失败：") + restoreErr;
         std::wstring saveErr;
         SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
         res.hasConflict = !restored;
@@ -3145,7 +3146,7 @@ MigrationResult MigrationEngine::ExecuteMigration(
     if (!SaveJournalAtomic(options_, journal, res.journalPath, err)) {
         res.hasConflict = true;
         res.phase = MigrationPhase::Conflict;
-        res.message = L"配置已切换，但写入最终日志失败：" + err;
+        res.message = sysclean::i18n::Text(L"配置已切换，但写入最终日志失败：") + err;
         return res;
     }
 
@@ -3153,7 +3154,7 @@ MigrationResult MigrationEngine::ExecuteMigration(
     res.phase = MigrationPhase::Switched;
     res.bytesProcessed = journal.totalBytes;
     res.filesProcessed = journal.totalFiles;
-    res.message = L"迁移复制、SHA-256 校验与配置切换已全部成功。原目录已安全保留，请在确认新位置正常后执行单独的确认清理。";
+    res.message = sysclean::i18n::Text(L"迁移复制、SHA-256 校验与配置切换已全部成功。原目录已安全保留，请在确认新位置正常后执行单独的确认清理。");
     return res;
 }
 
@@ -3191,13 +3192,13 @@ std::vector<MigrationJournal> MigrationEngine::LoadPendingJournals(std::vector<s
 
 bool MigrationEngine::LoadJournalById(const std::wstring& journalId, MigrationJournal& outJournal, std::wstring& outError) const {
     if (!IsSafeJournalId(journalId)) {
-        outError = L"非法的迁移日志 ID";
+        outError = sysclean::i18n::Text(L"非法的迁移日志 ID");
         return false;
     }
     std::wstring path = JournalFilePath(options_, journalId);
     if (!LoadJournalFromFile(path, outJournal, outError)) return false;
     if (!EqualsI(outJournal.journalId, journalId)) {
-        outError = L"日志文件名与内部 ID 不一致，已拒绝";
+        outError = sysclean::i18n::Text(L"日志文件名与内部 ID 不一致，已拒绝");
         return false;
     }
     return true;
@@ -3222,7 +3223,7 @@ MigrationResult MigrationEngine::ResumeVerification(
     if (journal.phase == MigrationPhase::Completed || journal.phase == MigrationPhase::RolledBack) {
         res.phase = journal.phase;
         res.ok = true;
-        res.message = L"该迁移任务已结束：" + PhaseDisplayName(journal.phase);
+        res.message = sysclean::i18n::Text(L"该迁移任务已结束：") + PhaseDisplayName(journal.phase);
         return res;
     }
 
@@ -3252,7 +3253,7 @@ MigrationResult MigrationEngine::ResumeVerification(
         res.phase = MigrationPhase::Switched;
         res.bytesProcessed = journal.totalBytes;
         res.filesProcessed = journal.totalFiles;
-        res.message = L"恢复校验通过：源与目标 SHA-256 完全一致，配置已指向新目录，等待确认清理原目录。";
+        res.message = sysclean::i18n::Text(L"恢复校验通过：源与目标 SHA-256 完全一致，配置已指向新目录，等待确认清理原目录。");
         return res;
     }
 
@@ -3267,12 +3268,12 @@ MigrationResult MigrationEngine::ResumeVerification(
         res.phase = MigrationPhase::Verifying;
         res.bytesProcessed = journal.totalBytes;
         res.filesProcessed = journal.totalFiles;
-        res.message = L"文件校验通过，但配置仍指向原目录；您可安全回滚或重新执行迁移。";
+        res.message = sysclean::i18n::Text(L"文件校验通过，但配置仍指向原目录；您可安全回滚或重新执行迁移。");
         return res;
     }
 
     journal.phase = MigrationPhase::Conflict;
-    journal.lastError = L"文件校验通过，但当前配置既不指向源目录也不指向目标目录：" + valErr;
+    journal.lastError = sysclean::i18n::Text(L"文件校验通过，但当前配置既不指向源目录也不指向目标目录：") + valErr;
     SaveJournalAtomic(options_, journal, res.journalPath, err);
     res.hasConflict = true;
     res.phase = MigrationPhase::Conflict;
@@ -3288,7 +3289,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
     MigrationResult res;
     res.phase = MigrationPhase::Failed;
     if (!userConfirmed) {
-        res.message = L"清理原目录必须经用户二次明确确认";
+        res.message = sysclean::i18n::Text(L"清理原目录必须经用户二次明确确认");
         return res;
     }
 
@@ -3300,7 +3301,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
     }
     res.journalPath = JournalFilePath(options_, journal.journalId);
     if (journal.phase != MigrationPhase::Switched || !journal.settingsSwitched) {
-        res.message = L"当前状态不允许清理原目录（必须为已切换且校验通过）：" + PhaseDisplayName(journal.phase);
+        res.message = sysclean::i18n::Text(L"当前状态不允许清理原目录（必须为已切换且校验通过）：") + PhaseDisplayName(journal.phase);
         res.phase = journal.phase;
         return res;
     }
@@ -3308,7 +3309,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
     auto backend = ResolveBackend(options_);
     if (!backend.validate(journal.kind, journal.targetPath, err)) {
         journal.phase = MigrationPhase::Conflict;
-        journal.lastError = L"清理前配置复检失败：" + err;
+        journal.lastError = sysclean::i18n::Text(L"清理前配置复检失败：") + err;
         std::wstring saveErr;
         SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
         res.hasConflict = true;
@@ -3325,7 +3326,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
     }
     if (pol->Blocks(journal.sourcePath, true)) {
         journal.phase = MigrationPhase::Conflict;
-        journal.lastError = L"源目录受 ProtectionPolicy 保护，已阻止清理：" + journal.sourcePath;
+        journal.lastError = sysclean::i18n::Text(L"源目录受 ProtectionPolicy 保护，已阻止清理：") + journal.sourcePath;
         std::wstring saveErr;
         SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
         res.hasConflict = true;
@@ -3343,7 +3344,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
         !GetDirectoryIdentity(journal.targetPath, dstVol, dstId, dstFinal, err) ||
         dstVol != journal.targetVolumeSerial || dstId != journal.targetRootFileId) {
         journal.phase = MigrationPhase::Conflict;
-        journal.lastError = err.empty() ? L"源或目标目录身份已变更，已阻止清理" : err;
+        journal.lastError = err.empty() ? sysclean::i18n::Text(L"源或目标目录身份已变更，已阻止清理") : err;
         std::wstring saveErr;
         SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
         res.hasConflict = true;
@@ -3362,11 +3363,11 @@ MigrationResult MigrationEngine::CleanupOriginals(
         if (cancelled) {
             res.cancelled = true;
             res.phase = MigrationPhase::Switched;
-            res.message = L"清理预检已取消，未删除任何原文件";
+            res.message = sysclean::i18n::Text(L"清理预检已取消，未删除任何原文件");
             return res;
         }
         journal.phase = MigrationPhase::Conflict;
-        journal.lastError = blockers.empty() ? L"清理前目录扫描失败" : blockers[0];
+        journal.lastError = blockers.empty() ? sysclean::i18n::Text(L"清理前目录扫描失败") : blockers[0];
         std::wstring saveErr;
         SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
         res.hasConflict = true;
@@ -3382,7 +3383,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
     }
     for (const auto& sf : srcFiles) {
         if (journalIdx.count(CanonicalKey(sf.relPath)) == 0) {
-            res.details.push_back(L"源目录出现新增未迁移文件：" + sf.relPath);
+            res.details.push_back(sysclean::i18n::Text(L"源目录出现新增未迁移文件：") + sf.relPath);
         }
     }
 
@@ -3400,24 +3401,24 @@ MigrationResult MigrationEngine::CleanupOriginals(
         if (cancelFlag.load(std::memory_order_relaxed)) {
             res.cancelled = true;
             res.phase = MigrationPhase::Switched;
-            res.message = L"清理复核已取消，未删除任何原文件";
+            res.message = sysclean::i18n::Text(L"清理复核已取消，未删除任何原文件");
             return res;
         }
-        EmitProgress(onProgress, MigrationPhase::Switched, L"正在清理前二次复核",
+        EmitProgress(onProgress, MigrationPhase::Switched, sysclean::i18n::Text(L"正在清理前二次复核"),
                      rec.relPath, bytesDone, journal.totalBytes, filesDone, journal.totalFiles);
 
         std::wstring srcFull = JoinPath(journal.sourcePath, rec.relPath);
         std::wstring dstFull = JoinPath(journal.targetPath, rec.relPath);
         if (pol->Blocks(srcFull, false)) {
-            res.details.push_back(L"受 ProtectionPolicy 保护，阻止删除：" + rec.relPath);
+            res.details.push_back(sysclean::i18n::Text(L"受 ProtectionPolicy 保护，阻止删除：") + rec.relPath);
             continue;
         }
         if (dstKeys.count(CanonicalKey(rec.relPath)) == 0) {
-            res.details.push_back(L"目标目录已缺少对应文件，阻止删除原文件：" + rec.relPath);
+            res.details.push_back(sysclean::i18n::Text(L"目标目录已缺少对应文件，阻止删除原文件：") + rec.relPath);
             continue;
         }
         if (!PathExistsRaw(srcFull)) {
-            res.details.push_back(L"源目录已缺少原文件，存在不一致：" + rec.relPath);
+            res.details.push_back(sysclean::i18n::Text(L"源目录已缺少原文件，存在不一致：") + rec.relPath);
             continue;
         }
 
@@ -3430,10 +3431,10 @@ MigrationResult MigrationEngine::CleanupOriginals(
             if (cancelled) {
                 res.cancelled = true;
                 res.phase = MigrationPhase::Switched;
-                res.message = L"清理复核已取消，未删除任何原文件";
+                res.message = sysclean::i18n::Text(L"清理复核已取消，未删除任何原文件");
                 return res;
             }
-            res.details.push_back(L"原文件已发生变化或被占用，阻止删除：" + rec.relPath);
+            res.details.push_back(sysclean::i18n::Text(L"原文件已发生变化或被占用，阻止删除：") + rec.relPath);
             continue;
         }
         if (!ComputeFileSha256AndMeta(dstFull, cancelFlag, dHash, dSize, dMtime, dVol, dId, cancelled, err) ||
@@ -3441,10 +3442,10 @@ MigrationResult MigrationEngine::CleanupOriginals(
             if (cancelled) {
                 res.cancelled = true;
                 res.phase = MigrationPhase::Switched;
-                res.message = L"清理复核已取消，未删除任何原文件";
+                res.message = sysclean::i18n::Text(L"清理复核已取消，未删除任何原文件");
                 return res;
             }
-            res.details.push_back(L"目标文件已发生变化或校验失败，阻止删除原文件：" + rec.relPath);
+            res.details.push_back(sysclean::i18n::Text(L"目标文件已发生变化或校验失败，阻止删除原文件：") + rec.relPath);
             continue;
         }
         bytesDone += rec.sizeBytes;
@@ -3459,7 +3460,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
         res.hasConflict = true;
         res.conflicts = res.details.size();
         res.phase = MigrationPhase::Conflict;
-        res.message = L"清理前复核发现 " + std::to_wstring(res.conflicts) + L" 处冲突，已安全中止，未删除任何原文件。";
+        res.message = sysclean::i18n::Text(L"清理前复核发现 ") + std::to_wstring(res.conflicts) + sysclean::i18n::Text(L" 处冲突，已安全中止，未删除任何原文件。");
         return res;
     }
 
@@ -3478,14 +3479,14 @@ MigrationResult MigrationEngine::CleanupOriginals(
             res.phase = MigrationPhase::Switched;
             res.bytesProcessed = deletedBytes;
             res.filesProcessed = deletedFiles;
-            res.message = L"清理已中途取消，未删除的剩余原文件已保留";
+            res.message = sysclean::i18n::Text(L"清理已中途取消，未删除的剩余原文件已保留");
             return res;
         }
         std::wstring srcFull = JoinPath(journal.sourcePath, rec.relPath);
         if (pol->Blocks(srcFull, false)) {
             res.hasConflict = true;
             res.conflicts++;
-            res.details.push_back(L"删除前复核命中 ProtectionPolicy，已保留：" + rec.relPath);
+            res.details.push_back(sysclean::i18n::Text(L"删除前复核命中 ProtectionPolicy，已保留：") + rec.relPath);
             continue;
         }
         // Pin both verified files through deletion. No path lookup after verification.
@@ -3504,7 +3505,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
             !SetFileInformationByHandle(source, FileDispositionInfo, &disposition, sizeof(disposition))) {
             res.hasConflict = true;
             ++res.conflicts;
-            res.details.push_back(L"文件已变化、被占用或无法删除，已保留：" + rec.relPath);
+            res.details.push_back(sysclean::i18n::Text(L"文件已变化、被占用或无法删除，已保留：") + rec.relPath);
             continue;
         }
         rec.cleaned = true;
@@ -3520,7 +3521,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
         res.phase = MigrationPhase::Conflict;
         res.bytesProcessed = deletedBytes;
         res.filesProcessed = deletedFiles;
-        res.message = L"部分原文件存在冲突或删除失败，已保留剩余文件。";
+        res.message = sysclean::i18n::Text(L"部分原文件存在冲突或删除失败，已保留剩余文件。");
         return res;
     }
 
@@ -3528,7 +3529,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
     journal.phase = MigrationPhase::Completed;
     journal.lastError.clear();
     if (!SaveJournalAtomic(options_, journal, res.journalPath, err)) {
-        res.message = L"原文件已清理，但更新完成日志失败：" + err;
+        res.message = sysclean::i18n::Text(L"原文件已清理，但更新完成日志失败：") + err;
         return res;
     }
 
@@ -3536,7 +3537,7 @@ MigrationResult MigrationEngine::CleanupOriginals(
     res.phase = MigrationPhase::Completed;
     res.bytesProcessed = deletedBytes;
     res.filesProcessed = deletedFiles;
-    res.message = L"已安全清理全部已校验的原文件。";
+    res.message = sysclean::i18n::Text(L"已安全清理全部已校验的原文件。");
     return res;
 }
 
@@ -3556,21 +3557,21 @@ MigrationResult MigrationEngine::Rollback(
     res.journalPath = JournalFilePath(options_, journal.journalId);
 
     if (journal.phase == MigrationPhase::Completed) {
-        res.message = L"迁移已完成且原目录已清理，不支持回滚";
+        res.message = sysclean::i18n::Text(L"迁移已完成且原目录已清理，不支持回滚");
         res.phase = journal.phase;
         return res;
     }
     if (journal.phase == MigrationPhase::RolledBack) {
         res.ok = true;
         res.phase = MigrationPhase::RolledBack;
-        res.message = L"该迁移任务已完成回滚";
+        res.message = sysclean::i18n::Text(L"该迁移任务已完成回滚");
         return res;
     }
     for (const auto& f : journal.files) {
         if (f.cleaned) {
             res.hasConflict = true;
             res.phase = MigrationPhase::Conflict;
-            res.message = L"部分原文件已被清理，无法安全自动回滚，请人工核对";
+            res.message = sysclean::i18n::Text(L"部分原文件已被清理，无法安全自动回滚，请人工核对");
             return res;
         }
     }
@@ -3582,7 +3583,7 @@ MigrationResult MigrationEngine::Rollback(
     if (!GetDirectoryIdentity(journal.sourcePath, srcVol, srcId, srcFinal, err) ||
         srcVol != journal.sourceVolumeSerial || srcId != journal.sourceRootFileId) {
         journal.phase = MigrationPhase::Conflict;
-        journal.lastError = err.empty() ? L"源目录身份已变更，已阻止回滚" : err;
+        journal.lastError = err.empty() ? sysclean::i18n::Text(L"源目录身份已变更，已阻止回滚") : err;
         std::wstring saveErr;
         SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
         res.hasConflict = true;
@@ -3611,7 +3612,7 @@ MigrationResult MigrationEngine::Rollback(
         if (!GetDirectoryIdentity(journal.targetPath, dstVol, dstId, dstFinal, err) ||
             dstVol != journal.targetVolumeSerial || dstId != journal.targetRootFileId) {
             journal.phase = MigrationPhase::Conflict;
-            journal.lastError = err.empty() ? L"目标目录身份已变更，已阻止回滚" : err;
+            journal.lastError = err.empty() ? sysclean::i18n::Text(L"目标目录身份已变更，已阻止回滚") : err;
             std::wstring saveErr;
             SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
             res.hasConflict = true;
@@ -3629,11 +3630,11 @@ MigrationResult MigrationEngine::Rollback(
             if (cancelled) {
                 res.cancelled = true;
                 res.phase = journal.phase;
-                res.message = L"回滚检查已取消";
+                res.message = sysclean::i18n::Text(L"回滚检查已取消");
                 return res;
             }
             journal.phase = MigrationPhase::Conflict;
-            journal.lastError = blockers.empty() ? L"回滚前目录枚举失败" : blockers[0];
+            journal.lastError = blockers.empty() ? sysclean::i18n::Text(L"回滚前目录枚举失败") : blockers[0];
             std::wstring saveErr;
             SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
             res.hasConflict = true;
@@ -3653,7 +3654,7 @@ MigrationResult MigrationEngine::Rollback(
             if (cancelFlag.load(std::memory_order_relaxed)) {
                 res.cancelled = true;
                 res.phase = journal.phase;
-                res.message = L"回滚分析已取消";
+                res.message = sysclean::i18n::Text(L"回滚分析已取消");
                 return res;
             }
             std::wstring k = CanonicalKey(df.relPath);
@@ -3664,8 +3665,8 @@ MigrationResult MigrationEngine::Rollback(
             uint64_t dSize = 0, dMtime = 0, dId = 0;
             uint32_t dVol = 0;
             if (!ComputeFileSha256AndMeta(dstFull, cancelFlag, dstHash, dSize, dMtime, dVol, dId, cancelled, err)) {
-                if (cancelled) { res.cancelled = true; res.message = L"回滚分析已取消"; return res; }
-                res.details.push_back(L"无法读取目标文件：" + df.relPath);
+                if (cancelled) { res.cancelled = true; res.message = sysclean::i18n::Text(L"回滚分析已取消"); return res; }
+                res.details.push_back(sysclean::i18n::Text(L"无法读取目标文件：") + df.relPath);
                 continue;
             }
 
@@ -3676,8 +3677,8 @@ MigrationResult MigrationEngine::Rollback(
                 uint64_t sSize = 0, sMtime = 0, sId = 0;
                 uint32_t sVol = 0;
                 if (!ComputeFileSha256AndMeta(srcFull, cancelFlag, srcHash, sSize, sMtime, sVol, sId, cancelled, err)) {
-                    if (cancelled) { res.cancelled = true; res.message = L"回滚分析已取消"; return res; }
-                    res.details.push_back(L"无法读取源文件：" + df.relPath);
+                    if (cancelled) { res.cancelled = true; res.message = sysclean::i18n::Text(L"回滚分析已取消"); return res; }
+                    res.details.push_back(sysclean::i18n::Text(L"无法读取源文件：") + df.relPath);
                     continue;
                 }
             }
@@ -3687,7 +3688,7 @@ MigrationResult MigrationEngine::Rollback(
                 if (!srcExists) {
                     toCopyBack.push_back({df.relPath, dstHash, dSize});
                 } else if (srcHash != dstHash) {
-                    res.details.push_back(L"目标新增文件与源目录同名文件内容冲突：" + df.relPath);
+                    res.details.push_back(sysclean::i18n::Text(L"目标新增文件与源目录同名文件内容冲突：") + df.relPath);
                 }
                 continue;
             }
@@ -3699,7 +3700,7 @@ MigrationResult MigrationEngine::Rollback(
                 toCopyBack.push_back({df.relPath, dstHash, dSize});
             } else if (!dstChanged) {
                 if (!orig->sha256Hex.empty() && srcHash != orig->sha256Hex && srcHash != dstHash) {
-                    res.details.push_back(L"源目录文件已发生变更（与目标不同）：" + df.relPath);
+                    res.details.push_back(sysclean::i18n::Text(L"源目录文件已发生变更（与目标不同）：") + df.relPath);
                 }
             } else {
                 // Destination was modified; only safe to copy back if source is still unchanged from journal
@@ -3708,7 +3709,7 @@ MigrationResult MigrationEngine::Rollback(
                 } else if (!orig->sha256Hex.empty() && srcHash == orig->sha256Hex) {
                     toCopyBack.push_back({df.relPath, dstHash, dSize});
                 } else {
-                    res.details.push_back(L"源与目标文件同时被修改且内容冲突：" + df.relPath);
+                    res.details.push_back(sysclean::i18n::Text(L"源与目标文件同时被修改且内容冲突：") + df.relPath);
                 }
             }
         }
@@ -3721,7 +3722,7 @@ MigrationResult MigrationEngine::Rollback(
             res.hasConflict = true;
             res.conflicts = res.details.size();
             res.phase = MigrationPhase::Conflict;
-            res.message = L"回滚检测到 " + std::to_wstring(res.conflicts) + L" 处冲突，已安全停止，未覆盖或删除任何文件。";
+            res.message = sysclean::i18n::Text(L"回滚检测到 ") + std::to_wstring(res.conflicts) + sysclean::i18n::Text(L" 处冲突，已安全停止，未覆盖或删除任何文件。");
             return res;
         }
 
@@ -3730,18 +3731,18 @@ MigrationResult MigrationEngine::Rollback(
         for (const auto& cb : toCopyBack) {
             if (pol->Blocks(JoinPath(journal.sourcePath, cb.relPath), false)) {
                 res.hasConflict = true;
-                res.message = L"白名单保护，已阻止回滚写入：" + cb.relPath;
+                res.message = sysclean::i18n::Text(L"白名单保护，已阻止回滚写入：") + cb.relPath;
                 return res;
             }
             if (AddOverflowU64(needBytes, cb.sizeBytes, needBytes)) {
-                res.message = L"回滚所需空间计算溢出";
+                res.message = sysclean::i18n::Text(L"回滚所需空间计算溢出");
                 return res;
             }
         }
         if (needBytes > 0) {
             MigrationVolumeInfo srcVolInfo;
             if (QueryVolumeInfoForPath(journal.sourcePath, srcVolInfo) && srcVolInfo.freeBytes < needBytes) {
-                res.message = L"源磁盘可用空间不足，无法拷回目标盘新增/修改文件（需要 " + FormatBytes(needBytes) + L"）";
+                res.message = sysclean::i18n::Text(L"源磁盘可用空间不足，无法拷回目标盘新增/修改文件（需要 ") + FormatBytes(needBytes) + L"）";
                 return res;
             }
         }
@@ -3753,10 +3754,10 @@ MigrationResult MigrationEngine::Rollback(
             if (cancelFlag.load(std::memory_order_relaxed)) {
                 res.cancelled = true;
                 res.phase = journal.phase;
-                res.message = L"回滚拷回阶段已取消，尚未切回配置";
+                res.message = sysclean::i18n::Text(L"回滚拷回阶段已取消，尚未切回配置");
                 return res;
             }
-            EmitProgress(onProgress, MigrationPhase::Switching, L"正在安全拷回目标新增/变更文件",
+            EmitProgress(onProgress, MigrationPhase::Switching, sysclean::i18n::Text(L"正在安全拷回目标新增/变更文件"),
                          cb.relPath, copiedBytes, needBytes, i, toCopyBack.size());
 
             std::wstring dstFull = JoinPath(journal.targetPath, cb.relPath);
@@ -3768,7 +3769,7 @@ MigrationResult MigrationEngine::Rollback(
             if (!CopyFileWithSha256(dstFull, srcFull, L".sysclean_rb_part", false, dummy, cancelFlag,
                                     nullptr, copiedHash, outVol, outId, cancelled, err)) {
                 journal.phase = MigrationPhase::Conflict;
-                journal.lastError = L"回滚拷回文件失败：" + cb.relPath + L" - " + err;
+                journal.lastError = sysclean::i18n::Text(L"回滚拷回文件失败：") + cb.relPath + L" - " + err;
                 std::wstring saveErr;
                 SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
                 res.cancelled = cancelled;
@@ -3779,7 +3780,7 @@ MigrationResult MigrationEngine::Rollback(
             }
             if (copiedHash != cb.expectedSha256) {
                 journal.phase = MigrationPhase::Conflict;
-                journal.lastError = L"回滚拷回文件校验不一致：" + cb.relPath;
+                journal.lastError = sysclean::i18n::Text(L"回滚拷回文件校验不一致：") + cb.relPath;
                 std::wstring saveErr;
                 SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
                 res.hasConflict = true;
@@ -3803,7 +3804,7 @@ MigrationResult MigrationEngine::Rollback(
     std::wstring restoreErr;
     if (!backend.restore(journal.kind, prevState, journal.sourcePath, restoreErr)) {
         journal.phase = MigrationPhase::Conflict;
-        journal.lastError = L"恢复原配置失败：" + restoreErr;
+        journal.lastError = sysclean::i18n::Text(L"恢复原配置失败：") + restoreErr;
         std::wstring saveErr;
         SaveJournalAtomic(options_, journal, res.journalPath, saveErr);
         res.hasConflict = true;
@@ -3818,7 +3819,7 @@ MigrationResult MigrationEngine::Rollback(
     if (!SaveJournalAtomic(options_, journal, res.journalPath, err)) {
         res.hasConflict = true;
         res.phase = MigrationPhase::Conflict;
-        res.message = L"配置已恢复，但写入回滚日志失败：" + err;
+        res.message = sysclean::i18n::Text(L"配置已恢复，但写入回滚日志失败：") + err;
         return res;
     }
 
@@ -3826,8 +3827,8 @@ MigrationResult MigrationEngine::Rollback(
     res.phase = MigrationPhase::RolledBack;
     res.restartRequired = journal.restartRequired;
     res.restartNote = journal.restartNote;
-    res.message = L"已安全回滚并恢复原配置，目标盘中的新增/变更文件已校验拷回（共 " +
-                  std::to_wstring(res.filesProcessed) + L" 个）。原目录与目标目录均已保留，未执行任何盲目删除。";
+    res.message = sysclean::i18n::Text(L"已安全回滚并恢复原配置，目标盘中的新增/变更文件已校验拷回（共 ") +
+                  std::to_wstring(res.filesProcessed) + sysclean::i18n::Text(L" 个）。原目录与目标目录均已保留，未执行任何盲目删除。");
     return res;
 }
 

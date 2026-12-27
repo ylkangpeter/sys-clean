@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/protected_cleanup.hpp"
 #include "engine/history.hpp"
 #include "engine/win_utils.hpp"
@@ -1305,68 +1306,81 @@ DuplicateRecycleResult RecycleDuplicateSelections(
     const std::atomic<bool>& cancelFlag,
     const RecycleExecutorFn& executor) {
     DuplicateRecycleResult out;
-    ProtectionPolicy policy;
-    std::wstring policyError;
-    if(!policy.Load(policyError)){++out.errorsCount;return out;}
-    size_t excluded=0;
-
-    struct TargetRef {
-        size_t groupIdx = 0;
-        size_t fileIdx = 0;
+    auto countSelected=[&]() {
+        size_t n=0;
+        for (const auto& g : report.duplicateGroups) for (const auto& f : g.files)
+            if (f.selected) ++n;
+        return n;
     };
-    std::vector<TargetRef> refs;
-    std::vector<RecycleRequest> requests;
-
-    for (size_t gi = 0; gi < report.duplicateGroups.size(); ++gi) {
-        const auto& g = report.duplicateGroups[gi];
-        for (size_t fi = 0; fi < g.files.size(); ++fi) {
-            if (g.files[fi].selected) {
-                if(policy.Blocks(g.files[fi].path)){++excluded;continue;}
-                refs.push_back({gi, fi});
-                requests.push_back({g.files[fi].path, g.fileSizeBytes});
-            }
-        }
+    // Engine-level fail-closed boundary. A size-only group or incomplete
+    // historical scan never authorizes a Shell operation, even if a caller
+    // manually sets selected flags.
+    if (report.metadataOnly || !report.complete || !report.policyAvailable) {
+        out.itemsSkippedUnsupported=countSelected();
+        return out;
     }
 
-    if (requests.empty()){out.itemsSkippedUnsupported=excluded;return out;}
-
-    RecycleBatchResult batch = RecycleItems(requests, cancelFlag, executor);
     std::vector<std::vector<bool>> verifiedRemoved(report.duplicateGroups.size());
-    for (size_t gi = 0; gi < report.duplicateGroups.size(); ++gi) {
-        verifiedRemoved[gi].assign(report.duplicateGroups[gi].files.size(), false);
-    }
+    std::unordered_set<std::wstring> processedPaths;
+    for (size_t gi=0;gi<report.duplicateGroups.size();++gi) {
+        auto& group=report.duplicateGroups[gi];
+        verifiedRemoved[gi].assign(group.files.size(),false);
+        if (cancelFlag.load()) { out.cancelled=true; break; }
+        for (size_t fi=0;fi<group.files.size();++fi) {
+            const auto& target=group.files[fi];
+            if (!target.selected) continue;
+            if (cancelFlag.load()) { out.cancelled=true; break; }
+            if (!group.contentVerified || target.isOriginal || target.isProgramAsset ||
+                target.cleanupProtected || !processedPaths.insert(CanonicalKey(target.path)).second) {
+                ++out.itemsSkippedUnsupported; continue;
+            }
+            // Recheck a real, distinct, unselected survivor immediately
+            // before each attempted recycle. Never accept only a historical
+            // oldest-path marker or a hard link to the selected object.
+            bool survivor=false;
+            for (size_t si=0;si<group.files.size();++si) {
+                const auto& keep=group.files[si];
+                if (si==fi || verifiedRemoved[gi][si] || keep.selected ||
+                    keep.fileIndex==target.fileIndex || !keep.fileIndex) continue;
+                if (ValidateDuplicateMemberForCleanup(report,group,keep)) { survivor=true; break; }
+            }
+            if (!survivor) { ++out.itemsSkippedUnsupported; continue; }
 
-    for (size_t k = 0; k < refs.size() && k < batch.items.size(); ++k) {
-        if (batch.items[k].status == RecycleItemStatus::Recycled) {
-            verifiedRemoved[refs[k].groupIdx][refs[k].fileIdx] = true;
+            ProtectionPolicy policy;
+            std::wstring policyError;
+            if (!policy.Load(policyError)) { ++out.errorsCount; continue; }
+            if (policy.Blocks(target.path) || !ValidateDuplicateMemberForCleanup(report,group,target)) {
+                ++out.itemsSkippedUnsupported; continue;
+            }
+            // Evaluate one target at a time; don't leave later targets in a
+            // stale queued batch. IFileOperation still uses a name, so this
+            // is preflight and not an atomic guarantee against same-user races.
+            RecycleBatchResult batch=RecycleItems({{target.path,group.fileSizeBytes}},cancelFlag,executor);
+            out.bytesRecycled+=batch.bytesRecycled;
+            out.itemsRecycled+=batch.itemsRecycled;
+            out.itemsSkippedLocked+=batch.itemsSkippedLocked;
+            out.itemsSkippedUnsupported+=batch.itemsSkippedUnsupported;
+            out.errorsCount+=batch.errorsCount;
+            out.cancelled=out.cancelled||batch.cancelled;
+            if (!batch.items.empty() && batch.items.front().status==RecycleItemStatus::Recycled)
+                verifiedRemoved[gi][fi]=true;
+            if (out.cancelled) break;
         }
+        if (out.cancelled) break;
     }
 
-    for (size_t gi = 0; gi < report.duplicateGroups.size(); ++gi) {
-        auto& files = report.duplicateGroups[gi].files;
+    for (size_t gi=0;gi<report.duplicateGroups.size();++gi) {
+        if (verifiedRemoved[gi].empty()) continue;
+        auto& files=report.duplicateGroups[gi].files;
         std::vector<DuplicateFileItem> kept;
         kept.reserve(files.size());
-        for (size_t fi = 0; fi < files.size(); ++fi) {
-            if (!verifiedRemoved[gi][fi]) {
-                kept.push_back(std::move(files[fi]));
-            }
-        }
-        files = std::move(kept);
+        for (size_t fi=0;fi<files.size();++fi) if (!verifiedRemoved[gi][fi])
+            kept.push_back(std::move(files[fi]));
+        files=std::move(kept);
     }
-
     report.duplicateGroups.erase(
-        std::remove_if(
-            report.duplicateGroups.begin(),
-            report.duplicateGroups.end(),
-            [](const DuplicateGroup& g) { return g.files.size() < 2; }),
-        report.duplicateGroups.end());
-
-    out.bytesRecycled = batch.bytesRecycled;
-    out.itemsRecycled = batch.itemsRecycled;
-    out.itemsSkippedLocked = batch.itemsSkippedLocked;
-    out.itemsSkippedUnsupported = excluded+batch.itemsSkippedUnsupported;
-    out.errorsCount = batch.errorsCount;
-    out.cancelled = batch.cancelled;
+        std::remove_if(report.duplicateGroups.begin(),report.duplicateGroups.end(),
+            [](const DuplicateGroup& g){ return g.files.size()<2; }),report.duplicateGroups.end());
     return out;
 }
 
@@ -1398,29 +1412,29 @@ bool EmptyRecycleBinSafe(
     outBytesFreed = 0;
     outError.clear();
     if (useRecycleBinMode) {
-        outError = L"回收站模式下已拒绝清空回收站操作";
+        outError = sysclean::i18n::Text(L"回收站模式下已拒绝清空回收站操作");
         return false;
     }
 
     if(emptyFn){
         if(SUCCEEDED(emptyFn()))return true;
-        outError=L"回收站操作失败";
+        outError=sysclean::i18n::Text(L"回收站操作失败");
         return false;
     }
     DWORD drives=GetLogicalDrives();
-    if(!drives){outError=L"无法枚举磁盘";return false;}
+    if(!drives){outError=sysclean::i18n::Text(L"无法枚举磁盘");return false;}
     for(int i=0;i<26;++i){
         wchar_t root[]={static_cast<wchar_t>(L'A'+i),L':',L'\\',0};
         if(!(drives&(1u<<i))||GetDriveTypeW(root)!=DRIVE_FIXED)continue;
         SHQUERYRBINFO info{};info.cbSize=sizeof(info);
         if(FAILED(SHQueryRecycleBinW(root,&info))){
-            outError+=std::wstring(root)+L" 无法查询，已跳过。";
+            outError+=std::wstring(root)+sysclean::i18n::Text(L" 无法查询，已跳过。");
             continue;
         }
         if(!info.i64NumItems&&!info.i64Size)continue;
         auto hr=SHEmptyRecycleBinW(nullptr,root,SHERB_NOCONFIRMATION|SHERB_NOPROGRESSUI|SHERB_NOSOUND);
         if(hr==S_OK)outBytesFreed+=info.i64Size;
-        else outError+=std::wstring(root)+L" 未能清空。";
+        else outError+=std::wstring(root)+sysclean::i18n::Text(L" 未能清空。");
     }
     return outError.empty();
 }

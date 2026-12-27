@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/history.hpp"
 #include "engine/policy.hpp"
 #include "sysclean/app_uninstaller.hpp"
@@ -336,13 +337,13 @@ bool IsSafeUninstallRegistryPath(const std::wstring& fullRegPath, std::wstring& 
     HKEY root = nullptr;
     std::wstring sub;
     if (!ParseRegistryPath(fullRegPath, root, sub)) {
-        outReason = L"无效的注册表路径: " + fullRegPath;
+        outReason = sysclean::i18n::Text(L"无效的注册表路径: ") + fullRegPath;
         return false;
     }
     sub = TrimTrailingSlash(NormalizeSlashes(sub));
     while (!sub.empty() && sub.front() == L'\\') sub.erase(sub.begin());
     if (sub.find(L'\\') == std::wstring::npos) {
-        outReason = L"受保护的顶层注册表键: " + fullRegPath;
+        outReason = sysclean::i18n::Text(L"受保护的顶层注册表键: ") + fullRegPath;
         return false;
     }
     std::wstring lowSub = ToLower(sub);
@@ -364,7 +365,7 @@ bool IsSafeUninstallRegistryPath(const std::wstring& fullRegPath, std::wstring& 
     };
     for (const wchar_t* pk : kProtectedSubKeys) {
         if (lowSub == pk) {
-            outReason = L"受保护的公共注册表容器键: " + fullRegPath;
+            outReason = sysclean::i18n::Text(L"受保护的公共注册表容器键: ") + fullRegPath;
             return false;
         }
     }
@@ -374,17 +375,17 @@ bool IsSafeUninstallRegistryPath(const std::wstring& fullRegPath, std::wstring& 
 bool PathsConflict(const std::wstring& canonA, const std::wstring& canonB, std::wstring& outRelation) {
     if (canonA.empty() || canonB.empty()) return false;
     if (canonA == canonB) {
-        outRelation = L"路径完全相同";
+        outRelation = sysclean::i18n::Text(L"路径完全相同");
         return true;
     }
     std::wstring prefA = (canonA.back() == L'\\') ? canonA : (canonA + L"\\");
     std::wstring prefB = (canonB.back() == L'\\') ? canonB : (canonB + L"\\");
     if (StartsWithI(canonB, prefA)) {
-        outRelation = L"目标路径包含其他已安装应用的子目录(父目录冲突)";
+        outRelation = sysclean::i18n::Text(L"目标路径包含其他已安装应用的子目录(父目录冲突)");
         return true;
     }
     if (StartsWithI(canonA, prefB)) {
-        outRelation = L"目标路径位于其他已安装应用目录内(子目录冲突)";
+        outRelation = sysclean::i18n::Text(L"目标路径位于其他已安装应用目录内(子目录冲突)");
         return true;
     }
     return false;
@@ -417,7 +418,7 @@ bool IsSafeTargetPath(
     outIsReparse = false;
     std::wstring clean = TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(rawPath))));
     if (clean.empty() || !IsFixedLocalPath(clean)) {
-        outReason = L"目标路径不是有效的本地固定磁盘路径: " + rawPath;
+        outReason = sysclean::i18n::Text(L"目标路径不是有效的本地固定磁盘路径: ") + rawPath;
         return false;
     }
 
@@ -427,7 +428,7 @@ bool IsSafeTargetPath(
             outIsReparse = (hookReason.find(L"重解析") != std::wstring::npos ||
                             hookReason.find(L"reparse") != std::wstring::npos ||
                             hookReason.find(L"符号链接") != std::wstring::npos);
-            outReason = hookReason.empty() ? (L"安全策略拒绝路径: " + clean) : hookReason;
+            outReason = hookReason.empty() ? (sysclean::i18n::Text(L"安全策略拒绝路径: ") + clean) : hookReason;
             return false;
         }
     }
@@ -435,7 +436,7 @@ bool IsSafeTargetPath(
     std::wstring reparseAt;
     if (HasReparsePointOnSelfOrAncestor(clean, reparseAt)) {
         outIsReparse = true;
-        outReason = L"检测到重解析点/符号链接/联接点，已中止以防跨目录误删: " + reparseAt;
+        outReason = sysclean::i18n::Text(L"检测到重解析点/符号链接/联接点，已中止以防跨目录误删: ") + reparseAt;
         return false;
     }
 
@@ -444,11 +445,11 @@ bool IsSafeTargetPath(
     std::wstring winCanon = winDir.empty() ? L"" : CanonicalKey(winDir);
     auto checkNotWindowsOrShallow = [&](const std::wstring& c) -> bool {
         if (c.size() <= 3 || CountBackslashes(c) < 2) {
-            outReason = L"路径层级过浅，拒绝操作根目录或顶层目录: " + clean;
+            outReason = sysclean::i18n::Text(L"路径层级过浅，拒绝操作根目录或顶层目录: ") + clean;
             return false;
         }
         if (!winCanon.empty() && (c == winCanon || StartsWithI(c, winCanon + L"\\"))) {
-            outReason = L"禁止操作 Windows 系统目录内路径: " + clean;
+            outReason = sysclean::i18n::Text(L"禁止操作 Windows 系统目录内路径: ") + clean;
             return false;
         }
         return true;
@@ -460,19 +461,19 @@ bool IsSafeTargetPath(
     if (!resolved.empty() && resolved != canon) {
         if (!checkNotWindowsOrShallow(resolved)) return false;
         if (isDirectoryTarget && !IsSafeDedicatedAppDir(resolved)) {
-            outReason = L"解析后的真实目录属于受保护路径: " + resolved;
+            outReason = sysclean::i18n::Text(L"解析后的真实目录属于受保护路径: ") + resolved;
             return false;
         }
     }
 
     if (isDirectoryTarget) {
         if (!IsSafeDedicatedAppDir(clean)) {
-            outReason = L"目标目录属于受保护的系统或公共容器目录: " + clean;
+            outReason = sysclean::i18n::Text(L"目标目录属于受保护的系统或公共容器目录: ") + clean;
             return false;
         }
     } else {
         if (IsSystemHostBinary(clean) || IsCriticalProcessName(clean)) {
-            outReason = L"禁止删除系统关键可执行文件: " + clean;
+            outReason = sysclean::i18n::Text(L"禁止删除系统关键可执行文件: ") + clean;
             return false;
         }
     }
@@ -512,18 +513,18 @@ bool CheckNestedReparsePointConflict(
                 std::wstring resolved = ResolveFinalPathCanonical(child);
                 if (!resolved.empty()) {
                     if (!winCanon.empty() && (resolved == winCanon || StartsWithI(resolved, winCanon + L"\\"))) {
-                        outReason = L"目录内包含指向 Windows 系统目录的重解析点: " + child;
+                        outReason = sysclean::i18n::Text(L"目录内包含指向 Windows 系统目录的重解析点: ") + child;
                         return true;
                     }
                     std::wstring rel;
                     for (const auto& op : otherCanonPaths) {
                         if (PathsConflict(resolved, op, rel)) {
-                            outReason = L"目录内重解析点指向其他应用路径 (" + child + L" -> " + resolved + L")";
+                            outReason = sysclean::i18n::Text(L"目录内重解析点指向其他应用路径 (") + child + L" -> " + resolved + L")";
                             return true;
                         }
                     }
                     if (!StartsWithI(resolved, selfPrefix) && resolved != selfCanon && !IsSafeDedicatedAppDir(resolved)) {
-                        outReason = L"目录内包含指向受保护目录的重解析点: " + child;
+                        outReason = sysclean::i18n::Text(L"目录内包含指向受保护目录的重解析点: ") + child;
                         return true;
                     }
                 }
@@ -549,7 +550,7 @@ MsixCommandOutcome RunSystemMsixRemove(
     MsixCommandOutcome out;
     if (!IsSafePackageFullName(app.packageId)) {
         out.stillPresentAfter = true;
-        out.errorMessage = L"MSIX 包完整名称非法或为空: " + app.packageId;
+        out.errorMessage = sysclean::i18n::Text(L"MSIX 包完整名称非法或为空: ") + app.packageId;
         return out;
     }
 
@@ -568,14 +569,14 @@ MsixCommandOutcome RunSystemMsixRemove(
     if (sysLen == 0 || sysLen >= MAX_PATH) {
         out.launched = false;
         out.stillPresentAfter = true;
-        out.errorMessage = L"无法获取 Windows 系统目录路径以定位 PowerShell";
+        out.errorMessage = sysclean::i18n::Text(L"无法获取 Windows 系统目录路径以定位 PowerShell");
         return out;
     }
     std::wstring psExe = JoinPath(std::wstring(sysBuf, sysLen), L"WindowsPowerShell\\v1.0\\powershell.exe");
     if (!PathExistsRaw(psExe)) {
         out.launched = false;
         out.stillPresentAfter = true;
-        out.errorMessage = L"未找到系统 PowerShell 可执行文件: " + psExe;
+        out.errorMessage = sysclean::i18n::Text(L"未找到系统 PowerShell 可执行文件: ") + psExe;
         return out;
     }
 
@@ -595,7 +596,7 @@ MsixCommandOutcome RunSystemMsixRemove(
         DWORD err = GetLastError();
         out.launched = false;
         out.stillPresentAfter = true;
-        out.errorMessage = L"无法启动系统包管理命令 Remove-AppxPackage，错误码 " + std::to_wstring(err);
+        out.errorMessage = sysclean::i18n::Text(L"无法启动系统包管理命令 Remove-AppxPackage，错误码 ") + std::to_wstring(err);
         return out;
     }
 
@@ -610,7 +611,7 @@ MsixCommandOutcome RunSystemMsixRemove(
             if (!GetExitCodeProcess(pi.hProcess, &code)) {
                 exitCodeReadFailed = true;
                 out.exitCode = static_cast<uint32_t>(-1);
-                out.errorMessage = L"无法读取 MSIX 系统包管理器退出码，状态未明（已按失败中止）";
+                out.errorMessage = sysclean::i18n::Text(L"无法读取 MSIX 系统包管理器退出码，状态未明（已按失败中止）");
             } else {
                 out.exitCode = code;
             }
@@ -622,7 +623,7 @@ MsixCommandOutcome RunSystemMsixRemove(
             TerminateProcess(pi.hProcess, 1);
             WaitForSingleObject(pi.hProcess, 1500);
             out.exitCode = static_cast<uint32_t>(-1);
-            out.errorMessage = L"等待 MSIX 系统包管理器进程失败，错误码 " + std::to_wstring(werr);
+            out.errorMessage = sysclean::i18n::Text(L"等待 MSIX 系统包管理器进程失败，错误码 ") + std::to_wstring(werr);
             break;
         }
         if (cancelFlag.load(std::memory_order_relaxed)) {
@@ -630,7 +631,7 @@ MsixCommandOutcome RunSystemMsixRemove(
             WaitForSingleObject(pi.hProcess, 1500);
             out.cancelled = true;
             out.exitCode = 1;
-            out.errorMessage = L"MSIX 卸载已取消";
+            out.errorMessage = sysclean::i18n::Text(L"MSIX 卸载已取消");
             break;
         }
         if (timeoutMs > 0 && (GetTickCount64() - startMs) >= timeoutMs) {
@@ -638,7 +639,7 @@ MsixCommandOutcome RunSystemMsixRemove(
             WaitForSingleObject(pi.hProcess, 1500);
             out.timedOut = true;
             out.exitCode = 1;
-            out.errorMessage = L"MSIX 系统包管理器执行超时（已超过 " + std::to_wstring(timeoutMs / 1000) + L" 秒）";
+            out.errorMessage = sysclean::i18n::Text(L"MSIX 系统包管理器执行超时（已超过 ") + std::to_wstring(timeoutMs / 1000) + sysclean::i18n::Text(L" 秒）");
             break;
         }
     }
@@ -650,9 +651,9 @@ MsixCommandOutcome RunSystemMsixRemove(
         out.stillPresentAfter = true;
         if (out.errorMessage.empty()) {
             if (out.exitCode == 2) {
-                out.errorMessage = L"Remove-AppxPackage 已运行，但 Get-AppxPackage 校验发现目标完整包仍存在于指定作用域中";
+                out.errorMessage = sysclean::i18n::Text(L"Remove-AppxPackage 已运行，但 Get-AppxPackage 校验发现目标完整包仍存在于指定作用域中");
             } else {
-                out.errorMessage = L"MSIX 系统包管理器卸载或 Get-AppxPackage 校验失败（退出码 " + std::to_wstring(out.exitCode) + L"）";
+                out.errorMessage = sysclean::i18n::Text(L"MSIX 系统包管理器卸载或 Get-AppxPackage 校验失败（退出码 ") + std::to_wstring(out.exitCode) + L"）";
             }
         }
     } else {
@@ -1500,7 +1501,7 @@ ForcePreflightResult PreflightForceUninstall(
     if (app.source == AppSourceKind::MsixAppx) {
         if (!IsSafePackageFullName(app.packageId)) {
             pf.hasUnsafePath = true;
-            pf.reason = L"MSIX 包完整标识为空或包含非法字符，无法调用系统包管理器";
+            pf.reason = sysclean::i18n::Text(L"MSIX 包完整标识为空或包含非法字符，无法调用系统包管理器");
             return pf;
         }
         for (const auto& other : fullInventory) {
@@ -1510,7 +1511,7 @@ ForcePreflightResult PreflightForceUninstall(
                 pf.hasPathConflict = true;
                 pf.conflictAppId = other.displayName;
                 pf.conflictTarget = other.packageId;
-                pf.reason = L"发现重复的 MSIX 包盘点项「" + other.displayName + L"」，已中止以免误操作";
+                pf.reason = sysclean::i18n::Text(L"发现重复的 MSIX 包盘点项「") + other.displayName + sysclean::i18n::Text(L"」，已中止以免误操作");
                 return pf;
             }
         }
@@ -1576,7 +1577,7 @@ ForcePreflightResult PreflightForceUninstall(
                 pf.hasUnsafePath = (!pf.hasPathConflict && !pf.hasRegistryConflict);
                 pf.conflictAppId = other.displayName;
                 pf.conflictTarget = other.uniqueId;
-                pf.reason = L"实时盘点显示同 ID 的 Win32 应用条目已变更（版本/安装目录/卸载键或附加目标不一致），已拒绝陈旧卸载目标";
+                pf.reason = sysclean::i18n::Text(L"实时盘点显示同 ID 的 Win32 应用条目已变更（版本/安装目录/卸载键或附加目标不一致），已拒绝陈旧卸载目标");
                 return pf;
             }
         }
@@ -1584,7 +1585,7 @@ ForcePreflightResult PreflightForceUninstall(
 
     if (app.installLocation.empty() && app.regPath.empty() && app.extraPaths.empty() && app.extraRegPaths.empty()) {
         pf.hasUnsafePath = true;
-        pf.reason = L"缺少可清理的安装路径或卸载注册表项";
+        pf.reason = sysclean::i18n::Text(L"缺少可清理的安装路径或卸载注册表项");
         return pf;
     }
 
@@ -1629,7 +1630,7 @@ ForcePreflightResult PreflightForceUninstall(
         if (norm.empty()) {
             pf.hasUnsafePath = true;
             pf.conflictTarget = rawReg;
-            pf.reason = L"无法解析注册表路径: " + rawReg;
+            pf.reason = sysclean::i18n::Text(L"无法解析注册表路径: ") + rawReg;
             return false;
         }
         myRegs.push_back(norm);
@@ -1670,7 +1671,7 @@ ForcePreflightResult PreflightForceUninstall(
                     pf.hasPathConflict = true;
                     pf.conflictAppId = other.displayName;
                     pf.conflictTarget = op;
-                    pf.reason = rel + L"：与「" + other.displayName + L"」(" + op + L") 冲突";
+                    pf.reason = rel + sysclean::i18n::Text(L"：与「") + other.displayName + L"」(" + op + sysclean::i18n::Text(L") 冲突");
                     return pf;
                 }
             }
@@ -1691,7 +1692,7 @@ ForcePreflightResult PreflightForceUninstall(
                         pf.hasRegistryConflict = true;
                         pf.conflictAppId = other.displayName;
                         pf.conflictTarget = orReg;
-                        pf.reason = L"卸载注册表项与「" + other.displayName + L"」重叠: " + orReg;
+                        pf.reason = sysclean::i18n::Text(L"卸载注册表项与「") + other.displayName + sysclean::i18n::Text(L"」重叠: ") + orReg;
                         return pf;
                     }
                 }
@@ -1754,7 +1755,7 @@ BatchOldVersionPlan PlanBatchVersionsOnly(const std::vector<InstalledAppInfo>& f
         if (!HasParseableVersion(m.displayVersion) || !plan.hasKnownNewest) {
             plan.roles[i] = VersionRole::Unknown;
             plan.guardedIndices.push_back(i);
-            plan.skippedIndices.push_back({i, m.displayName + L": 版本号未知，受保护不自动清理"});
+            plan.skippedIndices.push_back({i, m.displayName + sysclean::i18n::Text(L": 版本号未知，受保护不自动清理")});
             continue;
         }
 
@@ -1766,7 +1767,7 @@ BatchOldVersionPlan PlanBatchVersionsOnly(const std::vector<InstalledAppInfo>& f
             } else {
                 plan.roles[i] = VersionRole::TiedNewest;
                 plan.guardedIndices.push_back(i);
-                plan.skippedIndices.push_back({i, m.displayName + L" (v" + m.displayVersion + L"): 与最新版版本并列，受保护不自动清理"});
+                plan.skippedIndices.push_back({i, m.displayName + L" (v" + m.displayVersion + sysclean::i18n::Text(L"): 与最新版版本并列，受保护不自动清理")});
             }
             continue;
         }
@@ -1805,7 +1806,7 @@ BatchLiveValidationResult ValidateBatchTargetInLiveInventory(
     const std::vector<InstalledAppInfo>& liveInventory) {
     BatchLiveValidationResult out;
     if (!HasParseableVersion(target.displayVersion)) {
-        out.reason = L"目标版本号未知，受保护跳过";
+        out.reason = sysclean::i18n::Text(L"目标版本号未知，受保护跳过");
         return out;
     }
 
@@ -1834,14 +1835,14 @@ BatchLiveValidationResult ValidateBatchTargetInLiveInventory(
             }
         }
         if (!liveSelf) {
-            out.reason = L"实时盘点中未找到该 Win32 条目（可能已被卸载或替换），已跳过";
+            out.reason = sysclean::i18n::Text(L"实时盘点中未找到该 Win32 条目（可能已被卸载或替换），已跳过");
             return out;
         }
         if (!EqualsI(liveSelf->displayVersion, target.displayVersion) ||
             CanonicalKey(liveSelf->installLocation) != CanonicalKey(target.installLocation) ||
             NormalizeRegKeyForCompare(liveSelf->regPath, liveSelf->isWow32) !=
                 NormalizeRegKeyForCompare(target.regPath, target.isWow32)) {
-            out.reason = L"实时盘点显示该 Win32 条目的版本或安装路径已变更，已跳过陈旧条目";
+            out.reason = sysclean::i18n::Text(L"实时盘点显示该 Win32 条目的版本或安装路径已变更，已跳过陈旧条目");
             return out;
         }
     }
@@ -1865,7 +1866,7 @@ BatchLiveValidationResult ValidateBatchTargetInLiveInventory(
     }
 
     if (!hasNewerRetained) {
-        out.reason = L"实时盘点中已无更的新保留版本，当前版本不再满足旧版清理条件，已保护跳过";
+        out.reason = sysclean::i18n::Text(L"实时盘点中已无更的新保留版本，当前版本不再满足旧版清理条件，已保护跳过");
         return out;
     }
 
@@ -1887,16 +1888,16 @@ OfficialUninstallResult RunOfficialUninstall(
         res.cancelled = msix.cancelled;
         res.stillPresent = msix.stillPresentAfter;
         if (!msix.launched) {
-            res.message = msix.errorMessage.empty() ? L"无法启动系统包管理卸载命令" : msix.errorMessage;
+            res.message = msix.errorMessage.empty() ? sysclean::i18n::Text(L"无法启动系统包管理卸载命令") : msix.errorMessage;
         } else if (msix.cancelled) {
-            res.message = L"MSIX 官方卸载已取消";
+            res.message = sysclean::i18n::Text(L"MSIX 官方卸载已取消");
         } else if (msix.timedOut) {
             res.message = msix.errorMessage;
         } else if (msix.exitCode == 0 && !msix.stillPresentAfter) {
-            res.message = L"MSIX 官方卸载已完成并通过 Get-AppxPackage 校验移除";
+            res.message = sysclean::i18n::Text(L"MSIX 官方卸载已完成并通过 Get-AppxPackage 校验移除");
         } else {
             res.message = msix.errorMessage.empty()
-                              ? (L"MSIX 官方卸载或校验失败（退出码 " + std::to_wstring(msix.exitCode) + L"）")
+                              ? (sysclean::i18n::Text(L"MSIX 官方卸载或校验失败（退出码 ") + std::to_wstring(msix.exitCode) + L"）")
                               : msix.errorMessage;
         }
         return res;
@@ -1906,7 +1907,7 @@ OfficialUninstallResult RunOfficialUninstall(
     if (cmd.empty()) {
         res.launched = false;
         res.stillPresent = CheckAppStillPresent(app);
-        res.message = L"该条目缺少官方卸载程序，建议直接使用“强力删除”";
+        res.message = sysclean::i18n::Text(L"该条目缺少官方卸载程序，建议直接使用“强力删除”");
         return res;
     }
 
@@ -1917,7 +1918,7 @@ OfficialUninstallResult RunOfficialUninstall(
         DWORD err = GetLastError();
         res.launched = false;
         res.stillPresent = CheckAppStillPresent(app);
-        res.message = L"无法启动官方卸载程序，错误码 " + std::to_wstring(err);
+        res.message = sysclean::i18n::Text(L"无法启动官方卸载程序，错误码 ") + std::to_wstring(err);
         return res;
     }
 
@@ -1949,14 +1950,14 @@ OfficialUninstallResult RunOfficialUninstall(
 
     if (res.cancelled) {
         res.stillPresent = CheckAppStillPresent(app);
-        res.message = L"官方卸载已取消";
+        res.message = sysclean::i18n::Text(L"官方卸载已取消");
         return res;
     }
     if (waitFailed || !gotExit) {
         res.stillPresent = CheckAppStillPresent(app);
         res.message = waitFailed
-                          ? (L"等待官方卸载进程失败，错误码 " + std::to_wstring(waitErr))
-                          : L"无法读取官方卸载进程退出码";
+                          ? (sysclean::i18n::Text(L"等待官方卸载进程失败，错误码 ") + std::to_wstring(waitErr))
+                          : sysclean::i18n::Text(L"无法读取官方卸载进程退出码");
         return res;
     }
 
@@ -1967,11 +1968,11 @@ OfficialUninstallResult RunOfficialUninstall(
     }
     res.stillPresent = CheckAppStillPresent(app);
     if (!res.stillPresent && exitCode == 0) {
-        res.message = L"官方卸载已完成";
+        res.message = sysclean::i18n::Text(L"官方卸载已完成");
     } else if (res.stillPresent) {
-        res.message = L"官方卸载退出码 " + std::to_wstring(exitCode) + L"，但程序目录或注册表条目仍存在";
+        res.message = sysclean::i18n::Text(L"官方卸载退出码 ") + std::to_wstring(exitCode) + sysclean::i18n::Text(L"，但程序目录或注册表条目仍存在");
     } else {
-        res.message = L"官方卸载已退出（代码 " + std::to_wstring(exitCode) + L"）";
+        res.message = sysclean::i18n::Text(L"官方卸载已退出（代码 ") + std::to_wstring(exitCode) + L"）";
     }
     return res;
 }
@@ -1983,8 +1984,8 @@ ForceRemoveResult ForceManualUninstallApp(
     if (app.uniqueId.empty()) {
         ForceRemoveResult res;
         res.abortedByPreflight = true;
-        res.conflictReason = L"缺少有效的应用唯一标识，无法通过实时盘点安全核验目标";
-        res.message = L"安全预检未通过，已跳过清理: " + res.conflictReason;
+        res.conflictReason = sysclean::i18n::Text(L"缺少有效的应用唯一标识，无法通过实时盘点安全核验目标");
+        res.message = sysclean::i18n::Text(L"安全预检未通过，已跳过清理: ") + res.conflictReason;
         return res;
     }
     AppInventoryReport inv = ScanAllInstalledApps(cancelFlag);
@@ -2002,7 +2003,7 @@ ForceRemoveResult ForceManualUninstallApp(
 
     if (cancelFlag.load(std::memory_order_relaxed)) {
         res.cancelled = true;
-        res.message = L"操作已取消";
+        res.message = sysclean::i18n::Text(L"操作已取消");
         return res;
     }
 
@@ -2012,7 +2013,7 @@ ForceRemoveResult ForceManualUninstallApp(
                 return entry.source == app.source && EqualsI(entry.uniqueId, app.uniqueId);
             })) {
         res.abortedByPreflight = true;
-        res.conflictReason = L"实时盘点中已找不到该应用，请重新扫描";
+        res.conflictReason = sysclean::i18n::Text(L"实时盘点中已找不到该应用，请重新扫描");
         res.message = res.conflictReason;
         return res;
     }
@@ -2022,7 +2023,7 @@ ForceRemoveResult ForceManualUninstallApp(
     if (!pf.safe) {
         res.abortedByPreflight = true;
         res.conflictReason = pf.reason;
-        res.message = L"安全预检未通过，已跳过清理: " + pf.reason;
+        res.message = sysclean::i18n::Text(L"安全预检未通过，已跳过清理: ") + pf.reason;
         return res;
     }
 
@@ -2035,11 +2036,11 @@ ForceRemoveResult ForceManualUninstallApp(
         res.succeeded = msix.launched && !msix.cancelled && !msix.timedOut &&
                         msix.exitCode == 0 && !msix.stillPresentAfter;
         if (res.succeeded) {
-            res.message = L"MSIX 包已通过系统包管理器卸载并经 Get-AppxPackage 校验移除（未手动触碰共享用户数据与 WindowsApps）";
+            res.message = sysclean::i18n::Text(L"MSIX 包已通过系统包管理器卸载并经 Get-AppxPackage 校验移除（未手动触碰共享用户数据与 WindowsApps）");
         } else if (!msix.errorMessage.empty()) {
             res.message = msix.errorMessage;
         } else {
-            res.message = L"MSIX 卸载或校验失败（退出码 " + std::to_wstring(msix.exitCode) + L"）";
+            res.message = sysclean::i18n::Text(L"MSIX 卸载或校验失败（退出码 ") + std::to_wstring(msix.exitCode) + L"）";
         }
         return res;
     }
@@ -2052,7 +2053,7 @@ ForceRemoveResult ForceManualUninstallApp(
     if(!protection.Load(policyError)||blocked(app.installLocation)||
        std::any_of(app.extraPaths.begin(),app.extraPaths.end(),blocked)){
         res.abortedByPreflight=true;
-        res.message=policyError.empty()?L"白名单保护了安装目录或附加路径，跳过整个应用":policyError;
+        res.message=policyError.empty()?sysclean::i18n::Text(L"白名单保护了安装目录或附加路径，跳过整个应用"):policyError;
         res.conflictReason=res.message;
         return res;
     }
@@ -2087,7 +2088,7 @@ ForceRemoveResult ForceManualUninstallApp(
                 if (!GetFileAttributesExW(ToLongPath(res.regBackupFile).c_str(), GetFileExInfoStandard, &fad) ||
                     CombineFileSize(fad.nFileSizeHigh, fad.nFileSizeLow) <= 2) {
                     backupFileValid = false;
-                    if (bkpErr.empty()) bkpErr = L"生成的 .reg 备份文件为空或不可读取";
+                    if (bkpErr.empty()) bkpErr = sysclean::i18n::Text(L"生成的 .reg 备份文件为空或不可读取");
                 }
             }
 
@@ -2096,7 +2097,7 @@ ForceRemoveResult ForceManualUninstallApp(
                 res.regBackupSucceeded = false;
                 res.regBackupFile.clear();
                 res.succeeded = false;
-                res.message = L"注册表备份失败，已安全中止（未终止进程或删除任何文件）" +
+                res.message = sysclean::i18n::Text(L"注册表备份失败，已安全中止（未终止进程或删除任何文件）") +
                               (bkpErr.empty() ? L"" : (L": " + bkpErr));
                 return res;
             }
@@ -2106,14 +2107,14 @@ ForceRemoveResult ForceManualUninstallApp(
 
     if (cancelFlag.load(std::memory_order_relaxed)) {
         res.cancelled = true;
-        res.message = L"操作已取消（已完成注册表备份，未执行删除）";
+        res.message = sysclean::i18n::Text(L"操作已取消（已完成注册表备份，未执行删除）");
         return res;
     }
 
     if (hooks && hooks->skipRealMutations) {
         res.succeeded = true;
         res.regKeyRemoved = !app.regPath.empty();
-        res.message = L"预检与备份校验通过（测试模式未执行真实删除）";
+        res.message = sysclean::i18n::Text(L"预检与备份校验通过（测试模式未执行真实删除）");
         return res;
     }
 
@@ -2124,7 +2125,7 @@ ForceRemoveResult ForceManualUninstallApp(
 
     if (cancelFlag.load(std::memory_order_relaxed)) {
         res.cancelled = true;
-        res.message = L"操作已取消";
+        res.message = sysclean::i18n::Text(L"操作已取消");
         return res;
     }
 
@@ -2235,7 +2236,7 @@ ForceRemoveResult ForceManualUninstallApp(
     if (cancelFlag.load(std::memory_order_relaxed)) {
         res.cancelled = true;
         res.succeeded = false;
-        res.message = L"操作已取消，部分项可能未完成清理";
+        res.message = sysclean::i18n::Text(L"操作已取消，部分项可能未完成清理");
         return res;
     }
 
@@ -2244,14 +2245,14 @@ ForceRemoveResult ForceManualUninstallApp(
     res.succeeded = (targetGone || (targetCleanOrScheduled && res.scheduledRebootDelete)) &&
                     extrasCleanOrScheduled && regsGone;
     if (res.succeeded && res.scheduledRebootDelete) {
-        res.message = L"已清理大部分文件，剩余被锁定组件已计划重启后自动删除";
+        res.message = sysclean::i18n::Text(L"已清理大部分文件，剩余被锁定组件已计划重启后自动删除");
     } else if (res.succeeded) {
-        res.message = L"强力删除完成：移除 " + std::to_wstring(res.filesRemoved) + L" 个文件、释放 " +
-                      FormatBytes(res.bytesReclaimed) + L"，清理快捷方式 " + std::to_wstring(res.shortcutsRemoved) + L" 个";
+        res.message = sysclean::i18n::Text(L"强力删除完成：移除 ") + std::to_wstring(res.filesRemoved) + sysclean::i18n::Text(L" 个文件、释放 ") +
+                      FormatBytes(res.bytesReclaimed) + sysclean::i18n::Text(L"，清理快捷方式 ") + std::to_wstring(res.shortcutsRemoved) + sysclean::i18n::Text(L" 个");
     } else if (res.scheduledRebootDelete && (!regsGone || !extrasCleanOrScheduled)) {
-        res.message = L"强力删除未完全成功：部分锁定文件已计划重启删除，但仍有附加路径或注册表项未能移除";
+        res.message = sysclean::i18n::Text(L"强力删除未完全成功：部分锁定文件已计划重启删除，但仍有附加路径或注册表项未能移除");
     } else {
-        res.message = L"强力删除未完全成功，仍有目标文件或注册表项未能移除";
+        res.message = sysclean::i18n::Text(L"强力删除未完全成功，仍有目标文件或注册表项未能移除");
     }
     return res;
 }
@@ -2267,8 +2268,8 @@ ScanReport ScanPostUninstallResidue(const InstalledAppInfo& app, std::atomic<boo
     RuleResult rule;
     rule.id = "app_uninstall_residue";
     rule.category = CategoryId::InstallLeftovers;
-    rule.name = L"卸载残留: " + app.displayName;
-    rule.description = L"卸载后定向追踪到的 AppData / ProgramData 配置与缓存残留";
+    rule.name = sysclean::i18n::Text(L"卸载残留: ") + app.displayName;
+    rule.description = sysclean::i18n::Text(L"卸载后定向追踪到的 AppData / ProgramData 配置与缓存残留");
     rule.risk = RiskLevel::Moderate;
 
     bool hasSiblings = (app.siblingVersionCount > 1);
@@ -2290,8 +2291,8 @@ ScanReport ScanPostUninstallResidue(const InstalledAppInfo& app, std::atomic<boo
                 ci.sizeBytes = st.totalBytes;
                 ci.actionKind = ItemActionKind::DeleteDirectoryTree;
                 ci.detail = hasSiblings
-                                ? L"同系列仍有其他版本并存，共享配置目录默认保留（如需彻底清空可手动勾选）"
-                                : L"匹配软件名的配置/缓存残留";
+                                ? sysclean::i18n::Text(L"同系列仍有其他版本并存，共享配置目录默认保留（如需彻底清空可手动勾选）")
+                                : sysclean::i18n::Text(L"匹配软件名的配置/缓存残留");
                 ci.selected = !hasSiblings;
                 rule.items.push_back(std::move(ci));
             }

@@ -101,6 +101,7 @@ struct CliArgOptions {
     bool doSnapshot = false;
     bool doDiff = false;
     bool doDuplicates = false;
+    bool verifyDuplicateContent = false;
     bool doApps = false;
     bool doStartup = false;
     bool doSecurityAudit = false;
@@ -146,6 +147,7 @@ inline CliArgOptions ParseAndValidateCliArgs(int argc, const wchar_t* const* arg
         else if (arg == L"--clean") opts.doClean = true;
         else if (arg == L"--snapshot") opts.doSnapshot = true;
         else if (arg == L"--duplicates") opts.doDuplicates = true;
+        else if (arg == L"--verify-content") opts.verifyDuplicateContent = true;
         else if (arg == L"--apps") opts.doApps = true;
         else if (arg == L"--startup") opts.doStartup = true;
         else if (arg == L"--security-audit") opts.doSecurityAudit = true;
@@ -241,6 +243,12 @@ inline CliArgOptions ParseAndValidateCliArgs(int argc, const wchar_t* const* arg
         }
         if (hasTargetFlag && !opts.doSnapshot && !opts.doDuplicates) {
             setErr("invalid_arguments", "--target= requires --snapshot or --duplicates.");
+        }
+        if (opts.doDuplicates && !opts.doHelp && (!hasTargetFlag || opts.snapTarget.empty())) {
+            setErr("invalid_arguments", "--duplicates requires an explicit --target=<absolute local path>.");
+        }
+        if (opts.verifyDuplicateContent && !opts.doDuplicates) {
+            setErr("invalid_arguments", "--verify-content requires --duplicates.");
         }
         if (hasFilterFlag && !opts.doApps) {
             setErr("invalid_arguments", "--filter= requires --apps.");

@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/scanners.hpp"
 #include "engine/win_utils.hpp"
 
@@ -83,9 +84,9 @@ void DetectDeadProgramDir(
     item.lastModifiedUnix = st.newestWriteUnix;
     item.actionKind = ItemActionKind::DeleteDirectoryTree;
     if (st.fileCount == 0) {
-        item.detail = L"空目录，属于软件卸载后遗留的空壳文件夹";
+        item.detail = sysclean::i18n::Text(L"空目录，属于软件卸载后遗留的空壳文件夹");
     } else {
-        item.detail = L"含 " + FormatCount(st.fileCount) + L" 个残留文件，无任何可执行程序组件 (.exe/.dll/.sys)";
+        item.detail = sysclean::i18n::Text(L"含 ") + FormatCount(st.fileCount) + sysclean::i18n::Text(L" 个残留文件，无任何可执行程序组件 (.exe/.dll/.sys)");
     }
     outItems.push_back(std::move(item));
 }
@@ -100,13 +101,13 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
     std::wstring sysRoot = GetSystemDriveRoot();
 
     // 1. Dead Program Files shells
-    ctx.Report(L"正在扫描安装残留与孤立配置", L"Program Files 空壳卸载残留目录", 0.44);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描安装残留与孤立配置"), sysclean::i18n::Text(L"Program Files 空壳卸载残留目录"), 0.44);
     {
         RuleResult rule;
         rule.id = "dead_program_dirs";
         rule.category = CategoryId::InstallLeftovers;
-        rule.name = L"Program Files 卸载空壳残留目录";
-        rule.description = L"扫描无任何 .exe/.dll/.sys/.msi 组件且超过 7 天未活动的程序安装目录";
+        rule.name = sysclean::i18n::Text(L"Program Files 卸载空壳残留目录");
+        rule.description = sysclean::i18n::Text(L"扫描无任何 .exe/.dll/.sys/.msi 组件且超过 7 天未活动的程序安装目录");
         rule.risk = RiskLevel::Moderate;
 
         std::unordered_set<std::wstring> seenRoots;
@@ -138,13 +139,13 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 2. Orphaned AppData / ProgramData configs
-    ctx.Report(L"正在扫描安装残留与孤立配置", L"AppData / ProgramData 孤立配置", 0.50);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描安装残留与孤立配置"), sysclean::i18n::Text(L"AppData / ProgramData 孤立配置"), 0.50);
     {
         RuleResult rule;
         rule.id = "orphan_appdata_configs";
         rule.category = CategoryId::InstallLeftovers;
-        rule.name = L"AppData / ProgramData 孤立软件配置";
-        rule.description = L"超过 30 天未活动、不含可执行文件且未匹配本机任何已安装软件的遗留目录（默认不勾选，请按需审阅）";
+        rule.name = sysclean::i18n::Text(L"AppData / ProgramData 孤立软件配置");
+        rule.description = sysclean::i18n::Text(L"超过 30 天未活动、不含可执行文件且未匹配本机任何已安装软件的遗留目录（默认不勾选，请按需审阅）");
         rule.risk = RiskLevel::Moderate;
 
         struct RootSpec {
@@ -197,8 +198,8 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                 item.sizeBytes = st.totalBytes;
                 item.lastModifiedUnix = newest;
                 item.actionKind = ItemActionKind::DeleteDirectoryTree;
-                item.detail = std::wstring(rs.label) + L" · 超过 " + std::to_wstring(days) +
-                              L" 天未活动，未匹配任何已安装软件";
+                item.detail = std::wstring(rs.label) + sysclean::i18n::Text(L" · 超过 ") + std::to_wstring(days) +
+                              sysclean::i18n::Text(L" 天未活动，未匹配任何已安装软件");
                 rule.items.push_back(std::move(item));
             } while (FindNextFileW(fg, &wfd));
         }
@@ -208,13 +209,13 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 3. InstallShield & installer temp extraction caches
-    ctx.Report(L"正在扫描安装残留与孤立配置", L"InstallShield 与安装包解压残留", 0.54);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描安装残留与孤立配置"), sysclean::i18n::Text(L"InstallShield 与安装包解压残留"), 0.54);
     {
         RuleResult rule;
         rule.id = "orphan_installshield_cache";
         rule.category = CategoryId::InstallLeftovers;
-        rule.name = L"InstallShield 与安装包解压残留";
-        rule.description = L"清理已卸载程序的 InstallShield GUID 目录、SquirrelTemp 及过期解压包";
+        rule.name = sysclean::i18n::Text(L"InstallShield 与安装包解压残留");
+        rule.description = sysclean::i18n::Text(L"清理已卸载程序的 InstallShield GUID 目录、SquirrelTemp 及过期解压包");
         rule.risk = RiskLevel::Moderate;
 
         // InstallShield {GUID} folders
@@ -238,7 +239,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                     item.sizeBytes = st.totalBytes;
                     item.lastModifiedUnix = st.newestWriteUnix;
                     item.actionKind = ItemActionKind::DeleteDirectoryTree;
-                    item.detail = L"未在卸载列表中注册的孤立 InstallShield 安装缓存";
+                    item.detail = sysclean::i18n::Text(L"未在卸载列表中注册的孤立 InstallShield 安装缓存");
                     rule.items.push_back(std::move(item));
                 } while (FindNextFileW(fg, &wfd));
             }
@@ -266,7 +267,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                     item.sizeBytes = st.totalBytes;
                     item.lastModifiedUnix = st.newestWriteUnix;
                     item.actionKind = ItemActionKind::DeleteDirectoryTree;
-                    item.detail = L"超过 14 天的软件更新/安装解压残留";
+                    item.detail = sysclean::i18n::Text(L"超过 14 天的软件更新/安装解压残留");
                     rule.items.push_back(std::move(item));
                 } else {
                     CleanItem item;
@@ -274,7 +275,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                     item.sizeBytes = CombineFileSize(wfd.nFileSizeHigh, wfd.nFileSizeLow);
                     item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
                     item.actionKind = ItemActionKind::RemoveFile;
-                    item.detail = L"超过 14 天的安装包临时文件";
+                    item.detail = sysclean::i18n::Text(L"超过 14 天的安装包临时文件");
                     rule.items.push_back(std::move(item));
                 }
             } while (FindNextFileW(fg, &wfd));
@@ -291,7 +292,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                 item.sizeBytes = st.totalBytes;
                 item.lastModifiedUnix = st.newestWriteUnix;
                 item.actionKind = ItemActionKind::ClearDirectoryContents;
-                item.detail = L"Windows Installer 回滚临时目录（超过 7 天）";
+                item.detail = sysclean::i18n::Text(L"Windows Installer 回滚临时目录（超过 7 天）");
                 rule.items.push_back(std::move(item));
             }
         }

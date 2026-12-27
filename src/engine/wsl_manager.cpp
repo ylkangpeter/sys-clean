@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/protected_cleanup.hpp"
 #include "engine/history.hpp"
 #include "sysclean/wsl_manager.hpp"
@@ -518,13 +519,13 @@ bool SaveGlobalWslConfig(const WslGlobalConfig& cfg, std::wstring& outError) {
     std::string serialized = doc.Serialize(true);
     HANDLE hFile = CreateFileW(cfg.filePath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) {
-        outError = L"无法写入 " + cfg.filePath;
+        outError = sysclean::i18n::Text(L"无法写入 ") + cfg.filePath;
         return false;
     }
     DWORD written = 0;
     BOOL ok = WriteFile(hFile, serialized.data(), static_cast<DWORD>(serialized.size()), &written, nullptr);
     CloseHandle(hFile);
-    if (!ok) outError = L"写入 .wslconfig 失败";
+    if (!ok) outError = sysclean::i18n::Text(L"写入 .wslconfig 失败");
     return ok != FALSE;
 }
 
@@ -561,7 +562,7 @@ bool SaveDistroWslConf(const std::wstring& distroName, const WslDistroConf& conf
     std::atomic<bool> never{false};
     std::string out, err;
     if (!RunWslCommandUtf8(distroName, cmd, out, err, never, 12000)) {
-        outError = L"保存 /etc/wsl.conf 失败: " + Utf8ToWide(err);
+        outError = sysclean::i18n::Text(L"保存 /etc/wsl.conf 失败: ") + Utf8ToWide(err);
         return false;
     }
     return true;
@@ -886,9 +887,9 @@ std::vector<WslServiceInfo> ListWslStartupServices(
         }
         if (info.isUserCustom) info.recommendedDisable = false;
         if (info.description.empty()) {
-            info.description = info.isUserCustom ? L"用户自定义系统级 systemd 单元"
-                                                 : (info.recommendedDisable ? L"WSL 中通常无需启用，可安全禁用以加快启动"
-                                                                            : L"系统默认或开发后台服务");
+            info.description = info.isUserCustom ? sysclean::i18n::Text(L"用户自定义系统级 systemd 单元")
+                                                 : (info.recommendedDisable ? sysclean::i18n::Text(L"WSL 中通常无需启用，可安全禁用以加快启动")
+                                                                            : sysclean::i18n::Text(L"系统默认或开发后台服务"));
         }
         if (info.enableState == L"static" && !info.isUserCustom) continue;
         list.push_back(std::move(info));
@@ -904,8 +905,8 @@ std::vector<WslServiceInfo> ListWslStartupServices(
             }
             if (info.enableState == L"static" && !info.isUserCustom) continue;
             if (info.description.empty()) {
-                info.description = info.isUserCustom ? L"用户自定义 systemd --user 单元"
-                                                     : L"用户会话默认 systemd 服务";
+                info.description = info.isUserCustom ? sysclean::i18n::Text(L"用户自定义 systemd --user 单元")
+                                                     : sysclean::i18n::Text(L"用户会话默认 systemd 服务");
             }
             list.push_back(std::move(info));
         }
@@ -929,11 +930,11 @@ bool SetWslServiceEnabled(
     std::wstring& outError) {
     outError.clear();
     if (!IsSafeUnitName(svc.unitName)) {
-        outError = L"无效的 systemd 单元名";
+        outError = sysclean::i18n::Text(L"无效的 systemd 单元名");
         return false;
     }
     if (svc.enableState == L"static") {
-        outError = L"该单元为 static 类型（由关联的 .timer 或其他服务触发），请直接开关对应的 .timer 单元";
+        outError = sysclean::i18n::Text(L"该单元为 static 类型（由关联的 .timer 或其他服务触发），请直接开关对应的 .timer 单元");
         return false;
     }
     std::string action = enable ? "enable" : "disable";
@@ -941,7 +942,7 @@ bool SetWslServiceEnabled(
     std::string cmd;
     if (svc.scope == WslUnitScope::User) {
         if (!IsSafeLinuxUserName(svc.linuxUser) || svc.linuxUid < 1000) {
-            outError = L"无效的 Linux 用户名或 UID，无法操作 user systemd";
+            outError = sysclean::i18n::Text(L"无效的 Linux 用户名或 UID，无法操作 user systemd");
             return false;
         }
         std::string inner = "XDG_RUNTIME_DIR=/run/user/" + std::to_string(svc.linuxUid) +
@@ -1024,51 +1025,51 @@ std::vector<WslCleanItem> ScanWslGarbage(
         if (kind == "IDE") {
             WslCleanItem it;
             it.ruleId = "wsl_old_ide";
-            it.category = L"远程 IDE 旧版本残留";
+            it.category = sysclean::i18n::Text(L"远程 IDE 旧版本残留");
             it.pathOrTarget = Utf8ToWide(col3);
             it.sizeBytes = ParseUint64(col2);
             it.kind = WslCleanKind::RemovePath;
-            it.detail = L"非最新活跃版本服务端（保留最新构建）";
+            it.detail = sysclean::i18n::Text(L"非最新活跃版本服务端（保留最新构建）");
             it.selected = true;
             items.push_back(std::move(it));
         } else if (kind == "DEV") {
             WslCleanItem it;
             it.ruleId = "wsl_dev_cache";
-            it.category = L"Linux 开发包缓存";
+            it.category = sysclean::i18n::Text(L"Linux 开发包缓存");
             it.pathOrTarget = Utf8ToWide(col3);
             it.sizeBytes = ParseUint64(col2);
             it.kind = WslCleanKind::RemovePath;
-            it.detail = L"pip / npm / cargo / go / uv 下载与编译缓存";
+            it.detail = sysclean::i18n::Text(L"pip / npm / cargo / go / uv 下载与编译缓存");
             it.selected = false;
             items.push_back(std::move(it));
         } else if (kind == "APT") {
             WslCleanItem it;
             it.ruleId = "wsl_apt_cache";
-            it.category = L"APT 包缓存";
+            it.category = sysclean::i18n::Text(L"APT 包缓存");
             it.pathOrTarget = L"/var/cache/apt/archives";
             it.sizeBytes = ParseUint64(col2);
             it.kind = WslCleanKind::AptClean;
-            it.detail = L"执行 apt-get clean 清理已下载 .deb 安装包";
+            it.detail = sysclean::i18n::Text(L"执行 apt-get clean 清理已下载 .deb 安装包");
             it.selected = true;
             items.push_back(std::move(it));
         } else if (kind == "JOURNAL") {
             WslCleanItem it;
             it.ruleId = "wsl_journal";
-            it.category = L"Systemd 日志瘦身";
+            it.category = sysclean::i18n::Text(L"Systemd 日志瘦身");
             it.pathOrTarget = L"/var/log/journal";
             it.sizeBytes = ParseUint64(col2);
             it.kind = WslCleanKind::JournalVacuum;
-            it.detail = L"保留最近 50MB，清理历史 journald 日志";
+            it.detail = sysclean::i18n::Text(L"保留最近 50MB，清理历史 journald 日志");
             it.selected = true;
             items.push_back(std::move(it));
         } else if (kind == "LOG" || kind == "TMP") {
             WslCleanItem it;
             it.ruleId = (kind == "LOG") ? "wsl_crash" : "wsl_tmp";
-            it.category = (kind == "LOG") ? L"Linux 崩溃转储" : L"Linux 临时文件 (/tmp)";
+            it.category = (kind == "LOG") ? sysclean::i18n::Text(L"Linux 崩溃转储") : sysclean::i18n::Text(L"Linux 临时文件 (/tmp)");
             it.pathOrTarget = Utf8ToWide(col3);
             it.sizeBytes = ParseUint64(col2);
             it.kind = WslCleanKind::RemovePath;
-            it.detail = (kind == "LOG") ? L"/var/crash 崩溃报告" : L"超过 1 天的临时文件";
+            it.detail = (kind == "LOG") ? sysclean::i18n::Text(L"/var/crash 崩溃报告") : sysclean::i18n::Text(L"超过 1 天的临时文件");
             it.selected = (kind == "LOG");
             items.push_back(std::move(it));
         } else if (kind == "DOCKER") {
@@ -1083,11 +1084,11 @@ std::vector<WslCleanItem> ScanWslGarbage(
     if (outDockerReclaimable > 1024 * 1024) {
         WslCleanItem it;
         it.ruleId = "wsl_docker";
-        it.category = L"WSL Docker 可回收";
+        it.category = sysclean::i18n::Text(L"WSL Docker 可回收");
         it.pathOrTarget = L"docker system prune -f";
         it.sizeBytes = outDockerReclaimable;
         it.kind = WslCleanKind::DockerPrune;
-        it.detail = L"清理悬空镜像、停止容器与构建缓存";
+        it.detail = sysclean::i18n::Text(L"清理悬空镜像、停止容器与构建缓存");
         it.selected = false;
         items.push_back(std::move(it));
     }
@@ -1130,7 +1131,7 @@ uint64_t CleanWslGarbage(
         } else {
             if(policy.Blocks(it.pathOrTarget,true,distroName)||
                (it.pathOrTarget==L"/tmp"&&policy.Blocks(L"/var/tmp",true,distroName))){
-                outNotes+=L"白名单已保护 "+it.pathOrTarget+L" ";
+                outNotes+=sysclean::i18n::Text(L"白名单已保护 ")+it.pathOrTarget+L" ";
                 continue;
             }
             std::string p = WideToUtf8(it.pathOrTarget);
@@ -1151,7 +1152,7 @@ uint64_t CleanWslGarbage(
             it.selected = false;
         }
     }
-    for(const auto& it:items)if(it.selected&&!it.cleaned)outNotes+=L"未处理 "+it.pathOrTarget+L" ";
+    for(const auto& it:items)if(it.selected&&!it.cleaned)outNotes+=sysclean::i18n::Text(L"未处理 ")+it.pathOrTarget+L" ";
     RecordOperation(L"WSL 清理",distroName,cancelFlag?L"取消":(outNotes.empty()?L"完成":L"部分完成"),completed,freed,0,outNotes);
     return freed;
 }
@@ -1164,7 +1165,7 @@ WslCompactResult CompactWslVhdx(
     std::function<void(const std::wstring& status)> onStatus) {
     WslCompactResult res;
     if (distro.vhdxPath.empty() || !PathExistsRaw(distro.vhdxPath)) {
-        res.message = L"未找到虚拟磁盘文件: " + distro.vhdxPath;
+        res.message = sysclean::i18n::Text(L"未找到虚拟磁盘文件: ") + distro.vhdxPath;
         return res;
     }
 
@@ -1173,16 +1174,16 @@ WslCompactResult CompactWslVhdx(
         res.beforeBytes = CombineFileSize(fadBefore.nFileSizeHigh, fadBefore.nFileSizeLow);
     }
 
-    if (onStatus) onStatus(L"正在执行 Linux fstrim 回收空闲块...");
+    if (onStatus) onStatus(sysclean::i18n::Text(L"正在执行 Linux fstrim 回收空闲块..."));
     std::string out, err;
     RunWslCommandUtf8(distro.name, "sync; fstrim / 2>/dev/null || true", out, err, cancelFlag, 30000);
-    if (cancelFlag.load()) { res.message = L"操作已取消"; return res; }
+    if (cancelFlag.load()) { res.message = sysclean::i18n::Text(L"操作已取消"); return res; }
 
-    if (onStatus) onStatus(L"正在安全关闭 WSL 虚拟机以释放 ext4.vhdx...");
+    if (onStatus) onStatus(sysclean::i18n::Text(L"正在安全关闭 WSL 虚拟机以释放 ext4.vhdx..."));
     RunProcessCaptureUtf8(L"wsl.exe --shutdown", out, err, cancelFlag, 20000);
     Sleep(1800);
 
-    if (onStatus) onStatus(L"正在调用原生 VirtDisk.dll CompactVirtualDisk 物理压缩...");
+    if (onStatus) onStatus(sysclean::i18n::Text(L"正在调用原生 VirtDisk.dll CompactVirtualDisk 物理压缩..."));
     VIRTUAL_STORAGE_TYPE vst = {VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, kVendorMicrosoft};
     OPEN_VIRTUAL_DISK_PARAMETERS openParams = {};
     openParams.Version = OPEN_VIRTUAL_DISK_VERSION_1;
@@ -1192,7 +1193,7 @@ WslCompactResult CompactWslVhdx(
     DWORD rc = OpenVirtualDisk(&vst, distro.vhdxPath.c_str(), VIRTUAL_DISK_ACCESS_METAOPS,
                                OPEN_VIRTUAL_DISK_FLAG_NONE, &openParams, &hVhd);
     if (rc != ERROR_SUCCESS || hVhd == INVALID_HANDLE_VALUE) {
-        res.message = L"打开 ext4.vhdx 失败（请确认已关闭所有 WSL 终端），错误码 " + std::to_wstring(rc);
+        res.message = sysclean::i18n::Text(L"打开 ext4.vhdx 失败（请确认已关闭所有 WSL 终端），错误码 ") + std::to_wstring(rc);
         return res;
     }
 
@@ -1200,7 +1201,7 @@ WslCompactResult CompactWslVhdx(
     CloseHandle(hVhd);
 
     if (rc != ERROR_SUCCESS) {
-        res.message = L"CompactVirtualDisk 压缩失败，错误码 " + std::to_wstring(rc);
+        res.message = sysclean::i18n::Text(L"CompactVirtualDisk 压缩失败，错误码 ") + std::to_wstring(rc);
         return res;
     }
 
@@ -1210,8 +1211,8 @@ WslCompactResult CompactWslVhdx(
     }
     res.reclaimedBytes = res.beforeBytes > res.afterBytes ? (res.beforeBytes - res.afterBytes) : 0;
     res.success = true;
-    res.message = L"压缩完成：" + FormatBytes(res.beforeBytes) + L" → " + FormatBytes(res.afterBytes) +
-                  L"（实省 " + FormatBytes(res.reclaimedBytes) + L"）";
+    res.message = sysclean::i18n::Text(L"压缩完成：") + FormatBytes(res.beforeBytes) + L" → " + FormatBytes(res.afterBytes) +
+                  sysclean::i18n::Text(L"（实省 ") + FormatBytes(res.reclaimedBytes) + L"）";
     return res;
 }
 
@@ -1228,7 +1229,7 @@ SpaceSnapshot CaptureWslSpaceSnapshot(
     snap.largeFileThresholdBytes = opts.largeFileThresholdBytes;
 
     if (onProgress) {
-        onProgress({0, 0, 0, L"正在扫描 WSL (" + distroName + L") 根分区..."});
+        onProgress({0, 0, 0, sysclean::i18n::Text(L"正在扫描 WSL (") + distroName + sysclean::i18n::Text(L") 根分区...")});
     }
 
     const uint64_t mb = std::max<uint64_t>(1, opts.largeFileThresholdBytes / (1024 * 1024));
@@ -1356,7 +1357,7 @@ SpaceSnapshot CaptureWslSpaceSnapshot(
     }
 
     if (onProgress) {
-        onProgress({dirCount, largeCount, snap.nodes[0].totalBytes, L"WSL 快照扫描完成"});
+        onProgress({dirCount, largeCount, snap.nodes[0].totalBytes, sysclean::i18n::Text(L"WSL 快照扫描完成")});
     }
     return snap;
 }

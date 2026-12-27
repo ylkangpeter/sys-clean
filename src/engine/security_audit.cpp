@@ -1,4 +1,5 @@
 #include <winsock2.h>
+#include "ui/i18n.hpp"
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -103,9 +105,9 @@ void AuditInjectedDlls(SecurityAuditReport& rep) {
                 SecurityFinding f;
                 f.dimension = AuditDimension::InputAndHooks;
                 f.risk = signedOk ? AuditRisk::Notice : AuditRisk::High;
-                f.categoryLabel = L"注入 DLL";
-                f.title = std::wstring(me.szModule) + (signedOk ? L"（第三方签名 DLL）" : L"（未签名注入 DLL）");
-                f.detail = L"已加载到本 GUI 进程，可能来自全局 Hook（取词/覆盖层/截图或监控组件）";
+                f.categoryLabel = sysclean::i18n::Text(L"注入 DLL");
+                f.title = std::wstring(me.szModule) + (signedOk ? sysclean::i18n::Text(L"（第三方签名 DLL）") : sysclean::i18n::Text(L"（未签名注入 DLL）"));
+                f.detail = sysclean::i18n::Text(L"已加载到本 GUI 进程，可能来自全局 Hook（取词/覆盖层/截图或监控组件）");
                 f.targetPath = mPath;
                 f.canRemediate = false;
                 rep.findings.push_back(std::move(f));
@@ -123,11 +125,11 @@ void AuditInjectedDlls(SecurityAuditReport& rep) {
         f.dimension = AuditDimension::InputAndHooks;
         f.risk = AuditRisk::High;
         f.categoryLabel = L"AppInit_DLLs";
-        f.title = L"检测到全局注入配置 AppInit_DLLs";
-        f.detail = L"所有加载 user32.dll 的桌面程序都会被动注入: " + appInit;
+        f.title = sysclean::i18n::Text(L"检测到全局注入配置 AppInit_DLLs");
+        f.detail = sysclean::i18n::Text(L"所有加载 user32.dll 的桌面程序都会被动注入: ") + appInit;
         f.targetPath = L"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows";
         f.valueName = L"AppInit_DLLs";
-        f.canRemediate = !rep.governance.IsEnterpriseManaged();
+        f.canRemediate = !rep.governance.PolicyMutationBlocked();
         f.remediationKind = AuditRemediationKind::DeleteRegValue;
         rep.findings.push_back(std::move(f));
     }
@@ -140,9 +142,9 @@ void AuditGlobalHotkeysAndInput(SecurityAuditReport& rep) {
         const wchar_t* label;
     };
     const HotkeySpec kProbes[] = {
-        {0, VK_SNAPSHOT, L"PrtSc (截图)"},
+        {0, VK_SNAPSHOT, sysclean::i18n::Text(L"PrtSc (截图)")},
         {MOD_ALT, VK_SNAPSHOT, L"Alt+PrtSc"},
-        {MOD_CONTROL | MOD_ALT, 'A', L"Ctrl+Alt+A (QQ/微信截图)"},
+        {MOD_CONTROL | MOD_ALT, 'A', sysclean::i18n::Text(L"Ctrl+Alt+A (QQ/微信截图)")},
         {MOD_CONTROL | MOD_SHIFT, 'S', L"Ctrl+Shift+S"},
         {MOD_CONTROL | MOD_ALT, 'S', L"Ctrl+Alt+S"},
         {MOD_ALT, 'S', L"Alt+S"},
@@ -166,9 +168,9 @@ void AuditGlobalHotkeysAndInput(SecurityAuditReport& rep) {
                 SecurityFinding f;
                 f.dimension = AuditDimension::InputAndHooks;
                 f.risk = AuditRisk::Info;
-                f.categoryLabel = L"全局热键占用";
-                f.title = std::wstring(p.label) + L" 已被后台程序抢占";
-                f.detail = L"其他正在运行的软件注册了该全局快捷键（常见于截图/聊天/翻译工具）";
+                f.categoryLabel = sysclean::i18n::Text(L"全局热键占用");
+                f.title = std::wstring(p.label) + sysclean::i18n::Text(L" 已被后台程序抢占");
+                f.detail = sysclean::i18n::Text(L"其他正在运行的软件注册了该全局快捷键（常见于截图/聊天/翻译工具）");
                 f.canRemediate = false;
                 rep.findings.push_back(std::move(f));
                 ++rep.occupiedHotkeyCount;
@@ -197,9 +199,9 @@ void AuditGlobalHotkeysAndInput(SecurityAuditReport& rep) {
                             SecurityFinding f;
                             f.dimension = AuditDimension::InputAndHooks;
                             f.risk = AuditRisk::Notice;
-                            f.categoryLabel = L"快捷方式热键";
-                            f.title = std::wstring(wfd.cFileName) + L" 绑定了热键 " + FormatHotkeyCode(hk);
-                            f.detail = L"Explorer 会全局拦截此快捷方式热键，可能导致对应按键延迟或失灵";
+                            f.categoryLabel = sysclean::i18n::Text(L"快捷方式热键");
+                            f.title = std::wstring(wfd.cFileName) + sysclean::i18n::Text(L" 绑定了热键 ") + FormatHotkeyCode(hk);
+                            f.detail = sysclean::i18n::Text(L"Explorer 会全局拦截此快捷方式热键，可能导致对应按键延迟或失灵");
                             f.targetPath = lnkPath;
                             f.canRemediate = true;
                             f.remediationKind = AuditRemediationKind::ClearShortcutHotkey;
@@ -221,12 +223,12 @@ void AuditGlobalHotkeysAndInput(SecurityAuditReport& rep) {
             SecurityFinding f;
             f.dimension = AuditDimension::InputAndHooks;
             f.risk = AuditRisk::Notice;
-            f.categoryLabel = L"硬件键位重映射";
-            f.title = L"检测到注册表 Scancode Map 按键映射";
-            f.detail = L"系统存在硬件级按键屏蔽或重映射（常见于旧游戏工具禁用 Win 键未还原）";
+            f.categoryLabel = sysclean::i18n::Text(L"硬件键位重映射");
+            f.title = sysclean::i18n::Text(L"检测到注册表 Scancode Map 按键映射");
+            f.detail = sysclean::i18n::Text(L"系统存在硬件级按键屏蔽或重映射（常见于旧游戏工具禁用 Win 键未还原）");
             f.targetPath = L"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Keyboard Layout";
             f.valueName = L"Scancode Map";
-            f.canRemediate = !rep.governance.IsEnterpriseManaged();
+            f.canRemediate = !rep.governance.PolicyMutationBlocked();
             f.remediationKind = AuditRemediationKind::DeleteRegValue;
             rep.findings.push_back(std::move(f));
         }
@@ -237,11 +239,11 @@ void AuditGlobalHotkeysAndInput(SecurityAuditReport& rep) {
         SecurityFinding f;
         f.dimension = AuditDimension::InputAndHooks;
         f.risk = AuditRisk::High;
-        f.categoryLabel = L"按键限制策略";
-        f.title = L"Win 徽标键组合快捷键已被策略禁用 (NoWinKeys)";
+        f.categoryLabel = sysclean::i18n::Text(L"按键限制策略");
+        f.title = sysclean::i18n::Text(L"Win 徽标键组合快捷键已被策略禁用 (NoWinKeys)");
         f.targetPath = L"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
         f.valueName = L"NoWinKeys";
-        f.canRemediate = !rep.governance.IsEnterpriseManaged();
+        f.canRemediate = !rep.governance.PolicyMutationBlocked();
         f.remediationKind = AuditRemediationKind::DeleteRegValue;
         rep.findings.push_back(std::move(f));
     }
@@ -257,9 +259,9 @@ void AuditGlobalHotkeysAndInput(SecurityAuditReport& rep) {
             SecurityFinding f;
             f.dimension = AuditDimension::InputAndHooks;
             f.risk = GetOpenClipboardWindow() ? AuditRisk::Notice : AuditRisk::Info;
-            f.categoryLabel = L"剪贴板占用";
-            f.title = (GetOpenClipboardWindow() ? L"剪贴板正被独占锁定: " : L"当前剪贴板数据持有者: ") + GetFileName(img);
-            f.detail = L"PID " + std::to_wstring(pid) + L" · 若截图粘贴失败可排查此进程";
+            f.categoryLabel = sysclean::i18n::Text(L"剪贴板占用");
+            f.title = (GetOpenClipboardWindow() ? sysclean::i18n::Text(L"剪贴板正被独占锁定: ") : sysclean::i18n::Text(L"当前剪贴板数据持有者: ")) + GetFileName(img);
+            f.detail = L"PID " + std::to_wstring(pid) + sysclean::i18n::Text(L" · 若截图粘贴失败可排查此进程");
             f.targetPath = img;
             f.canRemediate = false;
             rep.findings.push_back(std::move(f));
@@ -275,7 +277,7 @@ std::wstring ExplainBrowserPolicy(const std::wstring& valName) {
     if (low.find(L"defaultsearchprovider") != std::wstring::npos) return L"强行锁定默认搜索引擎";
     if (low.find(L"proxy") != std::wstring::npos) return L"强制浏览器走指定代理";
     if (low.find(L"updatedefault") != std::wstring::npos) return L"阻止浏览器自动安全更新";
-    return L"存在组策略项，会触发浏览器显示“由贵组织管理”";
+    return sysclean::i18n::Text(L"存在组策略项，会触发浏览器显示“由贵组织管理”");
 }
 
 void ScanPolicyTree(HKEY root, const wchar_t* hiveLabel, const std::wstring& subKey, const wchar_t* browserLabel,
@@ -298,8 +300,8 @@ void ScanPolicyTree(HKEY root, const wchar_t* hiveLabel, const std::wstring& sub
         f.dimension = AuditDimension::BrowserAndOsPolicies;
         f.risk = isEntManaged ? AuditRisk::Info : AuditRisk::High;
         f.categoryLabel = browserLabel;
-        f.title = std::wstring(browserLabel) + L" 策略: " + (vn.empty() ? L"(默认)" : vn);
-        f.detail = isEntManaged ? L"企业域/MDM 正常下发策略（只读展示）" : ExplainBrowserPolicy(subKey + L"\\" + vn);
+        f.title = std::wstring(browserLabel) + sysclean::i18n::Text(L" 策略: ") + (vn.empty() ? sysclean::i18n::Text(L"(默认)") : vn);
+        f.detail = isEntManaged ? sysclean::i18n::Text(L"发现浏览器策略值；来源未核验，受管或状态未知时仅只读展示") : ExplainBrowserPolicy(subKey + L"\\" + vn);
         if (type == REG_SZ && dLen >= 2) f.detail += L" = " + std::wstring(strData);
         f.targetPath = fullReg;
         f.valueName = vn;
@@ -318,7 +320,7 @@ void ScanPolicyTree(HKEY root, const wchar_t* hiveLabel, const std::wstring& sub
 }
 
 void AuditBrowserAndOsPolicies(SecurityAuditReport& rep) {
-    bool isEnt = rep.governance.IsEnterpriseManaged();
+    bool isEnt = rep.governance.PolicyMutationBlocked();
     struct PolicyTarget {
         const wchar_t* sub;
         const wchar_t* label;
@@ -343,10 +345,10 @@ void AuditBrowserAndOsPolicies(SecurityAuditReport& rep) {
         const wchar_t* title;
     };
     const DwordCheck kOsChecks[] = {
-        {HKEY_CURRENT_USER, L"HKCU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", L"DisableTaskMgr", L"任务管理器已被策略禁用"},
-        {HKEY_CURRENT_USER, L"HKCU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", L"DisableRegistryTools", L"注册表编辑器已被策略禁用"},
-        {HKEY_CURRENT_USER, L"HKCU", L"Software\\Policies\\Microsoft\\Windows\\System", L"DisableCMD", L"命令行提示符 (CMD) 已被策略禁用"},
-        {HKEY_LOCAL_MACHINE, L"HKLM", L"SOFTWARE\\Policies\\Microsoft\\Windows Defender", L"DisableAntiSpyware", L"Windows Defender 已被组策略关闭"}
+        {HKEY_CURRENT_USER, L"HKCU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", L"DisableTaskMgr", sysclean::i18n::Text(L"任务管理器已被策略禁用")},
+        {HKEY_CURRENT_USER, L"HKCU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", L"DisableRegistryTools", sysclean::i18n::Text(L"注册表编辑器已被策略禁用")},
+        {HKEY_CURRENT_USER, L"HKCU", L"Software\\Policies\\Microsoft\\Windows\\System", L"DisableCMD", sysclean::i18n::Text(L"命令行提示符 (CMD) 已被策略禁用")},
+        {HKEY_LOCAL_MACHINE, L"HKLM", L"SOFTWARE\\Policies\\Microsoft\\Windows Defender", L"DisableAntiSpyware", sysclean::i18n::Text(L"Windows Defender 已被组策略关闭")}
     };
     for (const auto& c : kOsChecks) {
         DWORD v = 0;
@@ -354,9 +356,9 @@ void AuditBrowserAndOsPolicies(SecurityAuditReport& rep) {
             SecurityFinding f;
             f.dimension = AuditDimension::BrowserAndOsPolicies;
             f.risk = isEnt ? AuditRisk::Info : AuditRisk::High;
-            f.categoryLabel = L"系统功能限制";
+            f.categoryLabel = sysclean::i18n::Text(L"系统功能限制");
             f.title = c.title;
-            f.detail = isEnt ? L"企业策略管控（只读）" : L"个人电脑异常限制，可备份 .reg 后解除";
+            f.detail = isEnt ? sysclean::i18n::Text(L"企业策略管控（只读）") : sysclean::i18n::Text(L"观察到限制策略值；无法证明其来源或是否恶意");
             f.targetPath = std::wstring(c.hive) + L"\\" + c.sub;
             f.valueName = c.val;
             f.canRemediate = !isEnt;
@@ -370,8 +372,8 @@ void AuditBrowserAndOsPolicies(SecurityAuditReport& rep) {
         SecurityFinding f;
         f.dimension = AuditDimension::BrowserAndOsPolicies;
         f.risk = isEnt ? AuditRisk::Info : AuditRisk::High;
-        f.categoryLabel = L"Windows 更新劫持";
-        f.title = L"检测到自定义 WUServer 更新服务器";
+        f.categoryLabel = sysclean::i18n::Text(L"Windows 更新劫持");
+        f.title = sysclean::i18n::Text(L"检测到自定义 WUServer 更新服务器");
         f.detail = wuServer;
         f.targetPath = L"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate";
         f.valueName = L"WUServer";
@@ -394,9 +396,9 @@ void AuditBrowserAndOsPolicies(SecurityAuditReport& rep) {
                 SecurityFinding f;
                 f.dimension = AuditDimension::BrowserAndOsPolicies;
                 f.risk = AuditRisk::Notice;
-                f.categoryLabel = L"Defender 白名单";
-                f.title = std::wstring(L"Defender 排除项 (") + sub + L"): " + std::wstring(vn, len);
-                f.detail = L"杀毒软件不会扫描此项（请确认是否为您主动添加）";
+                f.categoryLabel = sysclean::i18n::Text(L"Defender 白名单");
+                f.title = std::wstring(sysclean::i18n::Text(L"Defender 排除项 (")) + sub + L"): " + std::wstring(vn, len);
+                f.detail = sysclean::i18n::Text(L"杀毒软件不会扫描此项（请确认是否为您主动添加）");
                 f.targetPath = L"HKLM\\" + exKey;
                 f.valueName.assign(vn, len);
                 f.canRemediate = false; // Read-only safety: never touch Defender policy silently
@@ -413,9 +415,9 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
         SecurityFinding f;
         f.dimension = AuditDimension::RemoteCertsAndPersistence;
         f.risk = AuditRisk::Notice;
-        f.categoryLabel = L"系统远程桌面";
-        f.title = L"RDP 远程桌面服务已开启";
-        f.detail = L"允许远程通过 3389 端口接入本机";
+        f.categoryLabel = sysclean::i18n::Text(L"系统远程桌面");
+        f.title = sysclean::i18n::Text(L"RDP 远程桌面服务已开启");
+        f.detail = sysclean::i18n::Text(L"允许远程通过 3389 端口接入本机");
         f.canRemediate = false;
         rep.findings.push_back(std::move(f));
     }
@@ -436,9 +438,9 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
                 SecurityFinding f;
                 f.dimension = AuditDimension::RemoteCertsAndPersistence;
                 f.risk = AuditRisk::Notice;
-                f.categoryLabel = L"远控/远程服务";
-                f.title = std::wstring(L"远控服务正在运行: ") + name;
-                f.detail = L"请确认该远程管理服务是您本人安装与授权";
+                f.categoryLabel = sysclean::i18n::Text(L"远控/远程服务");
+                f.title = std::wstring(sysclean::i18n::Text(L"远控服务正在运行: ")) + name;
+                f.detail = sysclean::i18n::Text(L"请确认该远程管理服务是您本人安装与授权");
                 f.canRemediate = false;
                 rep.findings.push_back(std::move(f));
             }
@@ -474,10 +476,10 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
                     SecurityFinding f;
                     f.dimension = AuditDimension::RemoteCertsAndPersistence;
                     f.risk = AuditRisk::Info;
-                    f.categoryLabel = L"外部 TCP 连接";
+                    f.categoryLabel = sysclean::i18n::Text(L"外部 TCP 连接");
                     f.title = (proc.empty() ? (L"PID " + std::to_wstring(row.dwOwningPid)) : GetFileName(proc)) +
                               L" → " + ipBuf + L":" + std::to_wstring(rPort);
-                    f.detail = proc.empty() ? L"外部活跃长连接" : proc;
+                    f.detail = proc.empty() ? sysclean::i18n::Text(L"外部活跃长连接") : proc;
                     f.targetPath = proc;
                     f.canRemediate = false;
                     rep.findings.push_back(std::move(f));
@@ -514,9 +516,9 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
                 SecurityFinding f;
                 f.dimension = AuditDimension::RemoteCertsAndPersistence;
                 f.risk = AuditRisk::Notice;
-                f.categoryLabel = L"自定义根证书";
-                f.title = L"受信任代理/抓包根证书: " + s;
-                f.detail = std::wstring(L"SHA1: ") + hex + L" · 具备 HTTPS 流量解密能力（只读审计）";
+                f.categoryLabel = sysclean::i18n::Text(L"自定义根证书");
+                f.title = sysclean::i18n::Text(L"受信任代理/抓包根证书: ") + s;
+                f.detail = std::wstring(L"SHA1: ") + hex + sysclean::i18n::Text(L" · 具备 HTTPS 流量解密能力（只读审计）");
                 f.canRemediate = false;
                 rep.findings.push_back(std::move(f));
                 ++rep.suspiciousRootCaCount;
@@ -536,12 +538,12 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
         SecurityFinding f;
         f.dimension = AuditDimension::RemoteCertsAndPersistence;
         f.risk = AuditRisk::Notice;
-        f.categoryLabel = L"PAC 代理脚本";
-        f.title = L"检测到自动代理配置脚本 (AutoConfigURL)";
+        f.categoryLabel = sysclean::i18n::Text(L"PAC 代理脚本");
+        f.title = sysclean::i18n::Text(L"检测到自动代理配置脚本 (AutoConfigURL)");
         f.detail = pacUrl;
         f.targetPath = L"HKCU\\" + inetSub;
         f.valueName = L"AutoConfigURL";
-        f.canRemediate = !rep.governance.IsEnterpriseManaged();
+        f.canRemediate = !rep.governance.PolicyMutationBlocked();
         f.remediationKind = AuditRemediationKind::DeleteRegValue;
         rep.findings.push_back(std::move(f));
     }
@@ -549,9 +551,9 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
         SecurityFinding f;
         f.dimension = AuditDimension::RemoteCertsAndPersistence;
         f.risk = AuditRisk::Info;
-        f.categoryLabel = L"系统代理";
-        f.title = L"系统代理已开启: " + proxySrv;
-        f.detail = L"当前 WinINet HTTP 代理配置";
+        f.categoryLabel = sysclean::i18n::Text(L"系统代理");
+        f.title = sysclean::i18n::Text(L"系统代理已开启: ") + proxySrv;
+        f.detail = sysclean::i18n::Text(L"当前 WinINet HTTP 代理配置");
         f.canRemediate = false;
         rep.findings.push_back(std::move(f));
     }
@@ -581,9 +583,9 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
                         SecurityFinding f;
                         f.dimension = AuditDimension::RemoteCertsAndPersistence;
                         f.risk = AuditRisk::Notice;
-                        f.categoryLabel = L"hosts 劫持审计";
-                        f.title = L"hosts 自定义域名映射: " + w;
-                        f.detail = L"该映射会让域名直接解析到指定 IP（常见于代理/广告拦截/劫持，只读展示）";
+                        f.categoryLabel = sysclean::i18n::Text(L"hosts 劫持审计");
+                        f.title = sysclean::i18n::Text(L"hosts 自定义域名映射: ") + w;
+                        f.detail = sysclean::i18n::Text(L"该映射会让域名直接解析到指定 IP（常见于代理/广告拦截/劫持，只读展示）");
                         f.targetPath = hostsPath;
                         f.canRemediate = false;
                         rep.findings.push_back(std::move(f));
@@ -609,12 +611,12 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
                 SecurityFinding f;
                 f.dimension = AuditDimension::RemoteCertsAndPersistence;
                 f.risk = AuditRisk::High;
-                f.categoryLabel = L"IFEO 映像劫持";
-                f.title = std::wstring(subName, len) + L" 存在 Debugger 劫持";
-                f.detail = L"启动该程序时将被重定向到: " + dbg;
+                f.categoryLabel = sysclean::i18n::Text(L"IFEO 映像劫持");
+                f.title = std::wstring(subName, len) + sysclean::i18n::Text(L" 存在 Debugger 劫持");
+                f.detail = sysclean::i18n::Text(L"启动该程序时将被重定向到: ") + dbg;
                 f.targetPath = L"HKLM\\" + childSub;
                 f.valueName = L"Debugger";
-                f.canRemediate = !rep.governance.IsEnterpriseManaged();
+                f.canRemediate = !rep.governance.PolicyMutationBlocked();
                 f.remediationKind = AuditRemediationKind::DeleteRegValue;
                 rep.findings.push_back(std::move(f));
             }
@@ -652,9 +654,9 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
                                 SecurityFinding f;
                                 f.dimension = AuditDimension::RemoteCertsAndPersistence;
                                 f.risk = AuditRisk::High;
-                                f.categoryLabel = L"WMI 永久驻留";
-                                f.title = L"自定义 WMI 事件消费者: " + nm;
-                                f.detail = L"隐蔽无文件驻留命令: " + cmd;
+                                f.categoryLabel = sysclean::i18n::Text(L"WMI 永久驻留");
+                                f.title = sysclean::i18n::Text(L"自定义 WMI 事件消费者: ") + nm;
+                                f.detail = sysclean::i18n::Text(L"隐蔽无文件驻留命令: ") + cmd;
                                 f.canRemediate = false;
                                 rep.findings.push_back(std::move(f));
                             }
@@ -689,8 +691,8 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
             SecurityFinding f;
             f.dimension = AuditDimension::RemoteCertsAndPersistence;
             f.risk = AuditRisk::Info;
-            f.categoryLabel = L"管理员账户";
-            f.title = L"本地 Administrators 组成员 (" + std::to_wstring(read) + L" 个)";
+            f.categoryLabel = sysclean::i18n::Text(L"管理员账户");
+            f.title = sysclean::i18n::Text(L"本地 Administrators 组成员 (") + std::to_wstring(read) + sysclean::i18n::Text(L" 个)");
             f.detail = names;
             f.canRemediate = false;
             rep.findings.push_back(std::move(f));
@@ -707,38 +709,81 @@ GovernanceStatus DetectGovernanceStatus() {
     LPWSTR nameBuf = nullptr;
     NETSETUP_JOIN_STATUS joinStatus = NetSetupUnknownStatus;
     if (NetGetJoinInformation(nullptr, &nameBuf, &joinStatus) == NERR_Success) {
+        st.domainQueryKnown = joinStatus == NetSetupDomainName ||
+                              joinStatus == NetSetupWorkgroupName || joinStatus == NetSetupUnjoined;
         st.isDomainJoined = (joinStatus == NetSetupDomainName);
         if (nameBuf) {
-            st.domainOrOrgName = nameBuf;
+            if(st.isDomainJoined) st.domainOrOrgName = nameBuf;
             NetApiBufferFree(nameBuf);
         }
     }
 
-    const std::wstring enrollBase = L"SOFTWARE\\Microsoft\\Enrollments";
-    HKeyGuard hEn;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, enrollBase.c_str(), 0, KEY_READ, &hEn) == ERROR_SUCCESS) {
-        wchar_t sub[128] = {};
-        for (DWORD i = 0; i < 64; ++i) {
-            DWORD len = 128;
-            if (RegEnumKeyExW(hEn, i, sub, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
-            std::wstring upn, provider;
-            std::wstring full = enrollBase + L"\\" + std::wstring(sub, len);
-            ReadRegString(HKEY_LOCAL_MACHINE, full, L"UPN", 0, upn);
-            ReadRegString(HKEY_LOCAL_MACHINE, full, L"ProviderID", 0, provider);
-            DWORD enrollState = 0;
-            ReadRegDword(HKEY_LOCAL_MACHINE, full, L"EnrollmentState", 0, enrollState);
-            std::wstring lowProv = ToLowerTrim(provider);
-            // Ignore built-in personal Windows 11 local/cloud/deploy authority placeholders
-            bool isBuiltinAuthority = (lowProv == L"local authority" ||
-                                       lowProv == L"cloud authority" ||
-                                       lowProv == L"deploy authority" ||
-                                       lowProv == L"local_enrollment");
-            if (!upn.empty() || (!provider.empty() && !isBuiltinAuthority && enrollState == 1)) {
-                st.isMdmEnrolled = true;
-                if (st.domainOrOrgName.empty()) st.domainOrOrgName = provider.empty() ? upn : provider;
-                break;
+    // NetGetAadJoinInformation is Windows 10+ and may not be declared by
+    // every MinGW SDK. Resolve only the known local Netapi32 exports; the
+    // documented DSREG_JOIN_INFO begins with DSREG_JOIN_TYPE (32-bit enum).
+    // Read only that field, never account email, tenant ID or enrollment URLs.
+    HMODULE netapi=GetModuleHandleW(L"netapi32.dll");
+    using GetJoin=HRESULT (WINAPI*)(LPCWSTR,void**);
+    using FreeJoin=void (WINAPI*)(void*);
+    auto getJoin=netapi?reinterpret_cast<GetJoin>(GetProcAddress(netapi,"NetGetAadJoinInformation")):nullptr;
+    auto freeJoin=netapi?reinterpret_cast<FreeJoin>(GetProcAddress(netapi,"NetFreeAadJoinInformation")):nullptr;
+    if(getJoin&&freeJoin){
+        void* info=nullptr;
+        const HRESULT hr=getJoin(nullptr,&info);
+        if(SUCCEEDED(hr)){
+            if(!info)st.cloudJoinQueryKnown=true;
+            else {
+                // DSREG_UNKNOWN_JOIN=0, DSREG_DEVICE_JOIN=1, DSREG_WORKPLACE_JOIN=2.
+                uint32_t kind=0;std::memcpy(&kind,info,sizeof(kind));
+                st.cloudJoinQueryKnown=kind==1||kind==2;
+                st.isCloudDeviceJoined=kind==1;
+                st.hasWorkAccount=kind==2;
             }
         }
+        if(info)freeJoin(info);
+    }
+
+    const std::wstring enrollBase = L"SOFTWARE\\Microsoft\\Enrollments";
+    HKeyGuard hEn;
+    LONG opened=RegOpenKeyExW(HKEY_LOCAL_MACHINE,enrollBase.c_str(),0,KEY_READ|KEY_WOW64_64KEY,&hEn);
+    if(opened==ERROR_FILE_NOT_FOUND||opened==ERROR_PATH_NOT_FOUND)st.mdmQueryKnown=true;
+    if(opened==ERROR_SUCCESS){
+        constexpr DWORD limit=512;
+        bool complete=true,ended=false;
+        for(DWORD i=0;i<limit;++i){
+            wchar_t sub[256] = {};
+            DWORD len=static_cast<DWORD>(std::size(sub));
+            LONG result=RegEnumKeyExW(hEn,i,sub,&len,nullptr,nullptr,nullptr,nullptr);
+            if(result==ERROR_NO_MORE_ITEMS){ended=true;break;}
+            if(result!=ERROR_SUCCESS){complete=false;break;}
+            HKeyGuard child;
+            if(RegOpenKeyExW(hEn,sub,0,KEY_QUERY_VALUE,&child)!=ERROR_SUCCESS){complete=false;continue;}
+            // UPN presence is evidence only. Do not retrieve or expose the
+            // actual username. Provider ID and enrollment state can be stale.
+            DWORD upnBytes=0,upnType=0;
+            LONG upnResult=RegQueryValueExW(child,L"UPN",nullptr,&upnType,nullptr,&upnBytes);
+            bool upnObserved=upnResult==ERROR_SUCCESS&&(upnType==REG_SZ||upnType==REG_EXPAND_SZ)&&upnBytes>sizeof(wchar_t);
+            if(upnResult!=ERROR_SUCCESS&&upnResult!=ERROR_FILE_NOT_FOUND)complete=false;
+            wchar_t providerBuf[256]={};
+            DWORD providerBytes=sizeof(providerBuf),providerType=0;
+            LONG providerResult=RegQueryValueExW(child,L"ProviderID",nullptr,&providerType,
+                reinterpret_cast<LPBYTE>(providerBuf),&providerBytes);
+            std::wstring provider;
+            if(providerResult==ERROR_SUCCESS && providerType==REG_SZ &&
+                providerBytes>=sizeof(wchar_t)&&providerBytes<=sizeof(providerBuf)&&providerBytes%sizeof(wchar_t)==0){
+                providerBuf[std::size(providerBuf)-1]=0;provider=providerBuf;
+            }else if(providerResult!=ERROR_FILE_NOT_FOUND){complete=false;}
+            DWORD enrollState=0,stateBytes=sizeof(enrollState),stateType=0;
+            LONG stateResult=RegQueryValueExW(child,L"EnrollmentState",nullptr,&stateType,
+                reinterpret_cast<LPBYTE>(&enrollState),&stateBytes);
+            if(stateResult!=ERROR_SUCCESS&&stateResult!=ERROR_FILE_NOT_FOUND)complete=false;
+            std::wstring lowProv=ToLowerTrim(provider);
+            bool isBuiltinAuthority=(lowProv==L"local authority"||lowProv==L"cloud authority"||
+                lowProv==L"deploy authority"||lowProv==L"local_enrollment");
+            bool activeIndicator=stateResult==ERROR_SUCCESS&&stateType==REG_DWORD&&stateBytes==sizeof(enrollState)&&enrollState==1;
+            if(upnObserved||(!provider.empty()&&!isBuiltinAuthority&&activeIndicator))st.isMdmEnrolled=true;
+        }
+        st.mdmQueryKnown=complete&&ended;
     }
     return st;
 }
@@ -764,8 +809,12 @@ bool RemediateSecurityFinding(
     std::wstring& outError) {
     outBackupFile.clear();
     outError.clear();
+    if(DetectGovernanceStatus().PolicyMutationBlocked()){
+        outError=sysclean::i18n::Text(L"仍有组织管理信号或管理状态未确认，禁止自动修改策略。");
+        return false;
+    }
     if (!finding.canRemediate) {
-        outError = L"该项为只读审计项或受企业策略管控，不支持直接修改";
+        outError = sysclean::i18n::Text(L"该项为只读审计项或受企业策略管控，不支持直接修改");
         return false;
     }
 
@@ -773,7 +822,7 @@ bool RemediateSecurityFinding(
         ComGuard com(COINIT_APARTMENTTHREADED);
         IShellLinkW* psl = nullptr;
         if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, reinterpret_cast<void**>(&psl))) || !psl) {
-            outError = L"COM ShellLink 初始化失败";
+            outError = sysclean::i18n::Text(L"COM ShellLink 初始化失败");
             return false;
         }
         bool ok = false;
@@ -787,7 +836,7 @@ bool RemediateSecurityFinding(
         }
         psl->Release();
         if (ok) finding.remediated = true;
-        else outError = L"清除快捷方式热键失败";
+        else outError = sysclean::i18n::Text(L"清除快捷方式热键失败");
         return ok;
     }
 
@@ -804,7 +853,7 @@ bool RemediateSecurityFinding(
     HKEY root = nullptr;
     std::wstring sub;
     if (!ParseRegistryPath(finding.targetPath, root, sub)) {
-        outError = L"无效的注册表路径";
+        outError = sysclean::i18n::Text(L"无效的注册表路径");
         return false;
     }
     if (finding.remediationKind == AuditRemediationKind::DeleteRegKey) {
@@ -813,7 +862,7 @@ bool RemediateSecurityFinding(
             finding.remediated = true;
             return true;
         }
-        outError = L"删除注册表键失败，错误码 " + std::to_wstring(st);
+        outError = sysclean::i18n::Text(L"删除注册表键失败，错误码 ") + std::to_wstring(st);
         return false;
     }
     HKeyGuard hKey;
@@ -825,7 +874,7 @@ bool RemediateSecurityFinding(
             return true;
         }
     }
-    outError = L"删除注册表值失败，错误码 " + std::to_wstring(st);
+    outError = sysclean::i18n::Text(L"删除注册表值失败，错误码 ") + std::to_wstring(st);
     return false;
 }
 
@@ -835,6 +884,12 @@ std::string SecurityAuditToJson(const SecurityAuditReport& report) {
     oss << "  \"isDomainJoined\": " << (report.governance.isDomainJoined ? "true" : "false") << ",\n";
     oss << "  \"isMdmEnrolled\": " << (report.governance.isMdmEnrolled ? "true" : "false") << ",\n";
     oss << "  \"isEnterpriseManaged\": " << (report.governance.IsEnterpriseManaged() ? "true" : "false") << ",\n";
+    oss << "  \"domainQueryKnown\": " << (report.governance.domainQueryKnown ? "true" : "false") << ",\n";
+    oss << "  \"mdmQueryKnown\": " << (report.governance.mdmQueryKnown ? "true" : "false") << ",\n";
+    oss << "  \"cloudJoinQueryKnown\": " << (report.governance.cloudJoinQueryKnown ? "true" : "false") << ",\n";
+    oss << "  \"isCloudDeviceJoined\": " << (report.governance.isCloudDeviceJoined ? "true" : "false") << ",\n";
+    oss << "  \"hasWorkAccount\": " << (report.governance.hasWorkAccount ? "true" : "false") << ",\n";
+    oss << "  \"policyMutationBlocked\": " << (report.governance.PolicyMutationBlocked() ? "true" : "false") << ",\n";
     oss << "  \"durationSeconds\": " << report.durationSeconds << ",\n";
     oss << "  \"loaded3rdPartyDllCount\": " << report.loaded3rdPartyDllCount << ",\n";
     oss << "  \"occupiedHotkeyCount\": " << report.occupiedHotkeyCount << ",\n";

@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/scanners.hpp"
 #include "engine/win_utils.hpp"
 
@@ -80,7 +81,7 @@ void ScanUninstallHive(
         CleanItem item;
         item.path = regFull;
         item.actionKind = ItemActionKind::DeleteRegistryKey;
-        item.detail = (displayName.empty() ? keyName : displayName) + L" · 卸载程序已不存在: " + uninstExe;
+        item.detail = (displayName.empty() ? keyName : displayName) + sysclean::i18n::Text(L" · 卸载程序已不存在: ") + uninstExe;
         outItems.push_back(std::move(item));
     }
 }
@@ -116,7 +117,7 @@ void ScanAppPathsHive(
         CleanItem item;
         item.path = regFull;
         item.actionKind = ItemActionKind::DeleteRegistryKey;
-        item.detail = L"指向已不存在的目标程序: " + cleanTarget;
+        item.detail = sysclean::i18n::Text(L"指向已不存在的目标程序: ") + cleanTarget;
         outItems.push_back(std::move(item));
     }
 }
@@ -155,7 +156,7 @@ void ScanAutorunHive(
         item.path = regKeyPath;
         item.valueName = name;
         item.actionKind = ItemActionKind::DeleteRegistryValue;
-        item.detail = name + L" · 启动项目标不存在: " + exe;
+        item.detail = name + sysclean::i18n::Text(L" · 启动项目标不存在: ") + exe;
         outItems.push_back(std::move(item));
     }
 }
@@ -195,7 +196,7 @@ void ScanPathValueKey(
         item.path = fullKeyLabel;
         item.valueName = rawName;
         item.actionKind = ItemActionKind::DeleteRegistryValue;
-        item.detail = L"已不存在的程序历史缓存: " + exePath;
+        item.detail = sysclean::i18n::Text(L"已不存在的程序历史缓存: ") + exePath;
         outItems.push_back(std::move(item));
     }
 }
@@ -236,7 +237,7 @@ bool FormatRegistryValueLine(
     std::wstring& outError) {
     outLine.clear();
     if (dataLen > 0 && !data) {
-        outError = L"注册表值数据缓冲区为空";
+        outError = sysclean::i18n::Text(L"注册表值数据缓冲区为空");
         return false;
     }
 
@@ -251,7 +252,7 @@ bool FormatRegistryValueLine(
 
         case REG_SZ: {
             if (dataLen % sizeof(wchar_t) != 0) {
-                outError = L"REG_SZ 字节长度不是 UTF-16 偶数 (" + std::to_wstring(dataLen) + L")";
+                outError = sysclean::i18n::Text(L"REG_SZ 字节长度不是 UTF-16 偶数 (") + std::to_wstring(dataLen) + L")";
                 return false;
             }
             size_t wcCount = dataLen / sizeof(wchar_t);
@@ -276,7 +277,7 @@ bool FormatRegistryValueLine(
 
         case REG_EXPAND_SZ:
             if (dataLen % sizeof(wchar_t) != 0) {
-                outError = L"REG_EXPAND_SZ 字节长度不是 UTF-16 偶数 (" + std::to_wstring(dataLen) + L")";
+                outError = sysclean::i18n::Text(L"REG_EXPAND_SZ 字节长度不是 UTF-16 偶数 (") + std::to_wstring(dataLen) + L")";
                 return false;
             }
             outLine = prefix + FormatHexBytes(data, dataLen, L"hex(2):") + L"\r\n";
@@ -288,7 +289,7 @@ bool FormatRegistryValueLine(
 
         case REG_DWORD: {
             if (dataLen != sizeof(DWORD)) {
-                outError = L"REG_DWORD 字节长度非法 (" + std::to_wstring(dataLen) + L")";
+                outError = sysclean::i18n::Text(L"REG_DWORD 字节长度非法 (") + std::to_wstring(dataLen) + L")";
                 return false;
             }
             DWORD dw = 0;
@@ -301,7 +302,7 @@ bool FormatRegistryValueLine(
 
         case REG_DWORD_BIG_ENDIAN:
             if (dataLen != sizeof(DWORD)) {
-                outError = L"REG_DWORD_BIG_ENDIAN 字节长度非法 (" + std::to_wstring(dataLen) + L")";
+                outError = sysclean::i18n::Text(L"REG_DWORD_BIG_ENDIAN 字节长度非法 (") + std::to_wstring(dataLen) + L")";
                 return false;
             }
             outLine = prefix + FormatHexBytes(data, dataLen, L"hex(5):") + L"\r\n";
@@ -309,7 +310,7 @@ bool FormatRegistryValueLine(
 
         case REG_LINK:
             if (dataLen % sizeof(wchar_t) != 0) {
-                outError = L"REG_LINK 字节长度不是 UTF-16 偶数 (" + std::to_wstring(dataLen) + L")";
+                outError = sysclean::i18n::Text(L"REG_LINK 字节长度不是 UTF-16 偶数 (") + std::to_wstring(dataLen) + L")";
                 return false;
             }
             outLine = prefix + FormatHexBytes(data, dataLen, L"hex(6):") + L"\r\n";
@@ -317,7 +318,7 @@ bool FormatRegistryValueLine(
 
         case REG_MULTI_SZ:
             if (dataLen % sizeof(wchar_t) != 0) {
-                outError = L"REG_MULTI_SZ 字节长度不是 UTF-16 偶数 (" + std::to_wstring(dataLen) + L")";
+                outError = sysclean::i18n::Text(L"REG_MULTI_SZ 字节长度不是 UTF-16 偶数 (") + std::to_wstring(dataLen) + L")";
                 return false;
             }
             outLine = prefix + FormatHexBytes(data, dataLen, L"hex(7):") + L"\r\n";
@@ -337,14 +338,14 @@ bool FormatRegistryValueLine(
 
         case REG_QWORD:
             if (dataLen != sizeof(uint64_t)) {
-                outError = L"REG_QWORD 字节长度非法 (" + std::to_wstring(dataLen) + L")";
+                outError = sysclean::i18n::Text(L"REG_QWORD 字节长度非法 (") + std::to_wstring(dataLen) + L")";
                 return false;
             }
             outLine = prefix + FormatHexBytes(data, dataLen, L"hex(b):") + L"\r\n";
             return true;
 
         default:
-            outError = L"不支持的注册表值类型 (" + std::to_wstring(type) + L")";
+            outError = sysclean::i18n::Text(L"不支持的注册表值类型 (") + std::to_wstring(type) + L")";
             return false;
     }
 }
@@ -356,7 +357,7 @@ bool DumpRegistryKeyRecursive(
     int depth,
     std::wstring& outError) {
     if (depth > kMaxRegDumpDepth) {
-        outError = L"注册表键递归深度超过安全上限 (" + std::to_wstring(kMaxRegDumpDepth) + L"): " +
+        outError = sysclean::i18n::Text(L"注册表键递归深度超过安全上限 (") + std::to_wstring(kMaxRegDumpDepth) + L"): " +
                    HkeyToName(root) + L"\\" + subKey;
         return false;
     }
@@ -364,7 +365,7 @@ bool DumpRegistryKeyRecursive(
     HKeyGuard hKey;
     LSTATUS st = RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hKey);
     if (st != ERROR_SUCCESS) {
-        outError = L"无法打开注册表键 (" + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey;
+        outError = sysclean::i18n::Text(L"无法打开注册表键 (") + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey;
         return false;
     }
 
@@ -378,7 +379,7 @@ bool DumpRegistryKeyRecursive(
         &subKeyCount, &maxSubKeyLen, nullptr,
         &valCount, &maxValNameLen, &maxValLen, nullptr, nullptr);
     if (st != ERROR_SUCCESS) {
-        outError = L"查询注册表键信息失败 (" + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey;
+        outError = sysclean::i18n::Text(L"查询注册表键信息失败 (") + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey;
         return false;
     }
 
@@ -406,7 +407,7 @@ bool DumpRegistryKeyRecursive(
             st = RegEnumValueW(hKey, i, nameBuf.data(), &nameLen, nullptr, &type, dataBuf.data(), &dataLen);
         }
         if (st != ERROR_SUCCESS) {
-            outError = L"枚举或读取注册表值失败 (" + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey;
+            outError = sysclean::i18n::Text(L"枚举或读取注册表值失败 (") + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey;
             return false;
         }
 
@@ -435,7 +436,7 @@ bool DumpRegistryKeyRecursive(
             st = RegEnumKeyExW(hKey, i, childBuf.data(), &childLen, nullptr, nullptr, nullptr, nullptr);
         }
         if (st != ERROR_SUCCESS) {
-            outError = L"枚举注册表子键失败 (" + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey;
+            outError = sysclean::i18n::Text(L"枚举注册表子键失败 (") + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey;
             return false;
         }
         if (!DumpRegistryKeyRecursive(root, subKey + L"\\" + std::wstring(childBuf.data(), childLen), outText, depth + 1, outError)) {
@@ -454,7 +455,7 @@ bool DumpSingleRegistryValue(
     HKeyGuard hKey;
     LSTATUS st = RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hKey);
     if (st != ERROR_SUCCESS) {
-        outError = L"无法打开注册表键 (" + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey;
+        outError = sysclean::i18n::Text(L"无法打开注册表键 (") + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey;
         return false;
     }
 
@@ -463,7 +464,7 @@ bool DumpSingleRegistryValue(
     DWORD dataLen = 0;
     st = RegQueryValueExW(hKey, queryName, nullptr, &type, nullptr, &dataLen);
     if (st != ERROR_SUCCESS) {
-        outError = L"读取注册表值长度失败 (" + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey + L"\\" + valName;
+        outError = sysclean::i18n::Text(L"读取注册表值长度失败 (") + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey + L"\\" + valName;
         return false;
     }
 
@@ -476,7 +477,7 @@ bool DumpSingleRegistryValue(
         st = RegQueryValueExW(hKey, queryName, nullptr, &type, dataBuf.data(), &readLen);
     }
     if (st != ERROR_SUCCESS) {
-        outError = L"读取注册表值数据失败 (" + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey + L"\\" + valName;
+        outError = sysclean::i18n::Text(L"读取注册表值数据失败 (") + std::to_wstring(st) + L"): " + HkeyToName(root) + L"\\" + subKey + L"\\" + valName;
         return false;
     }
 
@@ -523,13 +524,13 @@ bool GenerateGuidHex(std::wstring& outGuidHex) {
 
 void ScanRegistryLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
     // 1. Ghost Uninstall entries
-    ctx.Report(L"正在扫描残留注册表与配置项", L"失效卸载注册表项", 0.59);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描残留注册表与配置项"), sysclean::i18n::Text(L"失效卸载注册表项"), 0.59);
     {
         RuleResult rule;
         rule.id = "reg_ghost_uninstall";
         rule.category = CategoryId::RegistryLeftovers;
-        rule.name = L"失效卸载注册表项 (Uninstall)";
-        rule.description = L"卸载程序与安装目录均已不存在的非系统组件卸载条目（清理前自动生成 .reg 备份）";
+        rule.name = sysclean::i18n::Text(L"失效卸载注册表项 (Uninstall)");
+        rule.description = sysclean::i18n::Text(L"卸载程序与安装目录均已不存在的非系统组件卸载条目（清理前自动生成 .reg 备份）");
         rule.risk = RiskLevel::Moderate;
 
         std::unordered_set<std::wstring> seen;
@@ -544,13 +545,13 @@ void ScanRegistryLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 2. Dead App Paths
-    ctx.Report(L"正在扫描残留注册表与配置项", L"失效 App Paths 映射", 0.62);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描残留注册表与配置项"), sysclean::i18n::Text(L"失效 App Paths 映射"), 0.62);
     {
         RuleResult rule;
         rule.id = "reg_dead_app_paths";
         rule.category = CategoryId::RegistryLeftovers;
-        rule.name = L"失效 App Paths 程序路径映射";
-        rule.description = L"清理指向已删除可执行文件的 App Paths 注册表键";
+        rule.name = sysclean::i18n::Text(L"失效 App Paths 程序路径映射");
+        rule.description = sysclean::i18n::Text(L"清理指向已删除可执行文件的 App Paths 注册表键");
         rule.risk = RiskLevel::Moderate;
 
         std::unordered_set<std::wstring> seen;
@@ -565,13 +566,13 @@ void ScanRegistryLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 3. Dead Run autorun entries
-    ctx.Report(L"正在扫描残留注册表与配置项", L"失效开机自启动项", 0.65);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描残留注册表与配置项"), sysclean::i18n::Text(L"失效开机自启动项"), 0.65);
     {
         RuleResult rule;
         rule.id = "reg_dead_autorun";
         rule.category = CategoryId::RegistryLeftovers;
-        rule.name = L"失效开机自启动项 (Run)";
-        rule.description = L"目标 .exe 文件已不存在的开机启动项（默认不勾选，清理前自动备份）";
+        rule.name = sysclean::i18n::Text(L"失效开机自启动项 (Run)");
+        rule.description = sysclean::i18n::Text(L"目标 .exe 文件已不存在的开机启动项（默认不勾选，清理前自动备份）");
         rule.risk = RiskLevel::Moderate;
 
         std::unordered_set<std::wstring> seen;
@@ -586,13 +587,13 @@ void ScanRegistryLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 4. Stale MuiCache & AppCompatFlags Store
-    ctx.Report(L"正在扫描残留注册表与配置项", L"陈旧 MuiCache 与兼容性缓存", 0.68);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描残留注册表与配置项"), sysclean::i18n::Text(L"陈旧 MuiCache 与兼容性缓存"), 0.68);
     {
         RuleResult rule;
         rule.id = "reg_stale_muicache_compat";
         rule.category = CategoryId::RegistryLeftovers;
-        rule.name = L"陈旧 MuiCache 与程序兼容性历史记录";
-        rule.description = L"清理指向已删除本地 .exe 的 Shell MuiCache 和 AppCompatFlags 记录";
+        rule.name = sysclean::i18n::Text(L"陈旧 MuiCache 与程序兼容性历史记录");
+        rule.description = sysclean::i18n::Text(L"清理指向已删除本地 .exe 的 Shell MuiCache 和 AppCompatFlags 记录");
         rule.risk = RiskLevel::Safe;
 
         ScanPathValueKey(
@@ -611,13 +612,13 @@ void ScanRegistryLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 5. Empty HKCU\Software keys
-    ctx.Report(L"正在扫描残留注册表与配置项", L"空置 HKCU\\Software 键", 0.71);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描残留注册表与配置项"), sysclean::i18n::Text(L"空置 HKCU\\Software 键"), 0.71);
     {
         RuleResult rule;
         rule.id = "reg_empty_software_keys";
         rule.category = CategoryId::RegistryLeftovers;
-        rule.name = L"空置软件配置注册表键 (HKCU\\Software)";
-        rule.description = L"整个子树内无任何键值的孤立空注册表键（清理前自动备份）";
+        rule.name = sysclean::i18n::Text(L"空置软件配置注册表键 (HKCU\\Software)");
+        rule.description = sysclean::i18n::Text(L"整个子树内无任何键值的孤立空注册表键（清理前自动备份）");
         rule.risk = RiskLevel::Safe;
 
         HKeyGuard hSoft;
@@ -633,7 +634,7 @@ void ScanRegistryLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                     CleanItem item;
                     item.path = L"HKCU\\" + fullSub;
                     item.actionKind = ItemActionKind::DeleteRegistryKey;
-                    item.detail = L"该注册表分支内不包含任何键值";
+                    item.detail = sysclean::i18n::Text(L"该注册表分支内不包含任何键值");
                     rule.items.push_back(std::move(item));
                 }
             }
@@ -652,15 +653,15 @@ bool WriteRegistryBackupFile(
     outError.clear();
 
     if (backupDirectory.empty()) {
-        outError = L"注册表备份目录不能为空";
+        outError = sysclean::i18n::Text(L"注册表备份目录不能为空");
         return false;
     }
     if (!EnsureDirectoryRecursive(backupDirectory)) {
-        outError = L"无法创建注册表备份目录: " + backupDirectory;
+        outError = sysclean::i18n::Text(L"无法创建注册表备份目录: ") + backupDirectory;
         return false;
     }
     if (utf16Text.size() > (std::numeric_limits<DWORD>::max() / sizeof(wchar_t))) {
-        outError = L"注册表备份内容过大，无法写入";
+        outError = sysclean::i18n::Text(L"注册表备份内容过大，无法写入");
         return false;
     }
 
@@ -669,7 +670,7 @@ bool WriteRegistryBackupFile(
     for (int attempt = 0; attempt < 4; ++attempt) {
         std::wstring guidHex;
         if (!GenerateGuidHex(guidHex)) {
-            outError = L"生成唯一注册表备份文件 GUID 失败";
+            outError = sysclean::i18n::Text(L"生成唯一注册表备份文件 GUID 失败");
             return false;
         }
         std::wstring fileName = L"reg_backup_" + FormatTimestampCompact() + L"_" + guidHex + L".reg";
@@ -688,12 +689,12 @@ bool WriteRegistryBackupFile(
         }
         DWORD createErr = GetLastError();
         if (createErr != ERROR_FILE_EXISTS) {
-            outError = L"无法创建注册表备份文件 (" + std::to_wstring(createErr) + L"): " + fullPath;
+            outError = sysclean::i18n::Text(L"无法创建注册表备份文件 (") + std::to_wstring(createErr) + L"): " + fullPath;
             return false;
         }
     }
     if (hFile == INVALID_HANDLE_VALUE) {
-        outError = L"创建唯一注册表备份文件失败 (文件名冲突)";
+        outError = sysclean::i18n::Text(L"创建唯一注册表备份文件失败 (文件名冲突)");
         return false;
     }
 
@@ -723,8 +724,8 @@ bool WriteRegistryBackupFile(
                 winErr = ok ? 0 : static_cast<uint32_t>(GetLastError());
             }
             if (!ok || written == 0 || written > chunk) {
-                outError = L"写入注册表备份文件失败 (错误码 " + std::to_wstring(winErr) +
-                           L", 已写入 " + std::to_wstring(offset + written) + L"/" +
+                outError = sysclean::i18n::Text(L"写入注册表备份文件失败 (错误码 ") + std::to_wstring(winErr) +
+                           sysclean::i18n::Text(L", 已写入 ") + std::to_wstring(offset + written) + L"/" +
                            std::to_wstring(totalBytes) + L"): " + fullPath;
                 return false;
             }
@@ -743,7 +744,7 @@ bool WriteRegistryBackupFile(
     if (!FlushFileBuffers(hFile)) {
         DWORD flushErr = GetLastError();
         cleanupIncomplete();
-        outError = L"刷新注册表备份文件缓冲区失败 (" + std::to_wstring(flushErr) + L"): " + fullPath;
+        outError = sysclean::i18n::Text(L"刷新注册表备份文件缓冲区失败 (") + std::to_wstring(flushErr) + L"): " + fullPath;
         return false;
     }
 
@@ -763,7 +764,7 @@ bool ExportRegistryBackup(
     if (regItems.empty()) return true;
 
     if (backupDirectory.empty()) {
-        outError = L"注册表备份目录不能为空";
+        outError = sysclean::i18n::Text(L"注册表备份目录不能为空");
         return false;
     }
 
@@ -774,21 +775,21 @@ bool ExportRegistryBackup(
     for (const auto& item : regItems) {
         if (item.actionKind != ItemActionKind::DeleteRegistryKey &&
             item.actionKind != ItemActionKind::DeleteRegistryValue) {
-            outError = L"不支持的注册表备份操作类型: " + item.path;
+            outError = sysclean::i18n::Text(L"不支持的注册表备份操作类型: ") + item.path;
             return false;
         }
 
         HKEY root = nullptr;
         std::wstring subKey;
         if (!ParseRegistryPath(item.path, root, subKey)) {
-            outError = L"无效的注册表路径: " + item.path;
+            outError = sysclean::i18n::Text(L"无效的注册表路径: ") + item.path;
             return false;
         }
         while (!subKey.empty() && subKey.back() == L'\\') {
             subKey.pop_back();
         }
         if (subKey.empty()) {
-            outError = L"注册表子键路径不能为空: " + item.path;
+            outError = sysclean::i18n::Text(L"注册表子键路径不能为空: ") + item.path;
             return false;
         }
 

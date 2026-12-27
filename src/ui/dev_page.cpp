@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "ui/pages.hpp"
 #include "engine/development.hpp"
 #include "engine/history.hpp"
@@ -46,20 +47,20 @@ bool IsSelectableForClean(const DevTarget& t) {
 }
 
 std::wstring FormatAgeText(uint64_t lastModUnix, uint64_t nowUnix) {
-    if (!lastModUnix || !nowUnix || lastModUnix > nowUnix) return L"未知";
+    if (!lastModUnix || !nowUnix || lastModUnix > nowUnix) return sysclean::i18n::Text(L"未知");
     uint64_t days = (nowUnix - lastModUnix) / 86400ULL;
-    if (days == 0) return L"今日";
-    if (days < 60) return std::to_wstring(days) + L" 天前";
-    if (days < 730) return std::to_wstring(days / 30) + L" 个月前";
-    return std::to_wstring(days / 365) + L" 年前";
+    if (days == 0) return sysclean::i18n::Text(L"今日");
+    if (days < 60) return std::to_wstring(days) + sysclean::i18n::Text(L" 天前");
+    if (days < 730) return std::to_wstring(days / 30) + sysclean::i18n::Text(L" 个月前");
+    return std::to_wstring(days / 365) + sysclean::i18n::Text(L" 年前");
 }
 
 std::wstring FormatRiskBadge(const DevTarget& t) {
-    if (t.cleaned) return L"已清理";
-    if (t.blockedByPolicy) return L"策略已阻止";
-    if (IsPreviewOnlyTarget(t)) return L"仅预览（只读）";
-    if (t.scope == DevScope::Wsl) return L"高风险 · WSL永久删除";
-    return t.isOldLog ? L"低风险 · 旧日志回收" : L"低风险 · 回收站";
+    if (t.cleaned) return sysclean::i18n::Text(L"已清理");
+    if (t.blockedByPolicy) return sysclean::i18n::Text(L"策略已阻止");
+    if (IsPreviewOnlyTarget(t)) return sysclean::i18n::Text(L"仅预览（只读）");
+    if (t.scope == DevScope::Wsl) return sysclean::i18n::Text(L"高风险 · WSL永久删除");
+    return t.isOldLog ? sysclean::i18n::Text(L"低风险 · 旧日志回收") : sysclean::i18n::Text(L"低风险 · 回收站");
 }
 
 std::wstring FormatScopeCell(DevScope s, const std::wstring& distro) {
@@ -97,19 +98,19 @@ std::vector<DevDisplayRow> BuildDevDisplayRows(const DevScanResult& scan, int mo
 bool SetItemSelection(DevTarget& item, bool select, std::wstring& outReason) {
     outReason.clear();
     if (!select) { bool c = item.selected; item.selected = false; return c; }
-    if (item.cleaned) { item.selected = false; outReason = L"该项已完成清理。"; return false; }
+    if (item.cleaned) { item.selected = false; outReason = sysclean::i18n::Text(L"该项已完成清理。"); return false; }
     if (item.blockedByPolicy) {
         item.selected = false;
-        outReason = L"该项被保护策略阻止" + (item.blockedReason.empty() ? L"。" : L"：" + item.blockedReason);
+        outReason = sysclean::i18n::Text(L"该项被保护策略阻止") + (item.blockedReason.empty() ? L"。" : L"：" + item.blockedReason);
         return false;
     }
     if (IsPreviewOnlyTarget(item)) {
         item.selected = false;
-        outReason = item.kind == DevItemKind::ProjectDependencies   ? L"项目依赖目录仅预览，禁止清理。"
-                  : item.kind == DevItemKind::LocalRepositoryReport ? L"本地仓库报告仅审计，禁止清理。"
-                  : item.kind == DevItemKind::DockerReclaimable     ? L"Docker 可回收项仅预览。"
-                  : item.kind == DevItemKind::ModelData             ? L"AI 模型数据仅预览，禁止删除。"
-                                                                    : L"该项仅预览（只读），禁止勾选。";
+        outReason = item.kind == DevItemKind::ProjectDependencies   ? sysclean::i18n::Text(L"项目依赖目录仅预览，禁止清理。")
+                  : item.kind == DevItemKind::LocalRepositoryReport ? sysclean::i18n::Text(L"本地仓库报告仅审计，禁止清理。")
+                  : item.kind == DevItemKind::DockerReclaimable     ? sysclean::i18n::Text(L"Docker 可回收项仅预览。")
+                  : item.kind == DevItemKind::ModelData             ? sysclean::i18n::Text(L"AI 模型数据仅预览，禁止删除。")
+                                                                    : sysclean::i18n::Text(L"该项仅预览（只读），禁止勾选。");
         return false;
     }
     bool c = !item.selected; item.selected = true; return c;
@@ -133,23 +134,23 @@ DevConfirmSummary BuildCleanConfirmMessage(const DevScanResult& scan) {
             if (!it.selected || !IsSelectableForClean(it)) continue;
             if (it.scope == DevScope::Wsl) {
                 cs.hasWsl = true; ++cs.wslCount; cs.wslBytes += it.sizeBytes;
-                std::wstring d = it.distro.empty() ? L"(未命名)" : it.distro;
+                std::wstring d = it.distro.empty() ? sysclean::i18n::Text(L"(未命名)") : it.distro;
                 if (std::find(distros.begin(), distros.end(), d) == distros.end()) distros.push_back(d);
             } else { ++cs.winCount; cs.winBytes += it.sizeBytes; }
         }
     }
-    std::wstring msg = L"确认执行所选开发环境缓存清理？\n\n";
+    std::wstring msg = sysclean::i18n::Text(L"确认执行所选开发环境缓存清理？\n\n");
     if (cs.winCount > 0)
-        msg += L"• Windows 安全回收：" + std::to_wstring(cs.winCount) + L" 项，约 " +
-               util::FormatBytes(cs.winBytes) + L"（仅移入回收站，可还原）\n";
+        msg += sysclean::i18n::Text(L"• Windows 安全回收：") + std::to_wstring(cs.winCount) + sysclean::i18n::Text(L" 项，约 ") +
+               util::FormatBytes(cs.winBytes) + sysclean::i18n::Text(L"（仅移入回收站，可还原）\n");
     if (cs.hasWsl) {
         std::wstring joined;
         for (size_t i = 0; i < distros.size(); ++i) joined += (i ? L"、" : L"") + distros[i];
-        msg += L"\n⚠【WSL 不可逆删除警告】\n• 涉及发行版：" + joined +
-               L"\n• 待清理：" + std::to_wstring(cs.wslCount) + L" 项，约 " + util::FormatBytes(cs.wslBytes) +
-               L"\n• WSL 删除将永久移除目标缓存/旧日志，无法通过回收站恢复！\n• 请确认已关闭相关构建进程且无重要数据。\n";
+        msg += sysclean::i18n::Text(L"\n⚠【WSL 不可逆删除警告】\n• 涉及发行版：") + joined +
+               sysclean::i18n::Text(L"\n• 待清理：") + std::to_wstring(cs.wslCount) + sysclean::i18n::Text(L" 项，约 ") + util::FormatBytes(cs.wslBytes) +
+               sysclean::i18n::Text(L"\n• WSL 删除将永久移除目标缓存/旧日志，无法通过回收站恢复！\n• 请确认已关闭相关构建进程且无重要数据。\n");
     }
-    msg += L"\n是否立即继续？";
+    msg += sysclean::i18n::Text(L"\n是否立即继续？");
     cs.message = std::move(msg);
     return cs;
 }
@@ -161,7 +162,7 @@ std::wstring FormatCleanErrorsSummary(const DevCleanResult& res) {
                    it.status == DevCleanStatus::SkippedUnsafePath || it.status == DevCleanStatus::SkippedPolicyBlocked ||
                    it.status == DevCleanStatus::SkippedUnconfirmedWsl || it.status == DevCleanStatus::SkippedUnsupported;
         if (!bad) continue;
-        if (n >= 60) { out += L"...（其余异常已省略）\r\n"; break; }
+        if (n >= 60) { out += sysclean::i18n::Text(L"...（其余异常已省略）\r\n"); break; }
         out += L"[" + DevEnvironmentScanner::StatusDisplayName(it.status) + L"] ";
         if (it.scope == DevScope::Wsl && !it.distro.empty()) out += L"(" + it.distro + L") ";
         out += it.path + (it.message.empty() ? L"" : L" — " + it.message) + L"\r\n";
@@ -201,41 +202,41 @@ public:
     explicit DevPageWindow(bool smokeMode) : smoke_(smokeMode) {}
 
     void init() override {
-        label(kLblTitle, L"开发环境与缓存清理", 16, 10, 420, 24);
-        label(kLblSubtitle, L"Windows 安全移至回收站 · WSL 须显式触发扫描与不可逆确认 · 项目依赖仅预览", 16, 34, 760, 18);
+        label(kLblTitle, sysclean::i18n::Text(L"开发环境与缓存清理"), 16, 10, 420, 24);
+        label(kLblSubtitle, sysclean::i18n::Text(L"Windows 安全移至回收站 · WSL 须显式触发扫描与不可逆确认 · 项目依赖仅预览"), 16, 34, 760, 18);
 
-        add(kChkWin, L"BUTTON", L"扫描 Windows", 16, 60, 118, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
+        add(kChkWin, L"BUTTON", sysclean::i18n::Text(L"扫描 Windows"), 16, 60, 118, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
         SendMessageW(ctl(kChkWin), BM_SETCHECK, BST_CHECKED, 0);
-        add(kChkWsl, L"BUTTON", L"扫描 WSL (显式)", 142, 60, 128, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
+        add(kChkWsl, L"BUTTON", sysclean::i18n::Text(L"扫描 WSL (显式)"), 142, 60, 128, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
         SendMessageW(ctl(kChkWsl), BM_SETCHECK, BST_UNCHECKED, 0);
         add(kCmbDistro, WC_COMBOBOXW, L"", 276, 59, 190, 180, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-        SendMessageW(ctl(kCmbDistro), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"全部运行中发行版"));
+        SendMessageW(ctl(kCmbDistro), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"全部运行中发行版")));
         SendMessageW(ctl(kCmbDistro), CB_SETCURSEL, 0, 0);
-        button(kBtnLoadWsl, L"读取发行版", 474, 57, 100, 28);
-        label(kLblDays, L"旧日志阈值 ≥", 590, 62, 92, 20); edit(kEditDays, std::to_wstring(kDevOldLogDays), 684, 58, 52, 26); label(kLblDaysUnit, L"天", 742, 62, 28, 20);
-        label(kLblProj, L"项目目录(仅预览):", 16, 96, 122, 20); edit(kEditProj, L"", 142, 92, 420, 26);
-        button(kBtnBrowseProj, L"浏览...", 570, 91, 76, 28); button(kBtnClearProj, L"清空", 654, 91, 64, 28);
-        label(kLblFilter, L"筛选:", 732, 96, 40, 20);
+        button(kBtnLoadWsl, sysclean::i18n::Text(L"读取发行版"), 474, 57, 100, 28);
+        label(kLblDays, sysclean::i18n::Text(L"旧日志阈值 ≥"), 590, 62, 92, 20); edit(kEditDays, std::to_wstring(kDevOldLogDays), 684, 58, 52, 26); label(kLblDaysUnit, sysclean::i18n::Text(L"天"), 742, 62, 28, 20);
+        label(kLblProj, sysclean::i18n::Text(L"项目目录(仅预览):"), 16, 96, 122, 20); edit(kEditProj, L"", 142, 92, 420, 26);
+        button(kBtnBrowseProj, sysclean::i18n::Text(L"浏览..."), 570, 91, 76, 28); button(kBtnClearProj, sysclean::i18n::Text(L"清空"), 654, 91, 64, 28);
+        label(kLblFilter, sysclean::i18n::Text(L"筛选:"), 732, 96, 40, 20);
         add(kCmbFilter, WC_COMBOBOXW, L"", 774, 92, 146, 200, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-        for (const wchar_t* s : {L"全部条目", L"仅可清理", L"仅预览/只读", L"策略已阻止", L"仅 Windows", L"仅 WSL", L"仅项目"})
+        for (const wchar_t* s : {sysclean::i18n::Text(L"全部条目"), sysclean::i18n::Text(L"仅可清理"), sysclean::i18n::Text(L"仅预览/只读"), sysclean::i18n::Text(L"策略已阻止"), sysclean::i18n::Text(L"仅 Windows"), sysclean::i18n::Text(L"仅 WSL"), sysclean::i18n::Text(L"仅项目")})
             SendMessageW(ctl(kCmbFilter), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s));
         SendMessageW(ctl(kCmbFilter), CB_SETCURSEL, 0, 0);
-        label(kLblSummary, L"就绪：可清理 0 B | 已选 0 项 (0 B) | 仅预览 0 B | 策略阻止 0 B", 16, 128, 904, 20);
-        list(kListItems, 16, 152, 904, 304, {{L"工具 / 分组与项目", 250}, {L"作用域", 104}, {L"大小", 96}, {L"年龄", 82}, {L"风险 / 状态", 142}, {L"路径", 224}}, true);
+        label(kLblSummary, sysclean::i18n::Text(L"就绪：可清理 0 B | 已选 0 项 (0 B) | 仅预览 0 B | 策略阻止 0 B"), 16, 128, 904, 20);
+        list(kListItems, 16, 152, 904, 304, {{sysclean::i18n::Text(L"工具 / 分组与项目"), 250}, {sysclean::i18n::Text(L"作用域"), 104}, {sysclean::i18n::Text(L"大小"), 96}, {sysclean::i18n::Text(L"年龄"), 82}, {sysclean::i18n::Text(L"风险 / 状态"), 142}, {sysclean::i18n::Text(L"路径"), 224}}, true);
         add(kProgress, PROGRESS_CLASSW, L"", 16, 464, 280, 18, PBS_SMOOTH);
         SendMessageW(ctl(kProgress), PBM_SETRANGE32, 0, 1000);
-        label(kLblStatus, L"就绪", 306, 463, 614, 20);
+        label(kLblStatus, sysclean::i18n::Text(L"就绪"), 306, 463, 614, 20);
         add(kEditDetail, L"EDIT", L"", 16, 488, 904, 46, WS_TABSTOP | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
-        button(kBtnScan, L"开始扫描", 16, 544, 104, 32); button(kBtnCancel, L"取消", 128, 544, 72, 32);
-        button(kBtnSelectAll, L"全选可清理", 210, 544, 100, 32); button(kBtnSelectNone, L"取消全选", 318, 544, 90, 32);
-        button(kBtnToggleExpand, L"展开/折叠全部", 416, 544, 114, 32);
-        button(kBtnErrors, L"结果/错误详情", 688, 544, 112, 32); button(kBtnClean, L"清理选中", 808, 544, 112, 32);
+        button(kBtnScan, sysclean::i18n::Text(L"开始扫描"), 16, 544, 104, 32); button(kBtnCancel, sysclean::i18n::Text(L"取消"), 128, 544, 72, 32);
+        button(kBtnSelectAll, sysclean::i18n::Text(L"全选可清理"), 210, 544, 100, 32); button(kBtnSelectNone, sysclean::i18n::Text(L"取消全选"), 318, 544, 90, 32);
+        button(kBtnToggleExpand, sysclean::i18n::Text(L"展开/折叠全部"), 416, 544, 114, 32);
+        button(kBtnErrors, sysclean::i18n::Text(L"结果/错误详情"), 688, 544, 112, 32); button(kBtnClean, sysclean::i18n::Text(L"清理选中"), 808, 544, 112, 32);
 
         if (smoke_) {
-            set(kLblStatus, L"冒烟模式：未执行真实扫描或修改用户数据。");
-            set(kEditDetail, L"冒烟测试已完成控件初始化（未访问 WSL、文件系统或历史记录）。");
+            set(kLblStatus, sysclean::i18n::Text(L"冒烟模式：未执行真实扫描或修改用户数据。"));
+            set(kEditDetail, sysclean::i18n::Text(L"冒烟测试已完成控件初始化（未访问 WSL、文件系统或历史记录）。"));
         } else {
-            set(kEditDetail, L"提示：双击分组行展开/折叠；双击条目查看详情。依赖/模型/Docker 报告均为只读预览。");
+            set(kEditDetail, sysclean::i18n::Text(L"提示：双击分组行展开/折叠；双击条目查看详情。依赖/模型/Docker 报告均为只读预览。"));
         }
         initialized_ = true; relayout(); updateButtons();
     }
@@ -246,10 +247,10 @@ public:
             rebuildList(); return;
         }
         if (id == kBtnCancel) {
-            if (busy()) { cancel.store(true); set(kLblStatus, L"正在请求取消..."); }
+            if (busy()) { cancel.store(true); set(kLblStatus, sysclean::i18n::Text(L"正在请求取消...")); }
             return;
         }
-        if (id == kBtnErrors) { info(lastReportText_.empty() ? L"暂无结果或错误记录。" : lastReportText_); return; }
+        if (id == kBtnErrors) { info(lastReportText_.empty() ? sysclean::i18n::Text(L"暂无结果或错误记录。") : lastReportText_); return; }
         if (busy()) return;
         switch (id) {
             case kBtnBrowseProj: { auto p = folder(); if (!p.empty()) set(kEditProj, p); break; }
@@ -361,7 +362,7 @@ private:
 
     void startLoadDistros() {
         if (smoke_ || busy()) return;
-        set(kLblStatus, L"正在读取可用 WSL 发行版...");
+        set(kLblStatus, sysclean::i18n::Text(L"正在读取可用 WSL 发行版..."));
         SendMessageW(ctl(kProgress), PBM_SETPOS, 200, 0);
         auto out = std::make_shared<std::vector<std::wstring>>();
         SetTimer(hwnd, kDevTimerId, 150, nullptr);
@@ -371,12 +372,12 @@ private:
                   distros_ = *out;
                   HWND cmb = ctl(kCmbDistro);
                   SendMessageW(cmb, CB_RESETCONTENT, 0, 0);
-                  SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"全部运行中发行版"));
+                  SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"全部运行中发行版")));
                   for (const auto& d : distros_) SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(d.c_str()));
                   SendMessageW(cmb, CB_SETCURSEL, 0, 0);
                   SendMessageW(ctl(kProgress), PBM_SETPOS, 1000, 0);
-                  set(kLblStatus, distros_.empty() ? L"未检测到可用的 WSL 发行版。"
-                                                   : L"已读取 " + std::to_wstring(distros_.size()) + L" 个 WSL 发行版。");
+                  set(kLblStatus, distros_.empty() ? sysclean::i18n::Text(L"未检测到可用的 WSL 发行版。")
+                                                   : sysclean::i18n::Text(L"已读取 ") + std::to_wstring(distros_.size()) + sysclean::i18n::Text(L" 个 WSL 发行版。"));
                   updateButtons();
               });
         updateButtons();
@@ -387,7 +388,7 @@ private:
         bool wantWin = SendMessageW(ctl(kChkWin), BM_GETCHECK, 0, 0) == BST_CHECKED;
         bool wantWsl = SendMessageW(ctl(kChkWsl), BM_GETCHECK, 0, 0) == BST_CHECKED;
         std::wstring proj = util::Trim(text(kEditProj));
-        if (!wantWin && !wantWsl && proj.empty()) { info(L"请至少勾选 Windows/WSL 扫描，或指定项目目录。"); return; }
+        if (!wantWin && !wantWsl && proj.empty()) { info(sysclean::i18n::Text(L"请至少勾选 Windows/WSL 扫描，或指定项目目录。")); return; }
         int days = ParseDaysText(text(kEditDays));
         set(kEditDays, std::to_wstring(days));
         DevScanOptions opts;
@@ -397,7 +398,7 @@ private:
             int si = static_cast<int>(SendMessageW(ctl(kCmbDistro), CB_GETCURSEL, 0, 0));
             if (si > 0 && static_cast<size_t>(si - 1) < distros_.size()) {
                 const auto& d = distros_[static_cast<size_t>(si - 1)];
-                if (!DevEnvironmentScanner::IsSafeWslDistroName(d)) { info(L"所选 WSL 发行版名称不合法。"); return; }
+                if (!DevEnvironmentScanner::IsSafeWslDistroName(d)) { info(sysclean::i18n::Text(L"所选 WSL 发行版名称不合法。")); return; }
                 opts.wslDistros.push_back(d);
             }
         }
@@ -407,7 +408,7 @@ private:
 
     void launchScanAsync(const DevScanOptions& opts, const std::wstring& preserveReport) {
         auto res = std::make_shared<DevScanResult>();
-        set(kLblStatus, L"正在扫描开发环境...");
+        set(kLblStatus, sysclean::i18n::Text(L"正在扫描开发环境..."));
         SendMessageW(ctl(kProgress), PBM_SETPOS, 0, 0);
         SetTimer(hwnd, kDevTimerId, 150, nullptr);
         async([this, opts, res]() {
@@ -426,13 +427,13 @@ private:
                   SendMessageW(ctl(kProgress), PBM_SETPOS, scanResult_.cancelled ? 0 : 1000, 0);
                   std::wstring notes = preserveReport;
                   if (scanResult_.projectLimitHit || !scanResult_.warnings.empty() || !scanResult_.notes.empty()) {
-                      if (!notes.empty()) notes += L"\r\n--- 刷新扫描提示 ---\r\n";
-                      if (scanResult_.projectLimitHit) notes += L"• 项目目录扫描已达上限，仅显示部分只读统计。\r\n";
-                      for (const auto& w : scanResult_.warnings) notes += L"• [警告] " + w + L"\r\n";
+                      if (!notes.empty()) notes += sysclean::i18n::Text(L"\r\n--- 刷新扫描提示 ---\r\n");
+                      if (scanResult_.projectLimitHit) notes += sysclean::i18n::Text(L"• 项目目录扫描已达上限，仅显示部分只读统计。\r\n");
+                      for (const auto& w : scanResult_.warnings) notes += sysclean::i18n::Text(L"• [警告] ") + w + L"\r\n";
                       for (const auto& n : scanResult_.notes) notes += L"• " + n + L"\r\n";
                   }
                   if (!notes.empty()) lastReportText_ = notes;
-                  set(kLblStatus, scanResult_.cancelled ? L"扫描已取消。" : scanResult_.FormatSummary());
+                  set(kLblStatus, scanResult_.cancelled ? sysclean::i18n::Text(L"扫描已取消。") : scanResult_.FormatSummary());
                   updateButtons();
               });
         updateButtons();
@@ -446,7 +447,7 @@ private:
         scanResult_.RecalculateTotals();
         auto cs = BuildCleanConfirmMessage(scanResult_);
         if (cs.winCount == 0 && cs.wslCount == 0) {
-            info(L"当前没有可清理的已选项目。依赖、模型、Docker 报告及策略阻止项禁止清理。");
+            info(sysclean::i18n::Text(L"当前没有可清理的已选项目。依赖、模型、Docker 报告及策略阻止项禁止清理。"));
             rebuildList(); updateButtons(); return;
         }
         if (!confirm(cs.message)) return;
@@ -460,7 +461,7 @@ private:
 
         auto copyScan = std::make_shared<DevScanResult>(scanResult_);
         auto cleanRes = std::make_shared<DevCleanResult>();
-        set(kLblStatus, L"正在清理所选缓存...");
+        set(kLblStatus, sysclean::i18n::Text(L"正在清理所选缓存..."));
         SendMessageW(ctl(kProgress), PBM_SETPOS, 0, 0);
         SetTimer(hwnd, kDevTimerId, 150, nullptr);
         async([this, copyScan, opts, cleanRes]() {
@@ -476,9 +477,9 @@ private:
                   std::wstring sum = cleanRes->FormatSummary(), errs = FormatCleanErrorsSummary(*cleanRes);
                   std::wstring rep = sum + L"\r\n";
                   for (const auto& n : cleanRes->notes) rep += L"• " + n + L"\r\n";
-                  if (!errs.empty()) rep += L"\r\n异常 / 跳过条目：\r\n" + errs;
+                  if (!errs.empty()) rep += sysclean::i18n::Text(L"\r\n异常 / 跳过条目：\r\n") + errs;
                   lastReportText_ = rep;
-                  set(kEditDetail, sum + (cleanRes->errorsCount ? L"（存在错误，点击“结果/错误详情”查看）" : L""));
+                  set(kEditDetail, sum + (cleanRes->errorsCount ? sysclean::i18n::Text(L"（存在错误，点击“结果/错误详情”查看）") : L""));
                   set(kLblStatus, sum);
                   SendMessageW(ctl(kProgress), PBM_SETPOS, cleanRes->cancelled ? 0 : 1000, 0);
                   rebuildList(); updateButtons();
@@ -495,9 +496,9 @@ private:
         if (r.isGroup) {
             auto st = SetGroupSelection(scanResult_.groups[r.groupIdx], checked);
             if (checked && st.skipped)
-                set(kEditDetail, st.changed ? L"已勾选 " + std::to_wstring(st.changed) + L" 项可清理项，跳过 " +
-                                                  std::to_wstring(st.skipped) + L" 项仅预览/受保护项。"
-                                            : L"该分组全部为仅预览、策略阻止或不可清理项，已拒绝勾选。");
+                set(kEditDetail, st.changed ? sysclean::i18n::Text(L"已勾选 ") + std::to_wstring(st.changed) + sysclean::i18n::Text(L" 项可清理项，跳过 ") +
+                                                  std::to_wstring(st.skipped) + sysclean::i18n::Text(L" 项仅预览/受保护项。")
+                                            : sysclean::i18n::Text(L"该分组全部为仅预览、策略阻止或不可清理项，已拒绝勾选。"));
         } else {
             auto& it = scanResult_.groups[r.groupIdx].items[r.itemIdx];
             std::wstring reason;
@@ -519,9 +520,9 @@ private:
             }
         }
         scanResult_.RecalculateTotals(); syncCheckboxes(); updateButtons();
-        set(kLblStatus, select ? L"已选 " + std::to_wstring(ch) + L" 项可清理（跳过 " +
-                                     std::to_wstring(sk) + L" 项仅预览/受保护）。"
-                               : L"已清空所有勾选。");
+        set(kLblStatus, select ? sysclean::i18n::Text(L"已选 ") + std::to_wstring(ch) + sysclean::i18n::Text(L" 项可清理（跳过 ") +
+                                     std::to_wstring(sk) + sysclean::i18n::Text(L" 项仅预览/受保护）。")
+                               : sysclean::i18n::Text(L"已清空所有勾选。"));
     }
 
     void toggleExpandAll() {
@@ -542,10 +543,10 @@ private:
             if (r.isGroup) {
                 const auto& g = scanResult_.groups[r.groupIdx];
                 std::wstring sz = util::FormatBytes(g.cleanableBytes);
-                if (g.reportOnlyBytes) sz += L" / 预" + util::FormatBytes(g.reportOnlyBytes);
-                std::wstring rk = g.cleanableCount ? L"可清理 " + std::to_wstring(g.cleanableCount) + L" 项"
-                                                   : (g.blockedBytes ? L"策略阻止" : L"仅预览分组");
-                int i = row(kListItems, {(g.expanded ? L"▾ " : L"▸ ") + g.title + L" (" + std::to_wstring(g.itemCount) + L" 项)",
+                if (g.reportOnlyBytes) sz += sysclean::i18n::Text(L" / 预") + util::FormatBytes(g.reportOnlyBytes);
+                std::wstring rk = g.cleanableCount ? sysclean::i18n::Text(L"可清理 ") + std::to_wstring(g.cleanableCount) + sysclean::i18n::Text(L" 项")
+                                                   : (g.blockedBytes ? sysclean::i18n::Text(L"策略阻止") : sysclean::i18n::Text(L"仅预览分组"));
+                int i = row(kListItems, {(g.expanded ? L"▾ " : L"▸ ") + g.title + L" (" + std::to_wstring(g.itemCount) + sysclean::i18n::Text(L" 项)"),
                                          FormatScopeCell(g.scope, g.distro), sz, L"—", rk, g.subtitle});
                 ListView_SetCheckState(lv, i, g.CheckState() == 2 ? TRUE : FALSE);
             } else {
@@ -574,12 +575,12 @@ private:
     }
 
     void updateSummary() {
-        std::wstring s = L"可清理 " + util::FormatBytes(scanResult_.totalCleanableBytes) +
-                         L" | 已选 " + std::to_wstring(scanResult_.TotalSelectedCount()) +
-                         L" 项 (" + util::FormatBytes(scanResult_.TotalSelectedBytes()) + L")" +
-                         L" | 仅预览 " + util::FormatBytes(scanResult_.totalReportOnlyBytes) +
-                         L" | 策略阻止 " + util::FormatBytes(scanResult_.totalBlockedBytes);
-        if (scanResult_.HasSelectedWsl()) s += L" | 含 WSL 不可逆项";
+        std::wstring s = sysclean::i18n::Text(L"可清理 ") + util::FormatBytes(scanResult_.totalCleanableBytes) +
+                         sysclean::i18n::Text(L" | 已选 ") + std::to_wstring(scanResult_.TotalSelectedCount()) +
+                         sysclean::i18n::Text(L" 项 (") + util::FormatBytes(scanResult_.TotalSelectedBytes()) + L")" +
+                         sysclean::i18n::Text(L" | 仅预览 ") + util::FormatBytes(scanResult_.totalReportOnlyBytes) +
+                         sysclean::i18n::Text(L" | 策略阻止 ") + util::FormatBytes(scanResult_.totalBlockedBytes);
+        if (scanResult_.HasSelectedWsl()) s += sysclean::i18n::Text(L" | 含 WSL 不可逆项");
         set(kLblSummary, s);
     }
 
@@ -587,9 +588,9 @@ private:
         std::wstring d = FormatScopeCell(it.scope, it.distro) + L" · " +
                          DevEnvironmentScanner::KindDisplayName(it.kind) + L" · " +
                          util::FormatBytes(it.sizeBytes) + L" · " + util::FormatCount(it.fileCount) +
-                         L" 文件\r\n" + it.path;
-        if (!it.blockedReason.empty()) d += L"  [阻止: " + it.blockedReason + L"]";
-        else if (IsPreviewOnlyTarget(it)) d += L"  [仅预览，禁止清理]";
+                         sysclean::i18n::Text(L" 文件\r\n") + it.path;
+        if (!it.blockedReason.empty()) d += sysclean::i18n::Text(L"  [阻止: ") + it.blockedReason + L"]";
+        else if (IsPreviewOnlyTarget(it)) d += sysclean::i18n::Text(L"  [仅预览，禁止清理]");
         set(kEditDetail, d);
     }
 
@@ -619,7 +620,7 @@ private:
 
 void ShowDevelopment(HWND parent, bool dark, bool smoke) {
     DevPageWindow win(smoke);
-    win.show(parent, dark, L"SysClean — 开发环境与缓存清理", 960, 620, smoke);
+    win.show(parent, dark, sysclean::i18n::Text(L"SysClean — 开发环境与缓存清理"), 960, 620, smoke);
 }
 
 } // namespace ui
@@ -636,7 +637,7 @@ bool ui::TestDevUI(std::string& error) {
         if (SetItemSelection(t, true, reason) || t.selected) return fail("Report/Docker/Model must be preview-only");
     }
     DevTarget blocked; blocked.kind = DevItemKind::CacheDirectory; blocked.canClean = true;
-    blocked.blockedByPolicy = true; blocked.blockedReason = L"受保护";
+    blocked.blockedByPolicy = true; blocked.blockedReason = sysclean::i18n::Text(L"受保护");
     if (SetItemSelection(blocked, true, reason) || blocked.selected || reason.empty()) return fail("Policy-blocked must reject");
     DevTarget cleaned; cleaned.kind = DevItemKind::CacheDirectory; cleaned.canClean = true; cleaned.cleaned = true;
     if (SetItemSelection(cleaned, true, reason) || cleaned.selected) return fail("Cleaned item must reject");

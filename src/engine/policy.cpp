@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/policy.hpp"
 #include "engine/win_utils.hpp"
 
@@ -109,34 +110,34 @@ bool IsValidDistroName(std::wstring_view distro) {
 bool NormalizeExtension(std::wstring_view raw, std::wstring& outExtLower, std::wstring& err) {
     outExtLower.clear();
     if (HasControlChars(raw)) {
-        err = L"扩展名包含非法控制字符";
+        err = sysclean::i18n::Text(L"扩展名包含非法控制字符");
         return false;
     }
     std::wstring t = Trim(raw);
     if (t.empty()) {
-        err = L"保护扩展名不能为空";
+        err = sysclean::i18n::Text(L"保护扩展名不能为空");
         return false;
     }
     if (t.front() != L'.') {
         t.insert(t.begin(), L'.');
     }
     if (t.size() < 2 || t.size() > 64) {
-        err = L"保护扩展名长度无效";
+        err = sysclean::i18n::Text(L"保护扩展名长度无效");
         return false;
     }
     if (t.back() == L'.') {
-        err = L"保护扩展名格式无效";
+        err = sysclean::i18n::Text(L"保护扩展名格式无效");
         return false;
     }
     for (size_t i = 0; i < t.size(); ++i) {
         wchar_t c = t[i];
         if (c == L'/' || c == L'\\' || c == L'*' || c == L'?' || c == L':' ||
             c == L'"' || c == L'<' || c == L'>' || c == L'|' || iswspace(c)) {
-            err = L"保护扩展名包含非法字符";
+            err = sysclean::i18n::Text(L"保护扩展名包含非法字符");
             return false;
         }
         if (c == L'.' && i > 0 && t[i - 1] == L'.') {
-            err = L"保护扩展名不能包含连续点号";
+            err = sysclean::i18n::Text(L"保护扩展名不能包含连续点号");
             return false;
         }
     }
@@ -518,13 +519,13 @@ bool ResolvePolicyFilePath(std::wstring& outDir, std::wstring& outFile, std::wst
     if (!g_storageOverride.empty()) {
         NormalizedPath np = ParseAndNormalizePath(g_storageOverride, L"", true, true);
         if (np.domain != PathDomain::Windows || np.isUnc || !IsFixedLocalPath(np.display)) {
-            err = L"测试策略存储路径无效";
+            err = sysclean::i18n::Text(L"测试策略存储路径无效");
             return false;
         }
         outFile = np.display;
         outDir = GetParentDir(outFile);
         if (outDir.empty() || !IsFixedLocalPath(outDir)) {
-            err = L"测试策略目录路径无效";
+            err = sysclean::i18n::Text(L"测试策略目录路径无效");
             return false;
         }
         return true;
@@ -535,12 +536,12 @@ bool ResolvePolicyFilePath(std::wstring& outDir, std::wstring& outFile, std::wst
         localAppData = GetEnvVar(L"LOCALAPPDATA");
     }
     if (localAppData.empty()) {
-        err = L"无法定位 LOCALAPPDATA 目录";
+        err = sysclean::i18n::Text(L"无法定位 LOCALAPPDATA 目录");
         return false;
     }
     NormalizedPath np = ParseAndNormalizePath(JoinPath(localAppData, L"SysClean"), L"", true, true);
     if (np.domain != PathDomain::Windows || np.isUnc || !IsFixedLocalPath(np.display)) {
-        err = L"SysClean 本地数据目录无效或非固定本地磁盘";
+        err = sysclean::i18n::Text(L"SysClean 本地数据目录无效或非固定本地磁盘");
         return false;
     }
     outDir = np.display;
@@ -552,7 +553,7 @@ bool HasReparsePointInExistingPath(const std::wstring& displayWinPath, bool& out
     outFoundReparse = false;
     NormalizedPath np = ParseAndNormalizePath(displayWinPath, L"", true, true);
     if (np.domain != PathDomain::Windows || np.isUnc) {
-        err = L"路径不是有效的本地 Windows 路径";
+        err = sysclean::i18n::Text(L"路径不是有效的本地 Windows 路径");
         return false;
     }
 
@@ -561,7 +562,7 @@ bool HasReparsePointInExistingPath(const std::wstring& displayWinPath, bool& out
     if (rootAttrs == INVALID_FILE_ATTRIBUTES) {
         DWORD e = GetLastError();
         if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) return true;
-        err = L"无法读取磁盘根目录属性";
+        err = sysclean::i18n::Text(L"无法读取磁盘根目录属性");
         return false;
     }
     if (IsReparsePoint(rootAttrs)) {
@@ -580,7 +581,7 @@ bool HasReparsePointInExistingPath(const std::wstring& displayWinPath, bool& out
             if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) {
                 return true; // Remainder doesn't exist yet
             }
-            err = L"无法检查路径属性（拒绝访问或 I/O 错误）";
+            err = sysclean::i18n::Text(L"无法检查路径属性（拒绝访问或 I/O 错误）");
             return false;
         }
         if (IsReparsePoint(attrs)) {
@@ -595,14 +596,14 @@ bool HasReparsePointInExistingPath(const std::wstring& displayWinPath, bool& out
 
 bool IsDisallowedCustomRuleRoot(const std::wstring& key, std::wstring& outReason) {
     if (IsWinDriveRootKey(key)) {
-        outReason = L"不允许将磁盘根目录设为自定义清理规则路径";
+        outReason = sysclean::i18n::Text(L"不允许将磁盘根目录设为自定义清理规则路径");
         return true;
     }
 
     // Protect SysClean data directory (exact, descendant, or ancestor)
     for (const auto& scKey : GetSysCleanDataDirKeys()) {
         if (IsWinEqualOrUnder(key, scKey) || IsWinEqualOrUnder(scKey, key)) {
-            outReason = L"自定义规则不能包含或位于 SysClean 数据目录内";
+            outReason = sysclean::i18n::Text(L"自定义规则不能包含或位于 SysClean 数据目录内");
             return true;
         }
     }
@@ -642,7 +643,7 @@ bool IsDisallowedCustomRuleRoot(const std::wstring& key, std::wstring& outReason
 
     for (const auto& t : forbiddenTrees) {
         if (IsWinEqualOrUnder(key, t) || IsWinEqualOrUnder(t, key)) {
-            outReason = L"不允许对系统目录或其父目录创建自定义清理规则";
+            outReason = sysclean::i18n::Text(L"不允许对系统目录或其父目录创建自定义清理规则");
             return true;
         }
     }
@@ -702,7 +703,7 @@ bool IsDisallowedCustomRuleRoot(const std::wstring& key, std::wstring& outReason
 
     for (const auto& exact : forbiddenExactRoots) {
         if (key == exact) {
-            outReason = L"不允许将用户配置根目录、个人库根目录或系统根目录设为规则路径";
+            outReason = sysclean::i18n::Text(L"不允许将用户配置根目录、个人库根目录或系统根目录设为规则路径");
             return true;
         }
     }
@@ -720,7 +721,7 @@ bool ParseGlobList(
     std::wstring& err) {
     outPatterns.clear();
     if (HasControlChars(raw)) {
-        err = L"通配符列表包含非法控制字符";
+        err = sysclean::i18n::Text(L"通配符列表包含非法控制字符");
         return false;
     }
 
@@ -731,18 +732,18 @@ bool ParseGlobList(
         std::wstring token = Trim(std::wstring_view(raw.data() + pos, end - pos));
         if (!token.empty()) {
             if (token.size() > kMaxGlobLen) {
-                err = L"单个通配符模式过长";
+                err = sysclean::i18n::Text(L"单个通配符模式过长");
                 return false;
             }
             for (wchar_t c : token) {
                 if (c == L'\\' || c == L'/' || c == L':' || c == L'"' || c == L'<' || c == L'>' || c == L'|') {
-                    err = L"通配符模式只能匹配文件名，不能包含路径分隔符或非法字符";
+                    err = sysclean::i18n::Text(L"通配符模式只能匹配文件名，不能包含路径分隔符或非法字符");
                     return false;
                 }
             }
             outPatterns.push_back(FoldLowerInvariant(token));
             if (outPatterns.size() > kMaxGlobPatterns) {
-                err = L"通配符模式数量超过上限";
+                err = sysclean::i18n::Text(L"通配符模式数量超过上限");
                 return false;
             }
         }
@@ -751,7 +752,7 @@ bool ParseGlobList(
     }
 
     if (requiredNonEmpty && outPatterns.empty()) {
-        err = L"包含通配符不能为空，请至少填写一个模式（如 *.log）";
+        err = sysclean::i18n::Text(L"包含通配符不能为空，请至少填写一个模式（如 *.log）");
         return false;
     }
     return true;
@@ -795,7 +796,7 @@ bool ValidateEntry(const ProtectionEntry& entry, std::wstring& err) {
             std::wstring extNorm;
             if (!NormalizeExtension(entry.path, extNorm, err)) return false;
             if (!entry.distro.empty() && !IsValidDistroName(entry.distro)) {
-                err = L"保护条目的 WSL 发行版名称无效";
+                err = sysclean::i18n::Text(L"保护条目的 WSL 发行版名称无效");
                 return false;
             }
             return true;
@@ -803,18 +804,18 @@ bool ValidateEntry(const ProtectionEntry& entry, std::wstring& err) {
         case ProtectKind::File:
         case ProtectKind::Directory: {
             if (!entry.distro.empty() && !IsValidDistroName(entry.distro)) {
-                err = L"保护条目的 WSL 发行版名称无效";
+                err = sysclean::i18n::Text(L"保护条目的 WSL 发行版名称无效");
                 return false;
             }
             NormalizedPath np = ParseAndNormalizePath(entry.path, entry.distro, true, false);
             if (np.domain == PathDomain::Invalid) {
-                err = L"保护条目的路径格式无效（Windows 需为绝对路径，WSL 需提供发行版与 POSIX 绝对路径）";
+                err = sysclean::i18n::Text(L"保护条目的路径格式无效（Windows 需为绝对路径，WSL 需提供发行版与 POSIX 绝对路径）");
                 return false;
             }
             return true;
         }
     }
-    err = L"未知的保护条目类型";
+    err = sysclean::i18n::Text(L"未知的保护条目类型");
     return false;
 }
 
@@ -1143,62 +1144,62 @@ private:
 
 bool ParseEntryObject(JsonReader& r, ProtectionEntry& out, std::wstring& err) {
     if (!r.Consume('{')) {
-        err = L"保护条目必须是 JSON 对象";
+        err = sysclean::i18n::Text(L"保护条目必须是 JSON 对象");
         return false;
     }
     bool hasKind = false, hasPath = false, hasDistro = false, hasEnabled = false;
     bool first = true;
     while (!r.Peek('}')) {
         if (!first && !r.Consume(',')) {
-            err = L"保护条目 JSON 语法错误";
+            err = sysclean::i18n::Text(L"保护条目 JSON 语法错误");
             return false;
         }
         first = false;
         std::wstring key;
         if (!r.ReadString(key) || !r.Consume(':')) {
-            err = L"保护条目字段名无效";
+            err = sysclean::i18n::Text(L"保护条目字段名无效");
             return false;
         }
         if (key == L"kind") {
-            if (hasKind) { err = L"保护条目包含重复字段 kind"; return false; }
+            if (hasKind) { err = sysclean::i18n::Text(L"保护条目包含重复字段 kind"); return false; }
             std::wstring val;
             if (!r.ReadString(val) || !JsonToKind(val, out.kind)) {
-                err = L"保护条目 kind 字段无效";
+                err = sysclean::i18n::Text(L"保护条目 kind 字段无效");
                 return false;
             }
             hasKind = true;
         } else if (key == L"path") {
-            if (hasPath) { err = L"保护条目包含重复字段 path"; return false; }
+            if (hasPath) { err = sysclean::i18n::Text(L"保护条目包含重复字段 path"); return false; }
             if (!r.ReadString(out.path)) {
-                err = L"保护条目 path 字段无效";
+                err = sysclean::i18n::Text(L"保护条目 path 字段无效");
                 return false;
             }
             hasPath = true;
         } else if (key == L"distro") {
-            if (hasDistro) { err = L"保护条目包含重复字段 distro"; return false; }
+            if (hasDistro) { err = sysclean::i18n::Text(L"保护条目包含重复字段 distro"); return false; }
             if (!r.ReadString(out.distro)) {
-                err = L"保护条目 distro 字段无效";
+                err = sysclean::i18n::Text(L"保护条目 distro 字段无效");
                 return false;
             }
             hasDistro = true;
         } else if (key == L"enabled") {
-            if (hasEnabled) { err = L"保护条目包含重复字段 enabled"; return false; }
+            if (hasEnabled) { err = sysclean::i18n::Text(L"保护条目包含重复字段 enabled"); return false; }
             if (!r.ReadBool(out.enabled)) {
-                err = L"保护条目 enabled 字段无效";
+                err = sysclean::i18n::Text(L"保护条目 enabled 字段无效");
                 return false;
             }
             hasEnabled = true;
         } else {
-            err = L"保护条目包含未知字段";
+            err = sysclean::i18n::Text(L"保护条目包含未知字段");
             return false;
         }
     }
     if (!r.Consume('}')) {
-        err = L"保护条目缺少右花括号";
+        err = sysclean::i18n::Text(L"保护条目缺少右花括号");
         return false;
     }
     if (!hasKind || !hasPath || !hasDistro || !hasEnabled) {
-        err = L"保护条目缺少必要字段";
+        err = sysclean::i18n::Text(L"保护条目缺少必要字段");
         return false;
     }
     return ValidateEntry(out, err);
@@ -1206,7 +1207,7 @@ bool ParseEntryObject(JsonReader& r, ProtectionEntry& out, std::wstring& err) {
 
 bool ParseRuleObject(JsonReader& r, const ProtectionPolicy& policy, CustomRule& out, std::wstring& err) {
     if (!r.Consume('{')) {
-        err = L"自定义规则必须是 JSON 对象";
+        err = sysclean::i18n::Text(L"自定义规则必须是 JSON 对象");
         return false;
     }
     bool hasName = false, hasRoot = false, hasInclude = false, hasExclude = false;
@@ -1214,51 +1215,51 @@ bool ParseRuleObject(JsonReader& r, const ProtectionPolicy& policy, CustomRule& 
     bool first = true;
     while (!r.Peek('}')) {
         if (!first && !r.Consume(',')) {
-            err = L"自定义规则 JSON 语法错误";
+            err = sysclean::i18n::Text(L"自定义规则 JSON 语法错误");
             return false;
         }
         first = false;
         std::wstring key;
         if (!r.ReadString(key) || !r.Consume(':')) {
-            err = L"自定义规则字段名无效";
+            err = sysclean::i18n::Text(L"自定义规则字段名无效");
             return false;
         }
         if (key == L"name") {
-            if (hasName || !r.ReadString(out.name)) { err = L"自定义规则 name 字段无效"; return false; }
+            if (hasName || !r.ReadString(out.name)) { err = sysclean::i18n::Text(L"自定义规则 name 字段无效"); return false; }
             hasName = true;
         } else if (key == L"root") {
-            if (hasRoot || !r.ReadString(out.root)) { err = L"自定义规则 root 字段无效"; return false; }
+            if (hasRoot || !r.ReadString(out.root)) { err = sysclean::i18n::Text(L"自定义规则 root 字段无效"); return false; }
             hasRoot = true;
         } else if (key == L"include") {
-            if (hasInclude || !r.ReadString(out.include)) { err = L"自定义规则 include 字段无效"; return false; }
+            if (hasInclude || !r.ReadString(out.include)) { err = sysclean::i18n::Text(L"自定义规则 include 字段无效"); return false; }
             hasInclude = true;
         } else if (key == L"exclude") {
-            if (hasExclude || !r.ReadString(out.exclude)) { err = L"自定义规则 exclude 字段无效"; return false; }
+            if (hasExclude || !r.ReadString(out.exclude)) { err = sysclean::i18n::Text(L"自定义规则 exclude 字段无效"); return false; }
             hasExclude = true;
         } else if (key == L"days") {
-            if (hasDays || !r.ReadInt(out.days)) { err = L"自定义规则 days 字段无效"; return false; }
+            if (hasDays || !r.ReadInt(out.days)) { err = sysclean::i18n::Text(L"自定义规则 days 字段无效"); return false; }
             hasDays = true;
         } else if (key == L"minBytes") {
-            if (hasMinBytes || !r.ReadUint64(out.minBytes)) { err = L"自定义规则 minBytes 字段无效"; return false; }
+            if (hasMinBytes || !r.ReadUint64(out.minBytes)) { err = sysclean::i18n::Text(L"自定义规则 minBytes 字段无效"); return false; }
             hasMinBytes = true;
         } else if (key == L"recursive") {
-            if (hasRecursive || !r.ReadBool(out.recursive)) { err = L"自定义规则 recursive 字段无效"; return false; }
+            if (hasRecursive || !r.ReadBool(out.recursive)) { err = sysclean::i18n::Text(L"自定义规则 recursive 字段无效"); return false; }
             hasRecursive = true;
         } else if (key == L"enabled") {
-            if (hasEnabled || !r.ReadBool(out.enabled)) { err = L"自定义规则 enabled 字段无效"; return false; }
+            if (hasEnabled || !r.ReadBool(out.enabled)) { err = sysclean::i18n::Text(L"自定义规则 enabled 字段无效"); return false; }
             hasEnabled = true;
         } else {
-            err = L"自定义规则包含未知字段";
+            err = sysclean::i18n::Text(L"自定义规则包含未知字段");
             return false;
         }
     }
     if (!r.Consume('}')) {
-        err = L"自定义规则缺少右花括号";
+        err = sysclean::i18n::Text(L"自定义规则缺少右花括号");
         return false;
     }
     if (!hasName || !hasRoot || !hasInclude || !hasExclude ||
         !hasDays || !hasMinBytes || !hasRecursive || !hasEnabled) {
-        err = L"自定义规则缺少必要字段";
+        err = sysclean::i18n::Text(L"自定义规则缺少必要字段");
         return false;
     }
     return policy.ValidateRule(out, err);
@@ -1266,19 +1267,19 @@ bool ParseRuleObject(JsonReader& r, const ProtectionPolicy& policy, CustomRule& 
 
 bool ParsePolicyJson(std::string_view utf8, ProtectionPolicy& outPolicy, std::wstring& err) {
     if (utf8.empty()) {
-        err = L"策略文件为空或已损坏";
+        err = sysclean::i18n::Text(L"策略文件为空或已损坏");
         return false;
     }
     std::wstring wideCheck;
     if (!Utf8ToWideStrict(utf8, wideCheck)) {
-        err = L"策略文件不是有效的 UTF-8 编码";
+        err = sysclean::i18n::Text(L"策略文件不是有效的 UTF-8 编码");
         return false;
     }
 
     static_assert(kMaxJsonDepth >= 3, "kMaxJsonDepth must allow root/array/item");
     JsonReader r(utf8);
     if (!r.Consume('{')) {
-        err = L"策略文件根节点必须是 JSON 对象";
+        err = sysclean::i18n::Text(L"策略文件根节点必须是 JSON 对象");
         return false;
     }
 
@@ -1288,39 +1289,39 @@ bool ParsePolicyJson(std::string_view utf8, ProtectionPolicy& outPolicy, std::ws
     bool first = true;
     while (!r.Peek('}')) {
         if (!first && !r.Consume(',')) {
-            err = L"策略文件 JSON 语法错误";
+            err = sysclean::i18n::Text(L"策略文件 JSON 语法错误");
             return false;
         }
         first = false;
         std::wstring key;
         if (!r.ReadString(key) || !r.Consume(':')) {
-            err = L"策略文件顶层字段名无效";
+            err = sysclean::i18n::Text(L"策略文件顶层字段名无效");
             return false;
         }
         if (key == L"version") {
             if (hasVersion || !r.ReadInt(version)) {
-                err = L"策略文件 version 字段无效";
+                err = sysclean::i18n::Text(L"策略文件 version 字段无效");
                 return false;
             }
             if (version != kPolicySchemaVersion) {
-                err = L"不支持的策略文件版本";
+                err = sysclean::i18n::Text(L"不支持的策略文件版本");
                 return false;
             }
             hasVersion = true;
         } else if (key == L"entries") {
             if (hasEntries || !r.Consume('[')) {
-                err = L"策略文件 entries 字段无效";
+                err = sysclean::i18n::Text(L"策略文件 entries 字段无效");
                 return false;
             }
             bool firstItem = true;
             while (!r.Peek(']')) {
                 if (!firstItem && !r.Consume(',')) {
-                    err = L"entries 数组 JSON 语法错误";
+                    err = sysclean::i18n::Text(L"entries 数组 JSON 语法错误");
                     return false;
                 }
                 firstItem = false;
                 if (parsed.entries.size() >= kMaxEntries) {
-                    err = L"保护条目数量超过上限";
+                    err = sysclean::i18n::Text(L"保护条目数量超过上限");
                     return false;
                 }
                 ProtectionEntry e;
@@ -1328,24 +1329,24 @@ bool ParsePolicyJson(std::string_view utf8, ProtectionPolicy& outPolicy, std::ws
                 parsed.entries.push_back(std::move(e));
             }
             if (!r.Consume(']')) {
-                err = L"entries 数组缺少右方括号";
+                err = sysclean::i18n::Text(L"entries 数组缺少右方括号");
                 return false;
             }
             hasEntries = true;
         } else if (key == L"rules") {
             if (hasRules || !r.Consume('[')) {
-                err = L"策略文件 rules 字段无效";
+                err = sysclean::i18n::Text(L"策略文件 rules 字段无效");
                 return false;
             }
             bool firstItem = true;
             while (!r.Peek(']')) {
                 if (!firstItem && !r.Consume(',')) {
-                    err = L"rules 数组 JSON 语法错误";
+                    err = sysclean::i18n::Text(L"rules 数组 JSON 语法错误");
                     return false;
                 }
                 firstItem = false;
                 if (parsed.rules.size() >= kMaxRules) {
-                    err = L"自定义规则数量超过上限";
+                    err = sysclean::i18n::Text(L"自定义规则数量超过上限");
                     return false;
                 }
                 CustomRule rule;
@@ -1353,22 +1354,22 @@ bool ParsePolicyJson(std::string_view utf8, ProtectionPolicy& outPolicy, std::ws
                 parsed.rules.push_back(std::move(rule));
             }
             if (!r.Consume(']')) {
-                err = L"rules 数组缺少右方括号";
+                err = sysclean::i18n::Text(L"rules 数组缺少右方括号");
                 return false;
             }
             hasRules = true;
         } else {
-            err = L"策略文件包含未知顶层字段";
+            err = sysclean::i18n::Text(L"策略文件包含未知顶层字段");
             return false;
         }
     }
 
     if (!r.Consume('}') || !r.AtEnd()) {
-        err = L"策略文件包含多余或未闭合的内容";
+        err = sysclean::i18n::Text(L"策略文件包含多余或未闭合的内容");
         return false;
     }
     if (!hasVersion || !hasEntries || !hasRules) {
-        err = L"策略文件缺少必要顶层字段";
+        err = sysclean::i18n::Text(L"策略文件缺少必要顶层字段");
         return false;
     }
 
@@ -1379,11 +1380,11 @@ bool ParsePolicyJson(std::string_view utf8, ProtectionPolicy& outPolicy, std::ws
 bool SerializePolicyJson(const ProtectionPolicy& policy, std::string& outUtf8, std::wstring& err) {
     outUtf8.clear();
     if (policy.entries.size() > kMaxEntries) {
-        err = L"保护条目数量超过上限";
+        err = sysclean::i18n::Text(L"保护条目数量超过上限");
         return false;
     }
     if (policy.rules.size() > kMaxRules) {
-        err = L"自定义规则数量超过上限";
+        err = sysclean::i18n::Text(L"自定义规则数量超过上限");
         return false;
     }
     for (const auto& e : policy.entries) {
@@ -1429,7 +1430,7 @@ bool SerializePolicyJson(const ProtectionPolicy& policy, std::string& outUtf8, s
 
     std::wstring verify;
     if (!Utf8ToWideStrict(out, verify)) {
-        err = L"策略序列化 UTF-8 编码校验失败";
+        err = sysclean::i18n::Text(L"策略序列化 UTF-8 编码校验失败");
         return false;
     }
     outUtf8 = std::move(out);
@@ -1440,13 +1441,13 @@ bool EnsureDirectoryRecursiveSafe(const std::wstring& dir, std::wstring& err) {
     bool foundReparse = false;
     if (!HasReparsePointInExistingPath(dir, foundReparse, err)) return false;
     if (foundReparse) {
-        err = L"策略存储目录或其父目录包含重解析点";
+        err = sysclean::i18n::Text(L"策略存储目录或其父目录包含重解析点");
         return false;
     }
     DWORD attrs = GetFileAttributesW(ToLongPath(dir).c_str());
     if (attrs != INVALID_FILE_ATTRIBUTES) {
         if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) || IsReparsePoint(attrs)) {
-            err = L"策略存储路径不是安全的普通目录";
+            err = sysclean::i18n::Text(L"策略存储路径不是安全的普通目录");
             return false;
         }
         return true;
@@ -1458,13 +1459,13 @@ bool EnsureDirectoryRecursiveSafe(const std::wstring& dir, std::wstring& err) {
     if (!CreateDirectoryW(ToLongPath(dir).c_str(), nullptr)) {
         DWORD e = GetLastError();
         if (e != ERROR_ALREADY_EXISTS) {
-            err = L"无法创建策略存储目录";
+            err = sysclean::i18n::Text(L"无法创建策略存储目录");
             return false;
         }
     }
     attrs = GetFileAttributesW(ToLongPath(dir).c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) || IsReparsePoint(attrs)) {
-        err = L"创建的策略存储目录校验失败";
+        err = sysclean::i18n::Text(L"创建的策略存储目录校验失败");
         return false;
     }
     return true;
@@ -1474,7 +1475,7 @@ bool MakeTempPolicyPath(const std::wstring& targetFile, std::wstring& outTmpPath
     GUID guid = {};
     wchar_t guidStr[40] = {};
     if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, guidStr, 40)) {
-        err = L"无法生成临时文件标识";
+        err = sysclean::i18n::Text(L"无法生成临时文件标识");
         return false;
     }
     outTmpPath = targetFile + L"." + std::to_wstring(GetCurrentProcessId()) + L"." + guidStr + L".tmp";
@@ -1500,7 +1501,7 @@ bool ProtectionPolicy::Load(std::wstring& err) {
         return false;
     }
     if (foundReparse) {
-        err = L"策略文件或其目录为重解析点，已拒绝加载";
+        err = sysclean::i18n::Text(L"策略文件或其目录为重解析点，已拒绝加载");
         return false;
     }
 
@@ -1512,11 +1513,11 @@ bool ProtectionPolicy::Load(std::wstring& err) {
             rules.clear();
             return true;
         }
-        err = L"无法读取策略存储目录";
+        err = sysclean::i18n::Text(L"无法读取策略存储目录");
         return false;
     }
     if (!(dirAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
-        err = L"策略存储目录路径被非目录占用";
+        err = sysclean::i18n::Text(L"策略存储目录路径被非目录占用");
         return false;
     }
 
@@ -1528,11 +1529,11 @@ bool ProtectionPolicy::Load(std::wstring& err) {
             rules.clear();
             return true;
         }
-        err = L"无法读取策略文件属性";
+        err = sysclean::i18n::Text(L"无法读取策略文件属性");
         return false;
     }
     if ((fileAttrs & FILE_ATTRIBUTE_DIRECTORY) || IsReparsePoint(fileAttrs)) {
-        err = L"策略文件不是安全的普通文件";
+        err = sysclean::i18n::Text(L"策略文件不是安全的普通文件");
         return false;
     }
 
@@ -1545,7 +1546,7 @@ bool ProtectionPolicy::Load(std::wstring& err) {
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        err = L"无法打开策略文件";
+        err = sysclean::i18n::Text(L"无法打开策略文件");
         return false;
     }
 
@@ -1559,7 +1560,7 @@ bool ProtectionPolicy::Load(std::wstring& err) {
     LARGE_INTEGER fsize = {};
     if (!GetFileSizeEx(h, &fsize) || fsize.QuadPart <= 0 ||
         static_cast<uint64_t>(fsize.QuadPart) > kMaxPolicyFileBytes) {
-        err = L"策略文件大小异常或已损坏";
+        err = sysclean::i18n::Text(L"策略文件大小异常或已损坏");
         return false;
     }
 
@@ -1570,7 +1571,7 @@ bool ProtectionPolicy::Load(std::wstring& err) {
         DWORD chunk = static_cast<DWORD>(std::min<size_t>(bytes.size() - totalRead, 1u << 20));
         DWORD readNow = 0;
         if (!ReadFile(h, bytes.data() + totalRead, chunk, &readNow, nullptr) || readNow == 0) {
-            err = L"读取策略文件失败";
+            err = sysclean::i18n::Text(L"读取策略文件失败");
             return false;
         }
         totalRead += readNow;
@@ -1604,7 +1605,7 @@ bool ProtectionPolicy::Save(std::wstring& err) const {
     DWORD existingAttrs = GetFileAttributesW(ToLongPath(file).c_str());
     if (existingAttrs != INVALID_FILE_ATTRIBUTES) {
         if ((existingAttrs & FILE_ATTRIBUTE_DIRECTORY) || IsReparsePoint(existingAttrs)) {
-            err = L"目标策略文件不是安全的普通文件，已拒绝写入";
+            err = sysclean::i18n::Text(L"目标策略文件不是安全的普通文件，已拒绝写入");
             return false;
         }
     }
@@ -1624,7 +1625,7 @@ bool ProtectionPolicy::Save(std::wstring& err) const {
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        err = L"无法创建策略临时文件";
+        err = sysclean::i18n::Text(L"无法创建策略临时文件");
         return false;
     }
 
@@ -1646,20 +1647,20 @@ bool ProtectionPolicy::Save(std::wstring& err) const {
         DWORD chunk = static_cast<DWORD>(std::min<size_t>(utf8.size() - writtenTotal, 1u << 20));
         DWORD writtenNow = 0;
         if (!WriteFile(h, utf8.data() + writtenTotal, chunk, &writtenNow, nullptr) || writtenNow == 0) {
-            err = L"写入策略临时文件失败";
+            err = sysclean::i18n::Text(L"写入策略临时文件失败");
             return false;
         }
         writtenTotal += writtenNow;
     }
     if (!FlushFileBuffers(h)) {
-        err = L"刷新策略临时文件到磁盘失败";
+        err = sysclean::i18n::Text(L"刷新策略临时文件到磁盘失败");
         return false;
     }
     CloseHandle(guard.handle);
     guard.handle = INVALID_HANDLE_VALUE;
 
     if (!MoveFileExW(lpTmp.c_str(), ToLongPath(file).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        err = L"原子替换策略文件失败";
+        err = sysclean::i18n::Text(L"原子替换策略文件失败");
         return false;
     }
     committed = true;
@@ -1777,29 +1778,29 @@ bool ProtectionPolicy::ValidateRule(const CustomRule& rule, std::wstring& err) c
     err.clear();
     std::wstring trimmedName = Trim(rule.name);
     if (trimmedName.empty() || trimmedName.size() > kMaxNameLen || HasControlChars(rule.name)) {
-        err = L"规则名称不能为空且不能包含控制字符（最多 128 字符）";
+        err = sysclean::i18n::Text(L"规则名称不能为空且不能包含控制字符（最多 128 字符）");
         return false;
     }
     if (rule.days < 0 || rule.days > kMaxRuleDays) {
-        err = L"文件保留天数必须在 0 到 36500 之间";
+        err = sysclean::i18n::Text(L"文件保留天数必须在 0 到 36500 之间");
         return false;
     }
     if (rule.minBytes > kMaxRuleMinBytes) {
-        err = L"最小文件大小超出合理范围";
+        err = sysclean::i18n::Text(L"最小文件大小超出合理范围");
         return false;
     }
     if (rule.root.empty() || HasControlChars(rule.root)) {
-        err = L"规则根目录不能为空或包含控制字符";
+        err = sysclean::i18n::Text(L"规则根目录不能为空或包含控制字符");
         return false;
     }
     if (rule.root.find(L'*') != std::wstring::npos || rule.root.find(L'?') != std::wstring::npos) {
-        err = L"规则根目录不能包含通配符";
+        err = sysclean::i18n::Text(L"规则根目录不能包含通配符");
         return false;
     }
 
     NormalizedPath np = ParseAndNormalizePath(rule.root, L"", true, false);
     if (np.domain != PathDomain::Windows || np.isUnc || !IsFixedLocalPath(np.display)) {
-        err = L"自定义规则仅支持 Windows 固定本地磁盘路径";
+        err = sysclean::i18n::Text(L"自定义规则仅支持 Windows 固定本地磁盘路径");
         return false;
     }
 
@@ -1812,7 +1813,7 @@ bool ProtectionPolicy::ValidateRule(const CustomRule& rule, std::wstring& err) c
         return false;
     }
     if (foundReparse) {
-        err = L"规则根目录或其父目录包含重解析点/联接点，已拒绝";
+        err = sysclean::i18n::Text(L"规则根目录或其父目录包含重解析点/联接点，已拒绝");
         return false;
     }
 
@@ -1837,13 +1838,13 @@ std::vector<CleanItem> ProtectionPolicy::Preview(
         return results;
     }
     if (cancel.load(std::memory_order_relaxed)) {
-        err = L"预览扫描已取消";
+        err = sysclean::i18n::Text(L"预览扫描已取消");
         return results;
     }
 
     NormalizedPath rootNp = ParseAndNormalizePath(rule.root, L"", true, false);
     if (rootNp.domain != PathDomain::Windows || rootNp.isUnc || !IsFixedLocalPath(rootNp.display)) {
-        err = L"自定义规则根目录无效";
+        err = sysclean::i18n::Text(L"自定义规则根目录无效");
         return results;
     }
 
@@ -1852,17 +1853,17 @@ std::vector<CleanItem> ProtectionPolicy::Preview(
         return results;
     }
     if (foundReparse) {
-        err = L"规则根目录或其父目录包含重解析点，已中止预览";
+        err = sysclean::i18n::Text(L"规则根目录或其父目录包含重解析点，已中止预览");
         return results;
     }
 
     DWORD rootAttrs = GetFileAttributesW(ToLongPath(rootNp.display).c_str());
     if (rootAttrs == INVALID_FILE_ATTRIBUTES) {
-        err = L"规则根目录不存在或无法访问";
+        err = sysclean::i18n::Text(L"规则根目录不存在或无法访问");
         return results;
     }
     if (!(rootAttrs & FILE_ATTRIBUTE_DIRECTORY) || IsReparsePoint(rootAttrs) || IsCloudPlaceholder(rootAttrs)) {
-        err = L"规则根目录必须是本地普通目录";
+        err = sysclean::i18n::Text(L"规则根目录必须是本地普通目录");
         return results;
     }
 
@@ -1874,7 +1875,7 @@ std::vector<CleanItem> ProtectionPolicy::Preview(
     }
 
     const int64_t minAgeSeconds = static_cast<int64_t>(rule.days) * 86400LL;
-    const std::wstring ruleDetail = L"自定义规则：" + Trim(rule.name);
+    const std::wstring ruleDetail = sysclean::i18n::Text(L"自定义规则：") + Trim(rule.name);
 
     struct StackItem {
         std::wstring dir;
@@ -1886,7 +1887,7 @@ std::vector<CleanItem> ProtectionPolicy::Preview(
 
     while (!stack.empty()) {
         if (cancel.load(std::memory_order_relaxed)) {
-            err = L"预览扫描已取消";
+            err = sysclean::i18n::Text(L"预览扫描已取消");
             results.clear();
             return results;
         }
@@ -1899,7 +1900,7 @@ std::vector<CleanItem> ProtectionPolicy::Preview(
             search.c_str(), FindExInfoBasic, &wfd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
         if (!fg.valid()) {
             if (cur.depth == 0) {
-                err = L"无法枚举规则根目录";
+                err = sysclean::i18n::Text(L"无法枚举规则根目录");
                 results.clear();
                 return results;
             }
@@ -1908,7 +1909,7 @@ std::vector<CleanItem> ProtectionPolicy::Preview(
 
         do {
             if (cancel.load(std::memory_order_relaxed)) {
-                err = L"预览扫描已取消";
+                err = sysclean::i18n::Text(L"预览扫描已取消");
                 results.clear();
                 return results;
             }
@@ -1917,7 +1918,7 @@ std::vector<CleanItem> ProtectionPolicy::Preview(
                 continue;
             }
             if (++visited > kMaxPreviewVisited) {
-                err = L"预览扫描达到文件数量上限，结果已截断";
+                err = sysclean::i18n::Text(L"预览扫描达到文件数量上限，结果已截断");
                 break;
             }
             if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) {
@@ -1963,7 +1964,7 @@ std::vector<CleanItem> ProtectionPolicy::Preview(
             results.push_back(std::move(item));
 
             if (results.size() >= kMaxPreviewResults) {
-                err = L"预览扫描达到结果数量上限，结果已截断";
+                err = sysclean::i18n::Text(L"预览扫描达到结果数量上限，结果已截断");
                 break;
             }
         } while (FindNextFileW(fg, &wfd));
@@ -2106,6 +2107,12 @@ bool ContainsItemPath(const std::vector<CleanItem>& items, const std::wstring& p
 }
 
 } // namespace
+
+bool WithSyntheticPolicyForTest(const std::wstring& privateFixtureFile, const std::function<bool()>& test) {
+    if(privateFixtureFile.empty() || !test)return false;
+    ScopedStorageOverride fixture(privateFixtureFile);
+    return test();
+}
 
 bool TestPolicy(std::string& error) {
     error.clear();

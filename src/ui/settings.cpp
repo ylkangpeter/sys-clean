@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "ui/tool_window.hpp"
 #include "engine/policy.hpp"
 #include "engine/win_utils.hpp"
@@ -121,11 +122,11 @@ bool ContainsAny(std::wstring_view s, std::wstring_view chars) {
 
 std::wstring ProtectKindLabel(ProtectKind kind) {
     switch (kind) {
-        case ProtectKind::File: return L"文件";
-        case ProtectKind::Directory: return L"目录";
-        case ProtectKind::Extension: return L"扩展名";
+        case ProtectKind::File: return sysclean::i18n::Text(L"文件");
+        case ProtectKind::Directory: return sysclean::i18n::Text(L"目录");
+        case ProtectKind::Extension: return sysclean::i18n::Text(L"扩展名");
     }
-    return L"文件";
+    return sysclean::i18n::Text(L"文件");
 }
 
 bool IsDriveRoot(std::wstring_view p) {
@@ -148,20 +149,20 @@ bool ValidateAndNormalizeProtection(const ProtectionEntry& in, ProtectionEntry& 
     if (!out.distro.empty()) {
         if (out.distro.size() > 128 || HasControlChars(out.distro) ||
             ContainsAny(out.distro, L"\\/*?:\"<>|")) {
-            err = L"WSL 发行版名称包含非法字符或过长。";
+            err = sysclean::i18n::Text(L"WSL 发行版名称包含非法字符或过长。");
             return false;
         }
     }
 
     if (out.path.empty()) {
         err = (out.kind == ProtectKind::Extension)
-                  ? L"请输入要保护的文件扩展名（例如 .log 或 log）。"
-                  : L"请输入要保护的绝对路径。";
+                  ? sysclean::i18n::Text(L"请输入要保护的文件扩展名（例如 .log 或 log）。")
+                  : sysclean::i18n::Text(L"请输入要保护的绝对路径。");
         return false;
     }
 
     if (HasControlChars(out.path)) {
-        err = L"输入内容包含不可见控制字符。";
+        err = sysclean::i18n::Text(L"输入内容包含不可见控制字符。");
         return false;
     }
 
@@ -171,7 +172,7 @@ bool ValidateAndNormalizeProtection(const ProtectionEntry& in, ProtectionEntry& 
         if (ext.size() < 2 || ext.back() == L'.' ||
             ext.find(L"..") != std::wstring::npos ||
             ContainsAny(ext, L"\\/*?:\"<>| \t")) {
-            err = L"扩展名格式无效：不能包含路径分隔符、通配符或空白字符。";
+            err = sysclean::i18n::Text(L"扩展名格式无效：不能包含路径分隔符、通配符或空白字符。");
             return false;
         }
         out.path = ext;
@@ -179,18 +180,18 @@ bool ValidateAndNormalizeProtection(const ProtectionEntry& in, ProtectionEntry& 
     }
 
     if (ContainsAny(out.path, L"*?\"<>|")) {
-        err = L"保护路径不能包含通配符或非法字符（* ? \" < > |）。";
+        err = sysclean::i18n::Text(L"保护路径不能包含通配符或非法字符（* ? \" < > |）。");
         return false;
     }
 
     // POSIX path allowed only when a WSL distro is specified
     if (out.path[0] == L'/') {
         if (out.distro.empty()) {
-            err = L"使用 Linux 绝对路径（/ 开头）时必须填写对应的 WSL 发行版名称。";
+            err = sysclean::i18n::Text(L"使用 Linux 绝对路径（/ 开头）时必须填写对应的 WSL 发行版名称。");
             return false;
         }
         if (out.path.find(L'\\') != std::wstring::npos) {
-            err = L"WSL Linux 路径不能包含反斜杠。";
+            err = sysclean::i18n::Text(L"WSL Linux 路径不能包含反斜杠。");
             return false;
         }
         while (out.path.size() > 1 && out.path.back() == L'/') {
@@ -207,13 +208,13 @@ bool ValidateAndNormalizeProtection(const ProtectionEntry& in, ProtectionEntry& 
     // Ensure colon only appears as drive specifier at index 1
     for (size_t i = 0; i < norm.size(); ++i) {
         if (norm[i] == L':' && !(i == 1 && std::iswalpha(norm[0]))) {
-            err = L"路径中包含非法冒号位置。";
+            err = sysclean::i18n::Text(L"路径中包含非法冒号位置。");
             return false;
         }
     }
 
     if (!IsWindowsDriveAbsPath(norm) && !IsUncPath(norm)) {
-        err = L"请输入有效的绝对路径（例如 C:\\Folder\\File 或 \\\\server\\share）。";
+        err = sysclean::i18n::Text(L"请输入有效的绝对路径（例如 C:\\Folder\\File 或 \\\\server\\share）。");
         return false;
     }
 
@@ -222,7 +223,7 @@ bool ValidateAndNormalizeProtection(const ProtectionEntry& in, ProtectionEntry& 
     }
 
     if (out.kind == ProtectKind::File && IsDriveRoot(norm)) {
-        err = L"磁盘根目录不能作为文件保护项，请选择“目录”类型。";
+        err = sysclean::i18n::Text(L"磁盘根目录不能作为文件保护项，请选择“目录”类型。");
         return false;
     }
 
@@ -255,25 +256,25 @@ bool MatchesProtectionFilter(const ProtectionEntry& e, std::wstring_view queryLo
     if (ToLower(e.path).find(queryLower) != std::wstring::npos) return true;
     if (ToLower(e.distro).find(queryLower) != std::wstring::npos) return true;
     if (ToLower(ProtectKindLabel(e.kind)).find(queryLower) != std::wstring::npos) return true;
-    std::wstring state = e.enabled ? L"已启用" : L"已停用";
+    std::wstring state = e.enabled ? sysclean::i18n::Text(L"已启用") : sysclean::i18n::Text(L"已停用");
     return state.find(queryLower) != std::wstring::npos;
 }
 
 bool ParseRuleDays(const std::wstring& raw, int& outDays, std::wstring& err) {
     std::wstring s = Trim(raw);
     if (s.empty()) {
-        err = L"天数不能为空（请输入 0 至 36500 的整数）。";
+        err = sysclean::i18n::Text(L"天数不能为空（请输入 0 至 36500 的整数）。");
         return false;
     }
     uint64_t val = 0;
     for (wchar_t ch : s) {
         if (ch < L'0' || ch > L'9') {
-            err = L"天数必须是有效的非负整数。";
+            err = sysclean::i18n::Text(L"天数必须是有效的非负整数。");
             return false;
         }
         val = val * 10 + static_cast<uint64_t>(ch - L'0');
         if (val > static_cast<uint64_t>(kMaxRuleDays)) {
-            err = L"天数超出允许范围（0 至 36500）。";
+            err = sysclean::i18n::Text(L"天数超出允许范围（0 至 36500）。");
             return false;
         }
     }
@@ -294,14 +295,14 @@ bool ParseRuleSize(const std::wstring& raw, uint64_t& outBytes, std::wstring& er
     while (i < s.size() && s[i] >= L'0' && s[i] <= L'9') {
         uint64_t digit = static_cast<uint64_t>(s[i] - L'0');
         if (num > (kMaxU64 - digit) / 10) {
-            err = L"最小文件大小数值过大，超出范围。";
+            err = sysclean::i18n::Text(L"最小文件大小数值过大，超出范围。");
             return false;
         }
         num = num * 10 + digit;
         ++i;
     }
     if (i == 0) {
-        err = L"最小文件大小格式无效（示例：0、1024、512KB、10MB、1GB）。";
+        err = sysclean::i18n::Text(L"最小文件大小格式无效（示例：0、1024、512KB、10MB、1GB）。");
         return false;
     }
 
@@ -318,12 +319,12 @@ bool ParseRuleSize(const std::wstring& raw, uint64_t& outBytes, std::wstring& er
     } else if (unit == L"t" || unit == L"tb" || unit == L"tib") {
         mult = 1024ULL * 1024ULL * 1024ULL * 1024ULL;
     } else {
-        err = L"不支持的大小单位（支持 B / KB / MB / GB / TB）。";
+        err = sysclean::i18n::Text(L"不支持的大小单位（支持 B / KB / MB / GB / TB）。");
         return false;
     }
 
     if (mult > 1 && num > kMaxU64 / mult) {
-        err = L"最小文件大小换算为字节后超出范围。";
+        err = sysclean::i18n::Text(L"最小文件大小换算为字节后超出范围。");
         return false;
     }
     outBytes = num * mult;
@@ -331,8 +332,8 @@ bool ParseRuleSize(const std::wstring& raw, uint64_t& outBytes, std::wstring& er
 }
 
 std::wstring FormatRuleConditions(const CustomRule& r) {
-    return L">=" + std::to_wstring(r.days) + L"天 · >=" + FormatBytes(r.minBytes) +
-           (r.recursive ? L" · 递归" : L" · 仅当层");
+    return L">=" + std::to_wstring(r.days) + sysclean::i18n::Text(L"天 · >=") + FormatBytes(r.minBytes) +
+           (r.recursive ? sysclean::i18n::Text(L" · 递归") : sysclean::i18n::Text(L" · 仅当层"));
 }
 
 std::wstring RuleMatchFingerprint(const CustomRule& r) {
@@ -350,17 +351,17 @@ std::wstring RuleMatchFingerprint(const CustomRule& r) {
 
 bool ValidateRuleFields(const CustomRule& r, std::wstring& err) {
     if (Trim(r.name).empty()) {
-        err = L"规则名称不能为空。";
+        err = sysclean::i18n::Text(L"规则名称不能为空。");
         return false;
     }
     if (HasControlChars(r.name) || HasControlChars(r.root) ||
         HasControlChars(r.include) || HasControlChars(r.exclude)) {
-        err = L"规则字段包含非法控制字符。";
+        err = sysclean::i18n::Text(L"规则字段包含非法控制字符。");
         return false;
     }
     std::wstring root = Trim(StripQuotes(Trim(r.root)));
     if (root.empty()) {
-        err = L"规则根目录不能为空。";
+        err = sysclean::i18n::Text(L"规则根目录不能为空。");
         return false;
     }
     std::wstring norm = NormalizeSlashes(root);
@@ -368,11 +369,11 @@ bool ValidateRuleFields(const CustomRule& r, std::wstring& err) {
         norm.push_back(L'\\');
     }
     if (!IsWindowsDriveAbsPath(norm) && !IsUncPath(norm)) {
-        err = L"规则根目录必须是有效的 Windows 绝对路径。";
+        err = sysclean::i18n::Text(L"规则根目录必须是有效的 Windows 绝对路径。");
         return false;
     }
     if (r.days < 0 || r.days > kMaxRuleDays) {
-        err = L"天数必须在 0 至 36500 之间。";
+        err = sysclean::i18n::Text(L"天数必须在 0 至 36500 之间。");
         return false;
     }
     return true;
@@ -473,31 +474,31 @@ bool VerifyIdentityMatchesAndConstraints(const FileIdentity& expected,
                                          int64_t currentAgeSeconds,
                                          std::wstring& outReason) {
     if (!expected.valid || !current.valid) {
-        outReason = L"缺少有效文件身份快照";
+        outReason = sysclean::i18n::Text(L"缺少有效文件身份快照");
         return false;
     }
     if (expected.volumeSerial != current.volumeSerial ||
         expected.fileIndexHigh != current.fileIndexHigh ||
         expected.fileIndexLow != current.fileIndexLow) {
-        outReason = L"文件已被替换或移动（身份不一致）";
+        outReason = sysclean::i18n::Text(L"文件已被替换或移动（身份不一致）");
         return false;
     }
     if (expected.sizeBytes != current.sizeBytes) {
-        outReason = L"文件大小已变化";
+        outReason = sysclean::i18n::Text(L"文件大小已变化");
         return false;
     }
     if (expected.lastWriteLow != current.lastWriteLow ||
         expected.lastWriteHigh != current.lastWriteHigh) {
-        outReason = L"文件修改时间已变化";
+        outReason = sysclean::i18n::Text(L"文件修改时间已变化");
         return false;
     }
     if (current.sizeBytes < rule.minBytes) {
-        outReason = L"不再满足最小文件大小要求";
+        outReason = sysclean::i18n::Text(L"不再满足最小文件大小要求");
         return false;
     }
     int64_t minAgeSec = static_cast<int64_t>(rule.days) * 86400LL;
     if (currentAgeSeconds < minAgeSec) {
-        outReason = L"不再满足最小天数要求";
+        outReason = sysclean::i18n::Text(L"不再满足最小天数要求");
         return false;
     }
     return true;
@@ -520,7 +521,7 @@ bool CaptureFileIdentity(const std::wstring& path,
         FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        outReason = L"文件不存在或无法读取属性";
+        outReason = sysclean::i18n::Text(L"文件不存在或无法读取属性");
         return false;
     }
 
@@ -528,19 +529,19 @@ bool CaptureFileIdentity(const std::wstring& path,
     BOOL ok = GetFileInformationByHandle(h, &info);
     CloseHandle(h);
     if (!ok) {
-        outReason = L"无法获取文件身份信息";
+        outReason = sysclean::i18n::Text(L"无法获取文件身份信息");
         return false;
     }
     if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-        outReason = L"目标是目录而非单个文件";
+        outReason = sysclean::i18n::Text(L"目标是目录而非单个文件");
         return false;
     }
     if (IsReparsePoint(info.dwFileAttributes)) {
-        outReason = L"重解析点/符号链接已安全跳过";
+        outReason = sysclean::i18n::Text(L"重解析点/符号链接已安全跳过");
         return false;
     }
     if (IsCloudPlaceholder(info.dwFileAttributes)) {
-        outReason = L"云端占位文件已安全跳过";
+        outReason = sysclean::i18n::Text(L"云端占位文件已安全跳过");
         return false;
     }
 
@@ -577,11 +578,11 @@ std::wstring BrowseSingleFile(HWND owner) {
 
 std::wstring FormatPreviewSummaryText(const PreviewSummary& s, bool hasPreview) {
     if (!hasPreview) {
-        return L"尚未预览：请编辑或选择规则后点击「预览匹配文件」。";
+        return sysclean::i18n::Text(L"尚未预览：请编辑或选择规则后点击「预览匹配文件」。");
     }
-    return L"共 " + FormatCount(s.totalCount) + L" 项 · 可清理 " + FormatCount(s.eligibleCount) +
-           L" 项（" + FormatBytes(s.eligibleBytes) + L"）· 安全跳过 " + FormatCount(s.skippedCount) +
-           L" 项 · 已勾选 " + FormatCount(s.checkedCount) + L" 项（" + FormatBytes(s.checkedBytes) + L"）";
+    return sysclean::i18n::Text(L"共 ") + FormatCount(s.totalCount) + sysclean::i18n::Text(L" 项 · 可清理 ") + FormatCount(s.eligibleCount) +
+           sysclean::i18n::Text(L" 项（") + FormatBytes(s.eligibleBytes) + sysclean::i18n::Text(L"）· 安全跳过 ") + FormatCount(s.skippedCount) +
+           sysclean::i18n::Text(L" 项 · 已勾选 ") + FormatCount(s.checkedCount) + sysclean::i18n::Text(L" 项（") + FormatBytes(s.checkedBytes) + L"）";
 }
 
 // ---------------------------------------------------------------------------
@@ -604,103 +605,103 @@ public:
         }
 
         // Top mode switch bar
-        button(kBtnTabProtect, L"白名单（保护项）", 16, 12, 168, 30);
-        button(kBtnTabRules, L"自定义清理规则", 192, 12, 168, 30);
+        button(kBtnTabProtect, sysclean::i18n::Text(L"白名单（保护项）"), 16, 12, 168, 30);
+        button(kBtnTabRules, sysclean::i18n::Text(L"自定义清理规则"), 192, 12, 168, 30);
         label(kLblModeHint, L"", 376, 17, 580, 22);
 
         // --- View 1: 白名单 ---
-        label(kLblSearch, L"搜索：", 16, 58, 48, 22);
+        label(kLblSearch, sysclean::i18n::Text(L"搜索："), 16, 58, 48, 22);
         edit(kEdtSearch, L"", 66, 54, 280, 26);
-        label(kLblProtectCount, L"共 0 项", 360, 58, 300, 22);
-        button(kBtnProtectNew, L"新建", 676, 52, 84, 28);
-        button(kBtnProtectToggle, L"启用/停用", 768, 52, 96, 28);
-        button(kBtnProtectDelete, L"删除", 872, 52, 84, 28);
+        label(kLblProtectCount, sysclean::i18n::Text(L"共 0 项"), 360, 58, 300, 22);
+        button(kBtnProtectNew, sysclean::i18n::Text(L"新建"), 676, 52, 84, 28);
+        button(kBtnProtectToggle, sysclean::i18n::Text(L"启用/停用"), 768, 52, 96, 28);
+        button(kBtnProtectDelete, sysclean::i18n::Text(L"删除"), 872, 52, 84, 28);
 
         list(kListProtect, 16, 90, 940, 310, {
-            {L"状态", 80},
-            {L"类型", 90},
-            {L"路径 / 扩展名", 540},
-            {L"WSL 发行版", 200}
+            {sysclean::i18n::Text(L"状态"), 80},
+            {sysclean::i18n::Text(L"类型"), 90},
+            {sysclean::i18n::Text(L"路径 / 扩展名"), 540},
+            {sysclean::i18n::Text(L"WSL 发行版"), 200}
         }, false);
 
-        label(kLblProtectEditorTitle, L"新增保护项", 16, 414, 420, 22);
-        label(kLblKind, L"保护类型：", 16, 448, 76, 22);
+        label(kLblProtectEditorTitle, sysclean::i18n::Text(L"新增保护项"), 16, 414, 420, 22);
+        label(kLblKind, sysclean::i18n::Text(L"保护类型："), 16, 448, 76, 22);
         HWND cmb = add(kCmbKind, L"COMBOBOX", L"", 96, 444, 140, 120, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-        SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"文件"));
-        SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"目录"));
-        SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"扩展名"));
+        SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"文件")));
+        SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"目录")));
+        SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"扩展名")));
         SendMessageW(cmb, CB_SETCURSEL, 0, 0);
 
-        label(kLblDistro, L"WSL 发行版（可选）：", 258, 448, 128, 22);
+        label(kLblDistro, sysclean::i18n::Text(L"WSL 发行版（可选）："), 258, 448, 128, 22);
         edit(kEdtDistro, L"", 388, 444, 200, 26);
-        add(kChkProtectEnabled, L"BUTTON", L"启用此保护", 612, 446, 130, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
+        add(kChkProtectEnabled, L"BUTTON", sysclean::i18n::Text(L"启用此保护"), 612, 446, 130, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
         SendMessageW(ctl(kChkProtectEnabled), BM_SETCHECK, BST_CHECKED, 0);
 
-        label(kLblPath, L"路径/后缀：", 16, 488, 76, 22);
+        label(kLblPath, sysclean::i18n::Text(L"路径/后缀："), 16, 488, 76, 22);
         edit(kEdtPath, L"", 96, 484, 656, 26);
-        button(kBtnBrowseFile, L"浏览文件", 762, 482, 92, 30);
-        button(kBtnBrowseDir, L"浏览目录", 862, 482, 94, 30);
+        button(kBtnBrowseFile, sysclean::i18n::Text(L"浏览文件"), 762, 482, 92, 30);
+        button(kBtnBrowseDir, sysclean::i18n::Text(L"浏览目录"), 862, 482, 94, 30);
 
-        label(kLblProtectTip, L"提示：文件/目录需为绝对路径（WSL 项可填 / 开头路径）；扩展名示例：.log 或 log。", 96, 524, 650, 22);
-        button(kBtnProtectSave, L"保存保护项", 762, 520, 194, 32);
+        label(kLblProtectTip, sysclean::i18n::Text(L"提示：文件/目录需为绝对路径（WSL 项可填 / 开头路径）；扩展名示例：.log 或 log。"), 96, 524, 650, 22);
+        button(kBtnProtectSave, sysclean::i18n::Text(L"保存保护项"), 762, 520, 194, 32);
         label(kLblProtectMsg, L"", 16, 558, 940, 24);
 
         // --- View 2: 自定义规则 ---
-        label(kLblRuleCount, L"共 0 条规则（不会自动运行）", 16, 57, 460, 22);
-        button(kBtnRuleNew, L"新建", 512, 52, 80, 28);
-        button(kBtnRuleDup, L"复制", 600, 52, 80, 28);
-        button(kBtnRuleToggle, L"启用/停用", 688, 52, 96, 28);
-        button(kBtnRuleDelete, L"删除", 792, 52, 76, 28);
-        button(kBtnRuleReload, L"重载", 876, 52, 80, 28);
+        label(kLblRuleCount, sysclean::i18n::Text(L"共 0 条规则（不会自动运行）"), 16, 57, 460, 22);
+        button(kBtnRuleNew, sysclean::i18n::Text(L"新建"), 512, 52, 80, 28);
+        button(kBtnRuleDup, sysclean::i18n::Text(L"复制"), 600, 52, 80, 28);
+        button(kBtnRuleToggle, sysclean::i18n::Text(L"启用/停用"), 688, 52, 96, 28);
+        button(kBtnRuleDelete, sysclean::i18n::Text(L"删除"), 792, 52, 76, 28);
+        button(kBtnRuleReload, sysclean::i18n::Text(L"重载"), 876, 52, 80, 28);
 
         list(kListRules, 16, 88, 940, 132, {
-            {L"状态", 68},
-            {L"规则名称", 175},
-            {L"根目录", 320},
-            {L"包含", 115},
-            {L"排除", 95},
-            {L"条件", 145}
+            {sysclean::i18n::Text(L"状态"), 68},
+            {sysclean::i18n::Text(L"规则名称"), 175},
+            {sysclean::i18n::Text(L"根目录"), 320},
+            {sysclean::i18n::Text(L"包含"), 115},
+            {sysclean::i18n::Text(L"排除"), 95},
+            {sysclean::i18n::Text(L"条件"), 145}
         }, false);
 
-        label(kLblRuleName, L"规则名称：", 16, 234, 68, 22);
+        label(kLblRuleName, sysclean::i18n::Text(L"规则名称："), 16, 234, 68, 22);
         edit(kEdtRuleName, L"", 88, 230, 230, 26);
-        label(kLblRuleRoot, L"根目录：", 332, 234, 56, 22);
+        label(kLblRuleRoot, sysclean::i18n::Text(L"根目录："), 332, 234, 56, 22);
         edit(kEdtRuleRoot, L"", 392, 230, 464, 26);
-        button(kBtnRuleBrowse, L"浏览目录", 864, 228, 92, 28);
+        button(kBtnRuleBrowse, sysclean::i18n::Text(L"浏览目录"), 864, 228, 92, 28);
 
-        label(kLblRuleInc, L"包含通配：", 16, 270, 68, 22);
+        label(kLblRuleInc, sysclean::i18n::Text(L"包含通配："), 16, 270, 68, 22);
         edit(kEdtRuleInc, L"*", 88, 266, 230, 26);
-        label(kLblRuleExc, L"排除通配：", 332, 270, 68, 22);
+        label(kLblRuleExc, sysclean::i18n::Text(L"排除通配："), 332, 270, 68, 22);
         edit(kEdtRuleExc, L"", 404, 266, 230, 26);
-        label(kLblRuleDays, L"天数>=", 648, 270, 56, 22);
+        label(kLblRuleDays, sysclean::i18n::Text(L"天数>="), 648, 270, 56, 22);
         edit(kEdtRuleDays, L"30", 706, 266, 56, 26);
-        label(kLblRuleMin, L"大小>=", 774, 270, 56, 22);
+        label(kLblRuleMin, sysclean::i18n::Text(L"大小>="), 774, 270, 56, 22);
         edit(kEdtRuleMin, L"0", 834, 266, 122, 26);
 
-        add(kChkRuleRecursive, L"BUTTON", L"递归子目录", 16, 304, 120, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
+        add(kChkRuleRecursive, L"BUTTON", sysclean::i18n::Text(L"递归子目录"), 16, 304, 120, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
         SendMessageW(ctl(kChkRuleRecursive), BM_SETCHECK, BST_CHECKED, 0);
-        add(kChkRuleEnabled, L"BUTTON", L"启用规则", 144, 304, 100, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
+        add(kChkRuleEnabled, L"BUTTON", sysclean::i18n::Text(L"启用规则"), 144, 304, 100, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
         SendMessageW(ctl(kChkRuleEnabled), BM_SETCHECK, BST_CHECKED, 0);
-        label(kLblRuleHint, L"修改匹配条件后须重新预览方可保存。", 252, 305, 320, 22);
-        button(kBtnRulePreview, L"预览匹配文件", 582, 300, 118, 30);
-        button(kBtnRuleCancel, L"取消", 708, 300, 76, 30);
-        button(kBtnRuleSave, L"保存规则（需预览）", 792, 300, 164, 30);
+        label(kLblRuleHint, sysclean::i18n::Text(L"修改匹配条件后须重新预览方可保存。"), 252, 305, 320, 22);
+        button(kBtnRulePreview, sysclean::i18n::Text(L"预览匹配文件"), 582, 300, 118, 30);
+        button(kBtnRuleCancel, sysclean::i18n::Text(L"取消"), 708, 300, 76, 30);
+        button(kBtnRuleSave, sysclean::i18n::Text(L"保存规则（需预览）"), 792, 300, 164, 30);
 
         label(kLblPreviewSummary, FormatPreviewSummaryText({}, false), 16, 346, 640, 22);
-        button(kBtnPrevClear, L"清空勾选", 666, 340, 88, 28);
-        button(kBtnPrevExec, L"移入回收站（已选 0）", 762, 340, 194, 28);
+        button(kBtnPrevClear, sysclean::i18n::Text(L"清空勾选"), 666, 340, 88, 28);
+        button(kBtnPrevExec, sysclean::i18n::Text(L"移入回收站（已选 0）"), 762, 340, 194, 28);
 
         list(kListPreview, 16, 376, 940, 208, {
-            {L"文件路径", 430},
-            {L"状态", 88},
-            {L"大小", 88},
-            {L"修改时间", 138},
-            {L"校验 / 跳过原因", 172}
+            {sysclean::i18n::Text(L"文件路径"), 430},
+            {sysclean::i18n::Text(L"状态"), 88},
+            {sysclean::i18n::Text(L"大小"), 88},
+            {sysclean::i18n::Text(L"修改时间"), 138},
+            {sysclean::i18n::Text(L"校验 / 跳过原因"), 172}
         }, true);
 
         // --- Footer ---
-        label(kLblStatus, L"就绪。", 16, 600, 836, 24);
-        button(kBtnClose, L"关闭", 864, 596, 92, 30);
+        label(kLblStatus, sysclean::i18n::Text(L"就绪。"), 16, 600, 836, 24);
+        button(kBtnClose, sysclean::i18n::Text(L"关闭"), 864, 596, 92, 30);
 
         EnableWindow(ctl(kBtnRuleCancel), FALSE);
         EnableWindow(ctl(kBtnRuleSave), FALSE);
@@ -710,7 +711,7 @@ public:
         if (!smoke_) {
             LoadPolicy(false);
         } else {
-            set(kLblStatus, L"烟雾检查模式：已跳过磁盘读写、预览扫描与清理操作。");
+            set(kLblStatus, sysclean::i18n::Text(L"烟雾检查模式：已跳过磁盘读写、预览扫描与清理操作。"));
         }
 
         RefreshProtectList();
@@ -753,7 +754,7 @@ public:
             case kBtnClose:
                 if (busy()) {
                     cancel.store(true);
-                    set(kLblStatus, L"正在取消后台任务，请稍候...");
+                    set(kLblStatus, sysclean::i18n::Text(L"正在取消后台任务，请稍候..."));
                     return;
                 }
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -823,13 +824,13 @@ public:
             case kBtnRuleReload:
                 if (busy()) return;
                 if (smoke_) {
-                    set(kLblStatus, L"烟雾检查模式：已跳过重载。");
+                    set(kLblStatus, sysclean::i18n::Text(L"烟雾检查模式：已跳过重载。"));
                     return;
                 }
                 LoadPolicy(true);
                 RefreshProtectList();
                 RefreshRuleList();
-                InvalidatePreview(L"已重新加载策略配置，请重新预览匹配文件。");
+                InvalidatePreview(sysclean::i18n::Text(L"已重新加载策略配置，请重新预览匹配文件。"));
                 return;
             case kBtnRuleBrowse: {
                 if (busy()) return;
@@ -857,7 +858,7 @@ public:
             case kBtnRuleCancel:
                 if (busy()) {
                     cancel.store(true);
-                    set(kLblStatus, L"正在取消后台操作...");
+                    set(kLblStatus, sysclean::i18n::Text(L"正在取消后台操作..."));
                 }
                 return;
             case kBtnRuleSave:
@@ -911,7 +912,7 @@ public:
                     ScopedFlag guard(updatingUi_);
                     ListView_SetCheckState(ctl(kListPreview), lvn->iItem, FALSE);
                     previewRows_[idx].checked = false;
-                    set(kLblStatus, L"该项不可勾选：" + previewRows_[idx].skipReason);
+                    set(kLblStatus, sysclean::i18n::Text(L"该项不可勾选：") + previewRows_[idx].skipReason);
                 } else {
                     previewRows_[idx].checked = wantChecked;
                 }
@@ -969,9 +970,9 @@ private:
         for (int id = kLblRuleCount; id <= kListPreview; ++id) vis(ctl(id), !showProtect);
 
         if (showProtect) {
-            set(kLblModeHint, L"当前视图：白名单（阻止自动/手动清理命中受保护的文件、目录与扩展名）");
+            set(kLblModeHint, sysclean::i18n::Text(L"当前视图：白名单（阻止自动/手动清理命中受保护的文件、目录与扩展名）"));
         } else {
-            set(kLblModeHint, L"当前视图：自定义规则（不会自动执行，修改条件后必须预览方可保存）");
+            set(kLblModeHint, sysclean::i18n::Text(L"当前视图：自定义规则（不会自动执行，修改条件后必须预览方可保存）"));
         }
         UpdateBusyState(busy());
     }
@@ -1002,9 +1003,9 @@ private:
         ProtectionPolicy loaded;
         if (loaded.Load(err)) {
             policy_ = std::move(loaded);
-            if (showMsg) set(kLblStatus, L"已重新加载策略配置。");
+            if (showMsg) set(kLblStatus, sysclean::i18n::Text(L"已重新加载策略配置。"));
         } else {
-            if (err.empty()) err = L"未能加载策略配置，已使用当前空策略。";
+            if (err.empty()) err = sysclean::i18n::Text(L"未能加载策略配置，已使用当前空策略。");
             set(kLblStatus, err);
             if (showMsg && !smoke_) info(err);
         }
@@ -1012,7 +1013,7 @@ private:
 
     bool SavePolicyWithMessage(std::wstring& err) {
         if (smoke_) {
-            err = L"烟雾检查模式：已跳过保存。";
+            err = sysclean::i18n::Text(L"烟雾检查模式：已跳过保存。");
             return false;
         }
         return policy_.Save(err);
@@ -1035,17 +1036,17 @@ private:
             if (!MatchesProtectionFilter(e, queryLower)) continue;
             filteredProtectIdx_.push_back(i);
             row(kListProtect, {
-                e.enabled ? L"已启用" : L"已停用",
+                e.enabled ? sysclean::i18n::Text(L"已启用") : sysclean::i18n::Text(L"已停用"),
                 ProtectKindLabel(e.kind),
                 e.path,
-                e.distro.empty() ? L"Windows / 全局" : e.distro
+                e.distro.empty() ? sysclean::i18n::Text(L"Windows / 全局") : e.distro
             });
         }
 
         set(kLblProtectCount,
-            L"显示 " + FormatCount(filteredProtectIdx_.size()) + L" / " +
-            FormatCount(policy_.entries.size()) + L" 项（已启用 " +
-            FormatCount(enabledTotal) + L" 项）");
+            sysclean::i18n::Text(L"显示 ") + FormatCount(filteredProtectIdx_.size()) + L" / " +
+            FormatCount(policy_.entries.size()) + sysclean::i18n::Text(L" 项（已启用 ") +
+            FormatCount(enabledTotal) + sysclean::i18n::Text(L" 项）"));
     }
 
     void UpdateProtectKindControls() {
@@ -1058,7 +1059,7 @@ private:
     void ResetProtectEditor() {
         ScopedFlag guard(updatingUi_);
         editingProtectIdx_ = -1;
-        set(kLblProtectEditorTitle, L"新增保护项");
+        set(kLblProtectEditorTitle, sysclean::i18n::Text(L"新增保护项"));
         SendMessageW(ctl(kCmbKind), CB_SETCURSEL, 0, 0);
         set(kEdtPath, L"");
         set(kEdtDistro, L"");
@@ -1072,7 +1073,7 @@ private:
         ScopedFlag guard(updatingUi_);
         const auto& e = policy_.entries[idx];
         editingProtectIdx_ = static_cast<int>(idx);
-        set(kLblProtectEditorTitle, L"编辑保护项 #" + std::to_wstring(idx + 1));
+        set(kLblProtectEditorTitle, sysclean::i18n::Text(L"编辑保护项 #") + std::to_wstring(idx + 1));
         int kindSel = 0;
         if (e.kind == ProtectKind::Directory) kindSel = 1;
         else if (e.kind == ProtectKind::Extension) kindSel = 2;
@@ -1097,19 +1098,19 @@ private:
         ProtectionEntry normalized;
         std::wstring err;
         if (!ValidateAndNormalizeProtection(raw, normalized, err)) {
-            set(kLblProtectMsg, L"校验失败：" + err);
+            set(kLblProtectMsg, sysclean::i18n::Text(L"校验失败：") + err);
             set(kLblStatus, err);
             return;
         }
         if (HasDuplicateProtection(policy_.entries, normalized, editingProtectIdx_)) {
-            err = L"已存在相同的保护项（类型、路径/扩展名与 WSL 发行版重复）。";
-            set(kLblProtectMsg, L"校验失败：" + err);
+            err = sysclean::i18n::Text(L"已存在相同的保护项（类型、路径/扩展名与 WSL 发行版重复）。");
+            set(kLblProtectMsg, sysclean::i18n::Text(L"校验失败：") + err);
             set(kLblStatus, err);
             return;
         }
 
         if (smoke_) {
-            set(kLblProtectMsg, L"校验通过（烟雾模式未写入磁盘）。");
+            set(kLblProtectMsg, sysclean::i18n::Text(L"校验通过（烟雾模式未写入磁盘）。"));
             return;
         }
 
@@ -1125,15 +1126,15 @@ private:
         if (!SavePolicyWithMessage(err)) {
             if (isEdit) policy_.entries[static_cast<size_t>(editingProtectIdx_)] = backup;
             else policy_.entries.pop_back();
-            set(kLblProtectMsg, L"保存失败：" + err);
-            set(kLblStatus, L"保存保护项失败：" + err);
-            info(L"保存保护项失败：\n" + err);
+            set(kLblProtectMsg, sysclean::i18n::Text(L"保存失败：") + err);
+            set(kLblStatus, sysclean::i18n::Text(L"保存保护项失败：") + err);
+            info(sysclean::i18n::Text(L"保存保护项失败：\n") + err);
             return;
         }
 
         RefreshProtectList();
-        set(kLblProtectMsg, isEdit ? L"已更新并保存保护项。" : L"已添加并保存新保护项。");
-        set(kLblStatus, isEdit ? L"保护项已保存。" : L"已新增保护项。");
+        set(kLblProtectMsg, isEdit ? sysclean::i18n::Text(L"已更新并保存保护项。") : sysclean::i18n::Text(L"已添加并保存新保护项。"));
+        set(kLblStatus, isEdit ? sysclean::i18n::Text(L"保护项已保存。") : sysclean::i18n::Text(L"已新增保护项。"));
         if (!isEdit) ResetProtectEditor();
     }
 
@@ -1146,11 +1147,11 @@ private:
     void ToggleSelectedProtection() {
         int idx = SelectedProtectPolicyIndex();
         if (idx < 0) {
-            set(kLblProtectMsg, L"请先在列表中选择一项保护记录。");
+            set(kLblProtectMsg, sysclean::i18n::Text(L"请先在列表中选择一项保护记录。"));
             return;
         }
         if (smoke_) {
-            set(kLblProtectMsg, L"烟雾检查模式：已跳过切换保存。");
+            set(kLblProtectMsg, sysclean::i18n::Text(L"烟雾检查模式：已跳过切换保存。"));
             return;
         }
         auto& entry = policy_.entries[static_cast<size_t>(idx)];
@@ -1158,42 +1159,42 @@ private:
         std::wstring err;
         if (!SavePolicyWithMessage(err)) {
             entry.enabled = !entry.enabled;
-            set(kLblProtectMsg, L"保存失败：" + err);
-            info(L"切换保护项状态失败：\n" + err);
+            set(kLblProtectMsg, sysclean::i18n::Text(L"保存失败：") + err);
+            info(sysclean::i18n::Text(L"切换保护项状态失败：\n") + err);
             return;
         }
         RefreshProtectList();
         if (editingProtectIdx_ == idx) LoadProtectEditor(static_cast<size_t>(idx));
-        set(kLblProtectMsg, entry.enabled ? L"已启用选中保护项。" : L"已停用选中保护项。");
+        set(kLblProtectMsg, entry.enabled ? sysclean::i18n::Text(L"已启用选中保护项。") : sysclean::i18n::Text(L"已停用选中保护项。"));
     }
 
     void DeleteSelectedProtection() {
         int idx = SelectedProtectPolicyIndex();
         if (idx < 0) {
-            set(kLblProtectMsg, L"请先在列表中选择要删除的保护项。");
+            set(kLblProtectMsg, sysclean::i18n::Text(L"请先在列表中选择要删除的保护项。"));
             return;
         }
         if (smoke_) {
-            set(kLblProtectMsg, L"烟雾检查模式：已跳过删除。");
+            set(kLblProtectMsg, sysclean::i18n::Text(L"烟雾检查模式：已跳过删除。"));
             return;
         }
         const auto target = policy_.entries[static_cast<size_t>(idx)];
-        if (!confirm(L"确认删除以下保护项吗？\n\n类型：" + ProtectKindLabel(target.kind) +
-                     L"\n内容：" + target.path +
-                     (target.distro.empty() ? L"" : (L"\nWSL 发行版：" + target.distro)))) {
+        if (!confirm(sysclean::i18n::Text(L"确认删除以下保护项吗？\n\n类型：") + ProtectKindLabel(target.kind) +
+                     sysclean::i18n::Text(L"\n内容：") + target.path +
+                     (target.distro.empty() ? L"" : (sysclean::i18n::Text(L"\nWSL 发行版：") + target.distro)))) {
             return;
         }
         policy_.entries.erase(policy_.entries.begin() + idx);
         std::wstring err;
         if (!SavePolicyWithMessage(err)) {
             policy_.entries.insert(policy_.entries.begin() + idx, target);
-            set(kLblProtectMsg, L"删除失败：" + err);
-            info(L"删除保护项失败：\n" + err);
+            set(kLblProtectMsg, sysclean::i18n::Text(L"删除失败：") + err);
+            info(sysclean::i18n::Text(L"删除保护项失败：\n") + err);
             return;
         }
         RefreshProtectList();
         ResetProtectEditor();
-        set(kLblProtectMsg, L"已删除保护项。");
+        set(kLblProtectMsg, sysclean::i18n::Text(L"已删除保护项。"));
     }
 
     // -----------------------------------------------------------------------
@@ -1205,7 +1206,7 @@ private:
         clear(kListRules);
         for (const auto& r : policy_.rules) {
             row(kListRules, {
-                r.enabled ? L"已启用" : L"已停用",
+                r.enabled ? sysclean::i18n::Text(L"已启用") : sysclean::i18n::Text(L"已停用"),
                 r.name,
                 r.root,
                 r.include.empty() ? L"*" : r.include,
@@ -1213,7 +1214,7 @@ private:
                 FormatRuleConditions(r)
             });
         }
-        set(kLblRuleCount, L"共 " + FormatCount(policy_.rules.size()) + L" 条规则（不会自动运行）");
+        set(kLblRuleCount, sysclean::i18n::Text(L"共 ") + FormatCount(policy_.rules.size()) + sysclean::i18n::Text(L" 条规则（不会自动运行）"));
     }
 
     bool ReadRuleFromEditor(CustomRule& out, std::wstring& err) const {
@@ -1246,7 +1247,7 @@ private:
     void UpdateRuleSaveButton() {
         bool ready = !busy() && IsCurrentEditorPreviewValid();
         EnableWindow(ctl(kBtnRuleSave), ready);
-        set(kBtnRuleSave, ready ? L"保存规则" : L"保存规则（需预览）");
+        set(kBtnRuleSave, ready ? sysclean::i18n::Text(L"保存规则") : sysclean::i18n::Text(L"保存规则（需预览）"));
     }
 
     void InvalidatePreview(const std::wstring& hint) {
@@ -1265,7 +1266,7 @@ private:
 
     void OnRuleMatchFieldChanged() {
         if (hasPreview_ && !IsCurrentEditorPreviewValid()) {
-            InvalidatePreview(L"匹配条件已变更，请重新点击「预览匹配文件」后再保存或执行。");
+            InvalidatePreview(sysclean::i18n::Text(L"匹配条件已变更，请重新点击「预览匹配文件」后再保存或执行。"));
         } else {
             UpdateRuleSaveButton();
         }
@@ -1283,7 +1284,7 @@ private:
         set(kEdtRuleMin, L"0");
         SendMessageW(ctl(kChkRuleRecursive), BM_SETCHECK, BST_CHECKED, 0);
         SendMessageW(ctl(kChkRuleEnabled), BM_SETCHECK, BST_CHECKED, 0);
-        InvalidatePreview(L"新建规则：填写后请先点击「预览匹配文件」，确认无误后再保存。");
+        InvalidatePreview(sysclean::i18n::Text(L"新建规则：填写后请先点击「预览匹配文件」，确认无误后再保存。"));
     }
 
     void LoadRuleEditor(size_t idx) {
@@ -1300,20 +1301,20 @@ private:
         set(kEdtRuleMin, std::to_wstring(r.minBytes));
         SendMessageW(ctl(kChkRuleRecursive), BM_SETCHECK, r.recursive ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(ctl(kChkRuleEnabled), BM_SETCHECK, r.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-        InvalidatePreview(L"已载入规则「" + r.name + L"」：修改或保存前请先点击「预览匹配文件」。");
+        InvalidatePreview(sysclean::i18n::Text(L"已载入规则「") + r.name + sysclean::i18n::Text(L"」：修改或保存前请先点击「预览匹配文件」。"));
     }
 
     void DuplicateSelectedRule() {
         int idx = selected(kListRules);
         if (idx < 0 || idx >= static_cast<int>(policy_.rules.size())) {
-            set(kLblStatus, L"请先选择要复制的规则。");
+            set(kLblStatus, sysclean::i18n::Text(L"请先选择要复制的规则。"));
             return;
         }
         ScopedFlag guard(updatingUi_);
         const auto& r = policy_.rules[static_cast<size_t>(idx)];
         editingRuleIdx_ = -1;
         ruleIsNewOrDup_ = true;
-        set(kEdtRuleName, r.name + L" (副本)");
+        set(kEdtRuleName, r.name + sysclean::i18n::Text(L" (副本)"));
         set(kEdtRuleRoot, r.root);
         set(kEdtRuleInc, r.include);
         set(kEdtRuleExc, r.exclude);
@@ -1321,17 +1322,17 @@ private:
         set(kEdtRuleMin, std::to_wstring(r.minBytes));
         SendMessageW(ctl(kChkRuleRecursive), BM_SETCHECK, r.recursive ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(ctl(kChkRuleEnabled), BM_SETCHECK, BST_CHECKED, 0);
-        InvalidatePreview(L"已复制规则到编辑区：保存前必须先点击「预览匹配文件」。");
+        InvalidatePreview(sysclean::i18n::Text(L"已复制规则到编辑区：保存前必须先点击「预览匹配文件」。"));
     }
 
     void ToggleSelectedRule() {
         int idx = selected(kListRules);
         if (idx < 0 || idx >= static_cast<int>(policy_.rules.size())) {
-            set(kLblStatus, L"请先选择要启用/停用的规则。");
+            set(kLblStatus, sysclean::i18n::Text(L"请先选择要启用/停用的规则。"));
             return;
         }
         if (smoke_) {
-            set(kLblStatus, L"烟雾检查模式：已跳过切换保存。");
+            set(kLblStatus, sysclean::i18n::Text(L"烟雾检查模式：已跳过切换保存。"));
             return;
         }
         auto& r = policy_.rules[static_cast<size_t>(idx)];
@@ -1339,8 +1340,8 @@ private:
         std::wstring err;
         if (!SavePolicyWithMessage(err)) {
             r.enabled = !r.enabled;
-            set(kLblStatus, L"保存失败：" + err);
-            info(L"切换规则状态失败：\n" + err);
+            set(kLblStatus, sysclean::i18n::Text(L"保存失败：") + err);
+            info(sysclean::i18n::Text(L"切换规则状态失败：\n") + err);
             return;
         }
         RefreshRuleList();
@@ -1348,34 +1349,34 @@ private:
             ScopedFlag guard(updatingUi_);
             SendMessageW(ctl(kChkRuleEnabled), BM_SETCHECK, r.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
         }
-        set(kLblStatus, r.enabled ? L"已启用规则（不会自动执行）。" : L"已停用规则。");
+        set(kLblStatus, r.enabled ? sysclean::i18n::Text(L"已启用规则（不会自动执行）。") : sysclean::i18n::Text(L"已停用规则。"));
     }
 
     void DeleteSelectedRule() {
         int idx = selected(kListRules);
         if (idx < 0 || idx >= static_cast<int>(policy_.rules.size())) {
-            set(kLblStatus, L"请先选择要删除的规则。");
+            set(kLblStatus, sysclean::i18n::Text(L"请先选择要删除的规则。"));
             return;
         }
         if (smoke_) {
-            set(kLblStatus, L"烟雾检查模式：已跳过删除。");
+            set(kLblStatus, sysclean::i18n::Text(L"烟雾检查模式：已跳过删除。"));
             return;
         }
         const CustomRule backup = policy_.rules[static_cast<size_t>(idx)];
-        if (!confirm(L"确认删除自定义规则「" + backup.name + L"」吗？")) {
+        if (!confirm(sysclean::i18n::Text(L"确认删除自定义规则「") + backup.name + sysclean::i18n::Text(L"」吗？"))) {
             return;
         }
         policy_.rules.erase(policy_.rules.begin() + idx);
         std::wstring err;
         if (!SavePolicyWithMessage(err)) {
             policy_.rules.insert(policy_.rules.begin() + idx, backup);
-            set(kLblStatus, L"删除失败：" + err);
-            info(L"删除规则失败：\n" + err);
+            set(kLblStatus, sysclean::i18n::Text(L"删除失败：") + err);
+            info(sysclean::i18n::Text(L"删除规则失败：\n") + err);
             return;
         }
         RefreshRuleList();
         ResetRuleEditor();
-        set(kLblStatus, L"已删除规则「" + backup.name + L"」。");
+        set(kLblStatus, sysclean::i18n::Text(L"已删除规则「") + backup.name + L"」。");
     }
 
     void SaveRuleFromEditor() {
@@ -1383,21 +1384,21 @@ private:
         std::wstring err;
         if (!ReadRuleFromEditor(rule, err)) {
             set(kLblStatus, err);
-            if (!smoke_) info(L"规则校验失败：\n" + err);
+            if (!smoke_) info(sysclean::i18n::Text(L"规则校验失败：\n") + err);
             return;
         }
         if (!IsCurrentEditorPreviewValid()) {
-            set(kLblStatus, L"保存前必须针对当前匹配条件执行一次成功的预览。");
+            set(kLblStatus, sysclean::i18n::Text(L"保存前必须针对当前匹配条件执行一次成功的预览。"));
             UpdateRuleSaveButton();
             return;
         }
         if (!policy_.ValidateRule(rule, err)) {
-            set(kLblStatus, L"策略校验失败：" + err);
-            if (!smoke_) info(L"策略校验失败：\n" + err);
+            set(kLblStatus, sysclean::i18n::Text(L"策略校验失败：") + err);
+            if (!smoke_) info(sysclean::i18n::Text(L"策略校验失败：\n") + err);
             return;
         }
         if (smoke_) {
-            set(kLblStatus, L"烟雾检查模式：已跳过保存规则。");
+            set(kLblStatus, sysclean::i18n::Text(L"烟雾检查模式：已跳过保存规则。"));
             return;
         }
 
@@ -1420,13 +1421,13 @@ private:
                 editingRuleIdx_ = -1;
                 ruleIsNewOrDup_ = true;
             }
-            set(kLblStatus, L"保存规则失败：" + err);
-            info(L"保存规则失败：\n" + err);
+            set(kLblStatus, sysclean::i18n::Text(L"保存规则失败：") + err);
+            info(sysclean::i18n::Text(L"保存规则失败：\n") + err);
             return;
         }
 
         RefreshRuleList();
-        set(kLblStatus, L"规则「" + rule.name + L"」已保存（规则不会自动执行）。");
+        set(kLblStatus, sysclean::i18n::Text(L"规则「") + rule.name + sysclean::i18n::Text(L"」已保存（规则不会自动执行）。"));
     }
 
     // -----------------------------------------------------------------------
@@ -1436,7 +1437,7 @@ private:
     void StartRulePreview() {
         if (busy()) return;
         if (smoke_) {
-            set(kLblStatus, L"烟雾检查模式：已跳过预览扫描。");
+            set(kLblStatus, sysclean::i18n::Text(L"烟雾检查模式：已跳过预览扫描。"));
             return;
         }
 
@@ -1444,15 +1445,15 @@ private:
         std::wstring err;
         if (!ReadRuleFromEditor(rule, err)) {
             set(kLblStatus, err);
-            info(L"无法预览：\n" + err);
+            info(sysclean::i18n::Text(L"无法预览：\n") + err);
             return;
         }
 
         ProtectionPolicy policyCopy = policy_;
         std::wstring fp = RuleMatchFingerprint(rule);
 
-        InvalidatePreview(L"正在异步预览匹配文件，请稍候...");
-        set(kLblStatus, L"正在扫描预览规则「" + rule.name + L"」...");
+        InvalidatePreview(sysclean::i18n::Text(L"正在异步预览匹配文件，请稍候..."));
+        set(kLblStatus, sysclean::i18n::Text(L"正在扫描预览规则「") + rule.name + L"」...");
         pendingPreviewRows_.clear();
         pendingPreviewErr_.clear();
         pendingPreviewFp_ = fp;
@@ -1465,7 +1466,7 @@ private:
             [this, policyCopy, rule]() {
                 std::wstring errLocal;
                 if (!policyCopy.ValidateRule(rule, errLocal)) {
-                    pendingPreviewErr_ = errLocal.empty() ? L"规则校验未通过。" : errLocal;
+                    pendingPreviewErr_ = errLocal.empty() ? sysclean::i18n::Text(L"规则校验未通过。") : errLocal;
                     pendingPreviewRuleValid_ = false;
                     return;
                 }
@@ -1495,13 +1496,13 @@ private:
 
                     if (item.actionKind != ItemActionKind::RemoveFile) {
                         pr.eligible = false;
-                        pr.skipReason = L"安全跳过：仅支持单个文件";
+                        pr.skipReason = sysclean::i18n::Text(L"安全跳过：仅支持单个文件");
                         rows.push_back(std::move(pr));
                         continue;
                     }
                     if (policyCopy.Blocks(item.path, false)) {
                         pr.eligible = false;
-                        pr.skipReason = L"安全跳过：命中白名单保护";
+                        pr.skipReason = sysclean::i18n::Text(L"安全跳过：命中白名单保护");
                         rows.push_back(std::move(pr));
                         continue;
                     }
@@ -1510,7 +1511,7 @@ private:
                     RecycleItemStatus rcStatus = RecycleItemStatus::Failed;
                     if (!IsPathSupportedForRecycleBin(item.path, shellPath, rcStatus, true)) {
                         pr.eligible = false;
-                        pr.skipReason = L"安全跳过：路径不支持回收站或不存在";
+                        pr.skipReason = sysclean::i18n::Text(L"安全跳过：路径不支持回收站或不存在");
                         rows.push_back(std::move(pr));
                         continue;
                     }
@@ -1520,7 +1521,7 @@ private:
                     std::wstring idReason;
                     if (!CaptureFileIdentity(item.path, id, ageSec, idReason)) {
                         pr.eligible = false;
-                        pr.skipReason = L"安全跳过：" + idReason;
+                        pr.skipReason = sysclean::i18n::Text(L"安全跳过：") + idReason;
                         rows.push_back(std::move(pr));
                         continue;
                     }
@@ -1529,7 +1530,7 @@ private:
                         pr.eligible = false;
                         pr.sizeBytes = id.sizeBytes;
                         pr.lastModifiedUnix = id.lastWriteUnix;
-                        pr.skipReason = L"安全跳过：小于规则最小大小";
+                        pr.skipReason = sysclean::i18n::Text(L"安全跳过：小于规则最小大小");
                         rows.push_back(std::move(pr));
                         continue;
                     }
@@ -1537,7 +1538,7 @@ private:
                         pr.eligible = false;
                         pr.sizeBytes = id.sizeBytes;
                         pr.lastModifiedUnix = id.lastWriteUnix;
-                        pr.skipReason = L"安全跳过：未达到规则最小天数";
+                        pr.skipReason = sysclean::i18n::Text(L"安全跳过：未达到规则最小天数");
                         rows.push_back(std::move(pr));
                         continue;
                     }
@@ -1546,7 +1547,7 @@ private:
                     pr.identity = id;
                     pr.sizeBytes = id.sizeBytes;
                     pr.lastModifiedUnix = id.lastWriteUnix;
-                    pr.skipReason = L"可勾选（默认未选）";
+                    pr.skipReason = sysclean::i18n::Text(L"可勾选（默认未选）");
                     rows.push_back(std::move(pr));
                 }
 
@@ -1555,14 +1556,14 @@ private:
             [this]() {
                 if (!IsWindow(hwnd)) return;
                 if (pendingPreviewCancelled_) {
-                    InvalidatePreview(L"预览已取消。");
-                    set(kLblStatus, L"预览操作已取消。");
+                    InvalidatePreview(sysclean::i18n::Text(L"预览已取消。"));
+                    set(kLblStatus, sysclean::i18n::Text(L"预览操作已取消。"));
                     UpdateBusyState(false);
                     return;
                 }
                 if (!pendingPreviewRuleValid_) {
-                    InvalidatePreview(L"预览失败：" + pendingPreviewErr_);
-                    set(kLblStatus, L"预览校验失败：" + pendingPreviewErr_);
+                    InvalidatePreview(sysclean::i18n::Text(L"预览失败：") + pendingPreviewErr_);
+                    set(kLblStatus, sysclean::i18n::Text(L"预览校验失败：") + pendingPreviewErr_);
                     UpdateBusyState(false);
                     return;
                 }
@@ -1576,9 +1577,9 @@ private:
                 PopulatePreviewList();
                 UpdateBusyState(false);
 
-                std::wstring status = L"预览完成，所有项目默认未勾选。";
+                std::wstring status = sysclean::i18n::Text(L"预览完成，所有项目默认未勾选。");
                 if (!pendingPreviewErr_.empty()) {
-                    status += L" 提示：" + pendingPreviewErr_;
+                    status += sysclean::i18n::Text(L" 提示：") + pendingPreviewErr_;
                 }
                 set(kLblStatus, status);
             });
@@ -1592,7 +1593,7 @@ private:
             const auto& pr = previewRows_[i];
             int rIdx = row(kListPreview, {
                 pr.path,
-                pr.eligible ? L"可清理" : L"已跳过",
+                pr.eligible ? sysclean::i18n::Text(L"可清理") : sysclean::i18n::Text(L"已跳过"),
                 FormatBytes(pr.sizeBytes),
                 FormatUnixLocal(pr.lastModifiedUnix),
                 pr.skipReason
@@ -1615,7 +1616,7 @@ private:
     void UpdatePreviewSummaryAndButtons() {
         PreviewSummary s = ComputePreviewSummary(previewRows_);
         set(kLblPreviewSummary, FormatPreviewSummaryText(s, hasPreview_));
-        set(kBtnPrevExec, L"移入回收站（已选 " + FormatCount(s.checkedCount) + L"）");
+        set(kBtnPrevExec, sysclean::i18n::Text(L"移入回收站（已选 ") + FormatCount(s.checkedCount) + L"）");
         bool canExec = !busy() && hasPreview_ && IsCurrentEditorPreviewValid() && s.checkedCount > 0;
         EnableWindow(ctl(kBtnPrevExec), canExec);
         EnableWindow(ctl(kBtnPrevClear), !busy() && hasPreview_ && s.checkedCount > 0);
@@ -1628,23 +1629,23 @@ private:
     void ExecuteCheckedPreviewItems() {
         if (busy()) return;
         if (smoke_) {
-            set(kLblStatus, L"烟雾检查模式：已跳过执行。");
+            set(kLblStatus, sysclean::i18n::Text(L"烟雾检查模式：已跳过执行。"));
             return;
         }
         if (!hasPreview_ || !IsCurrentEditorPreviewValid()) {
-            set(kLblStatus, L"预览已失效或规则条件已修改，请重新预览。");
+            set(kLblStatus, sysclean::i18n::Text(L"预览已失效或规则条件已修改，请重新预览。"));
             UpdatePreviewSummaryAndButtons();
             return;
         }
         if (!IsPreviewFresh(NowUnixSeconds(), previewCreatedUnix_, kMaxPreviewAgeSeconds)) {
-            InvalidatePreview(L"预览结果已过期（超过 10 分钟），请重新预览后再执行。");
-            set(kLblStatus, L"预览已过期，请重新预览。");
+            InvalidatePreview(sysclean::i18n::Text(L"预览结果已过期（超过 10 分钟），请重新预览后再执行。"));
+            set(kLblStatus, sysclean::i18n::Text(L"预览已过期，请重新预览。"));
             return;
         }
 
         std::vector<size_t> checkedIdx = CollectExecutableRowIndices(previewRows_);
         if (checkedIdx.empty()) {
-            set(kLblStatus, L"未勾选任何可清理文件。");
+            set(kLblStatus, sysclean::i18n::Text(L"未勾选任何可清理文件。"));
             return;
         }
 
@@ -1657,13 +1658,13 @@ private:
         }
 
         std::wstring confirmMsg =
-            L"即将把规则「" + previewRuleSnapshot_.name + L"」中明确勾选的 " +
-            FormatCount(selectedSnapshot.size()) + L" 个文件（共 " + FormatBytes(checkedBytes) +
-            L"）移入回收站。\n\n"
+            sysclean::i18n::Text(L"即将把规则「") + previewRuleSnapshot_.name + sysclean::i18n::Text(L"」中明确勾选的 ") +
+            FormatCount(selectedSnapshot.size()) + sysclean::i18n::Text(L" 个文件（共 ") + FormatBytes(checkedBytes) +
+            sysclean::i18n::Text(L"）移入回收站。\n\n"
             L"• 执行前将重新校验每个文件的身份、大小、修改时间与白名单保护。\n"
             L"• 仅使用回收站模式（useRecycleBin = true），不会永久删除。\n"
             L"• 自定义规则不会自动运行。\n\n"
-            L"确认继续吗？";
+            L"确认继续吗？");
         if (!confirm(confirmMsg)) {
             return;
         }
@@ -1677,14 +1678,14 @@ private:
         pendingCleanCancelled_ = false;
         pendingCleanErr_.clear();
 
-        set(kLblStatus, L"正在重新校验文件身份并移入回收站...");
+        set(kLblStatus, sysclean::i18n::Text(L"正在重新校验文件身份并移入回收站..."));
         UpdateBusyState(true);
 
         async(
             [this, policyCopy, ruleCopy, selectedSnapshot]() {
                 std::wstring errLocal;
                 if (!policyCopy.ValidateRule(ruleCopy, errLocal)) {
-                    pendingCleanErr_ = L"规则校验失败，已中止执行：" + errLocal;
+                    pendingCleanErr_ = sysclean::i18n::Text(L"规则校验失败，已中止执行：") + errLocal;
                     return;
                 }
 
@@ -1693,7 +1694,7 @@ private:
                 rr.id = "custom_rule_exec";
                 rr.category = CategoryId::SysTemp;
                 rr.name = ruleCopy.name;
-                rr.description = L"自定义规则手动勾选执行";
+                rr.description = sysclean::i18n::Text(L"自定义规则手动勾选执行");
                 rr.risk = RiskLevel::Moderate;
 
                 size_t skipped = 0;
@@ -1706,7 +1707,7 @@ private:
                     }
                     if (policyCopy.Blocks(snap.path, false)) {
                         ++skipped;
-                        if (notes.size() < 5) notes.push_back(L"白名单跳过: " + GetFileName(snap.path));
+                        if (notes.size() < 5) notes.push_back(sysclean::i18n::Text(L"白名单跳过: ") + GetFileName(snap.path));
                         continue;
                     }
 
@@ -1714,7 +1715,7 @@ private:
                     RecycleItemStatus rcStatus = RecycleItemStatus::Failed;
                     if (!IsPathSupportedForRecycleBin(snap.path, shellPath, rcStatus, true)) {
                         ++skipped;
-                        if (notes.size() < 5) notes.push_back(L"不支持回收站或缺失: " + GetFileName(snap.path));
+                        if (notes.size() < 5) notes.push_back(sysclean::i18n::Text(L"不支持回收站或缺失: ") + GetFileName(snap.path));
                         continue;
                     }
 
@@ -1734,7 +1735,7 @@ private:
 
                     CleanItem ci;
                     ci.path = snap.path;
-                    ci.detail = L"自定义规则：" + ruleCopy.name;
+                    ci.detail = sysclean::i18n::Text(L"自定义规则：") + ruleCopy.name;
                     ci.sizeBytes = freshId.sizeBytes;
                     ci.lastModifiedUnix = freshId.lastWriteUnix;
                     ci.actionKind = ItemActionKind::RemoveFile;
@@ -1771,24 +1772,24 @@ private:
                 }
 
                 // Invalidate executed preview so user cannot blindly re-run stale items
-                InvalidatePreview(L"执行已完成。如需继续清理，请重新点击「预览匹配文件」。");
+                InvalidatePreview(sysclean::i18n::Text(L"执行已完成。如需继续清理，请重新点击「预览匹配文件」。"));
                 UpdateBusyState(false);
 
                 std::wstring summary;
                 if (pendingCleanCancelled_) {
-                    summary = L"操作已取消。";
+                    summary = sysclean::i18n::Text(L"操作已取消。");
                 } else if (!pendingCleanRan_) {
-                    summary = L"没有任何文件通过执行前重新校验。\n校验跳过：" +
-                              FormatCount(pendingRevalSkipped_) + L" 项。";
+                    summary = sysclean::i18n::Text(L"没有任何文件通过执行前重新校验。\n校验跳过：") +
+                              FormatCount(pendingRevalSkipped_) + sysclean::i18n::Text(L" 项。");
                 } else {
                     const auto& r = pendingCleanReport_;
-                    summary = L"已移入回收站：" + FormatCount(r.itemsRecycled) + L" 项（" +
-                              FormatBytes(r.bytesRecycled) + L"）\n"
-                              L"校验跳过（变更/保护/条件不符）：" + FormatCount(pendingRevalSkipped_) + L" 项\n"
-                              L"占用/权限跳过：" + FormatCount(r.itemsSkippedLocked) + L" 项\n"
-                              L"回收站不支持跳过：" + FormatCount(r.itemsSkippedUnsupported) + L" 项\n"
-                              L"错误数：" + FormatCount(r.errorsCount) + L" 项";
-                    if (r.cancelled) summary += L"\n状态：部分执行后已取消。";
+                    summary = sysclean::i18n::Text(L"已移入回收站：") + FormatCount(r.itemsRecycled) + sysclean::i18n::Text(L" 项（") +
+                              FormatBytes(r.bytesRecycled) + sysclean::i18n::Text(L"）\n"
+                              L"校验跳过（变更/保护/条件不符）：") + FormatCount(pendingRevalSkipped_) + sysclean::i18n::Text(L" 项\n"
+                              L"占用/权限跳过：") + FormatCount(r.itemsSkippedLocked) + sysclean::i18n::Text(L" 项\n"
+                              L"回收站不支持跳过：") + FormatCount(r.itemsSkippedUnsupported) + sysclean::i18n::Text(L" 项\n"
+                              L"错误数：") + FormatCount(r.errorsCount) + sysclean::i18n::Text(L" 项");
+                    if (r.cancelled) summary += sysclean::i18n::Text(L"\n状态：部分执行后已取消。");
                     for (const auto& n : r.notes) {
                         summary += L"\n• " + n;
                     }
@@ -1797,11 +1798,11 @@ private:
                     summary += L"\n• " + n;
                 }
 
-                set(kLblStatus, L"移入回收站 " + FormatCount(pendingCleanReport_.itemsRecycled) +
-                                L" 项（" + FormatBytes(pendingCleanReport_.bytesRecycled) +
-                                L"），校验跳过 " + FormatCount(pendingRevalSkipped_) +
-                                L" 项，锁定 " + FormatCount(pendingCleanReport_.itemsSkippedLocked) +
-                                L" 项，错误 " + FormatCount(pendingCleanReport_.errorsCount) + L" 项。");
+                set(kLblStatus, sysclean::i18n::Text(L"移入回收站 ") + FormatCount(pendingCleanReport_.itemsRecycled) +
+                                sysclean::i18n::Text(L" 项（") + FormatBytes(pendingCleanReport_.bytesRecycled) +
+                                sysclean::i18n::Text(L"），校验跳过 ") + FormatCount(pendingRevalSkipped_) +
+                                sysclean::i18n::Text(L" 项，锁定 ") + FormatCount(pendingCleanReport_.itemsSkippedLocked) +
+                                sysclean::i18n::Text(L" 项，错误 ") + FormatCount(pendingCleanReport_.errorsCount) + sysclean::i18n::Text(L" 项。"));
                 info(summary);
             });
     }
@@ -1815,7 +1816,7 @@ private:
 
 void ShowSettings(HWND parent, bool dark, bool smoke) {
     SettingsWindow win(smoke);
-    win.show(parent, dark, L"SysClean 设置 — 白名单与自定义规则", 1000, 700, smoke);
+    win.show(parent, dark, sysclean::i18n::Text(L"SysClean 设置 — 白名单与自定义规则"), 1000, 700, smoke);
 }
 
 bool TestSettingsUI(std::string& error) {

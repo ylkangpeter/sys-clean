@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/i18n.hpp"
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
@@ -60,8 +61,8 @@ public:
     }
     int selected(int id) const {return ListView_GetNextItem(ctl(id),-1,LVNI_SELECTED);}
     void clear(int id){ListView_DeleteAllItems(ctl(id));}
-    bool confirm(const std::wstring& msg){return MessageBoxW(hwnd,msg.c_str(),L"SysClean",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES;}
-    void info(const std::wstring& msg){MessageBoxW(hwnd,msg.c_str(),L"SysClean",MB_OK|MB_ICONINFORMATION);}
+    bool confirm(const std::wstring& msg){return sysclean::i18n::LocalizedMessageBox(hwnd,msg.c_str(),L"SysClean",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES;}
+    void info(const std::wstring& msg){sysclean::i18n::LocalizedMessageBox(hwnd,msg.c_str(),L"SysClean",MB_OK|MB_ICONINFORMATION);}
     std::wstring folder(){
         std::wstring result;IFileOpenDialog* dlg=nullptr;
         if(SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dlg)))){

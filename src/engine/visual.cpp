@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/visual.hpp"
 #include "engine/win_utils.hpp"
 
@@ -65,13 +66,13 @@ std::wstring FormatSpanFriendly(int64_t seconds) {
     wchar_t buf[64] = {};
     if (mag >= kSecondsPerDay) {
         double days = static_cast<double>(mag) / static_cast<double>(kSecondsPerDay);
-        swprintf(buf, 64, L"%.1f 天", days);
+        swprintf(buf, 64, sysclean::i18n::Text(L"%.1f 天"), days);
     } else if (mag >= kSecondsPerHour) {
         double hours = static_cast<double>(mag) / static_cast<double>(kSecondsPerHour);
-        swprintf(buf, 64, L"%.1f 小时", hours);
+        swprintf(buf, 64, sysclean::i18n::Text(L"%.1f 小时"), hours);
     } else {
         uint64_t mins = mag / 60ULL;
-        swprintf(buf, 64, L"%llu 分钟", static_cast<unsigned long long>(mins));
+        swprintf(buf, 64, sysclean::i18n::Text(L"%llu 分钟"), static_cast<unsigned long long>(mins));
     }
     return buf;
 }
@@ -275,30 +276,30 @@ std::wstring BuildItemTooltip(const TreemapItem& item, bool showDiff) {
     std::wstring tip;
     tip.reserve(192);
     tip += item.label;
-    tip += L"\n类型: ";
+    tip += sysclean::i18n::Text(L"\n类型: ");
     if (item.kind == VisualItemKind::File) {
         tip += FileCategoryLabel(item.fileCategory);
     } else {
         tip += VisualItemKindLabel(item.kind);
     }
-    tip += L"\n大小: " + util::FormatBytes(item.bytes) + L" (" + FormatPercent(item.shareRatio * 100.0) + L")";
+    tip += sysclean::i18n::Text(L"\n大小: ") + util::FormatBytes(item.bytes) + L" (" + FormatPercent(item.shareRatio * 100.0) + L")";
     if (item.fileCount > 0) {
-        tip += L"\n文件数: " + std::to_wstring(item.fileCount);
+        tip += sysclean::i18n::Text(L"\n文件数: ") + std::to_wstring(item.fileCount);
     }
     if (item.isGrouped && item.groupedMemberCount > 0) {
-        tip += L"\n合并项数: " + std::to_wstring(item.groupedMemberCount);
+        tip += sysclean::i18n::Text(L"\n合并项数: ") + std::to_wstring(item.groupedMemberCount);
     }
     if (showDiff) {
-        tip += L"\n较基线: " + FormatSignedBytes(item.deltaBytes);
-        if (item.diffStatus == DiffStatus::Added) tip += L" (新增)";
-        else if (item.diffStatus == DiffStatus::Grew) tip += L" (增长)";
-        else if (item.diffStatus == DiffStatus::Shrank) tip += L" (减少)";
+        tip += sysclean::i18n::Text(L"\n较基线: ") + FormatSignedBytes(item.deltaBytes);
+        if (item.diffStatus == DiffStatus::Added) tip += sysclean::i18n::Text(L" (新增)");
+        else if (item.diffStatus == DiffStatus::Grew) tip += sysclean::i18n::Text(L" (增长)");
+        else if (item.diffStatus == DiffStatus::Shrank) tip += sysclean::i18n::Text(L" (减少)");
     }
     if (!item.fullPath.empty()) {
-        tip += L"\n路径: " + item.fullPath;
+        tip += sysclean::i18n::Text(L"\n路径: ") + item.fullPath;
     }
     if (item.navigable) {
-        tip += L"\n提示: 双击进入下级目录";
+        tip += sysclean::i18n::Text(L"\n提示: 双击进入下级目录");
     }
     return tip;
 }
@@ -431,14 +432,14 @@ TreemapLayout FinalizeTreemapLayout(
         other.fileCount = otherFiles;
         other.shareRatio = static_cast<double>(otherBytes) / static_cast<double>(totalBytes);
         if (layout.unaccountedBytes == otherBytes && otherMembers == 1) {
-            other.label = L"未展开/已省略内容";
+            other.label = sysclean::i18n::Text(L"未展开/已省略内容");
         } else {
-            other.label = L"其他较小项 (" + std::to_wstring(otherMembers) + L" 项)";
+            other.label = sysclean::i18n::Text(L"其他较小项 (") + std::to_wstring(otherMembers) + sysclean::i18n::Text(L" 项)");
         }
         other.fullPath = layout.parentPath;
         other.tooltip = BuildItemTooltip(other, showDiff);
         if (layout.unaccountedBytes > 0) {
-            other.tooltip += L"\n含未展开/省略字节: " + util::FormatBytes(layout.unaccountedBytes);
+            other.tooltip += sysclean::i18n::Text(L"\n含未展开/省略字节: ") + util::FormatBytes(layout.unaccountedBytes);
         }
         layout.items.push_back(std::move(other));
     }
@@ -652,29 +653,29 @@ VisualFileCategory ClassifyFileExtension(std::wstring_view fileNameOrPath) {
 
 const wchar_t* FileCategoryLabel(VisualFileCategory category) {
     switch (category) {
-        case VisualFileCategory::Video:      return L"视频";
-        case VisualFileCategory::Audio:      return L"音频";
-        case VisualFileCategory::Image:      return L"图片";
-        case VisualFileCategory::Archive:    return L"压缩包";
-        case VisualFileCategory::Document:   return L"文档";
-        case VisualFileCategory::Code:       return L"代码与配置";
-        case VisualFileCategory::Executable: return L"程序与库";
-        case VisualFileCategory::DiskImage:  return L"镜像与虚拟机";
-        case VisualFileCategory::Database:   return L"数据库与模型";
-        case VisualFileCategory::Log:        return L"日志与缓存";
-        case VisualFileCategory::Package:    return L"安装包";
+        case VisualFileCategory::Video:      return sysclean::i18n::Text(L"视频");
+        case VisualFileCategory::Audio:      return sysclean::i18n::Text(L"音频");
+        case VisualFileCategory::Image:      return sysclean::i18n::Text(L"图片");
+        case VisualFileCategory::Archive:    return sysclean::i18n::Text(L"压缩包");
+        case VisualFileCategory::Document:   return sysclean::i18n::Text(L"文档");
+        case VisualFileCategory::Code:       return sysclean::i18n::Text(L"代码与配置");
+        case VisualFileCategory::Executable: return sysclean::i18n::Text(L"程序与库");
+        case VisualFileCategory::DiskImage:  return sysclean::i18n::Text(L"镜像与虚拟机");
+        case VisualFileCategory::Database:   return sysclean::i18n::Text(L"数据库与模型");
+        case VisualFileCategory::Log:        return sysclean::i18n::Text(L"日志与缓存");
+        case VisualFileCategory::Package:    return sysclean::i18n::Text(L"安装包");
         case VisualFileCategory::Unknown:
-        default:                             return L"其他/未知类型";
+        default:                             return sysclean::i18n::Text(L"其他/未知类型");
     }
 }
 
 const wchar_t* VisualItemKindLabel(VisualItemKind kind) {
     switch (kind) {
-        case VisualItemKind::Directory:       return L"目录";
-        case VisualItemKind::File:            return L"文件";
-        case VisualItemKind::SmallFilesGroup: return L"零散小文件汇总";
-        case VisualItemKind::OtherGroup:      return L"其他较小项合并";
-        default:                              return L"未知";
+        case VisualItemKind::Directory:       return sysclean::i18n::Text(L"目录");
+        case VisualItemKind::File:            return sysclean::i18n::Text(L"文件");
+        case VisualItemKind::SmallFilesGroup: return sysclean::i18n::Text(L"零散小文件汇总");
+        case VisualItemKind::OtherGroup:      return sysclean::i18n::Text(L"其他较小项合并");
+        default:                              return sysclean::i18n::Text(L"未知");
     }
 }
 
@@ -749,7 +750,7 @@ TreemapLayout BuildTreemapLayout(
         sc.navigable = false;
         sc.bytes = parent.smallFilesBytes;
         sc.fileCount = parent.smallFilesCount;
-        sc.label = L"零散小文件";
+        sc.label = sysclean::i18n::Text(L"零散小文件");
         sc.sortKey = L"~small";
         sc.fullPath = layout.parentPath;
         candidates.push_back(std::move(sc));
@@ -801,7 +802,7 @@ TreemapLayout BuildTreemapLayout(
             lc.isGrouped = true;
             lc.groupedMemberCount = cn.newFiles;
             lc.navigable = false;
-            lc.label = L"零散小文件";
+            lc.label = sysclean::i18n::Text(L"零散小文件");
             lc.sortKey = L"~small";
             lc.fullPath = layout.parentPath;
             layout.smallFilesBytes = SaturatingAddU64(layout.smallFilesBytes, cn.newBytes);
@@ -958,7 +959,7 @@ SubtreeFileStats ComputeSubtreeFileStats(
         FileTypeStat unk;
         unk.category = VisualFileCategory::Unknown;
         unk.isUnknownSmallBucket = true;
-        unk.label = L"零散小文件/未知类型";
+        unk.label = sysclean::i18n::Text(L"零散小文件/未知类型");
         unk.bytes = stats.unknownSmallBytes;
         unk.fileCount = stats.unknownSmallFiles;
         unk.shareRatio = stats.totalBytes > 0
@@ -982,19 +983,19 @@ const wchar_t* AttributionSourceLabel(AttributionSource source) {
     switch (source) {
         case AttributionSource::Docker:          return L"Docker";
         case AttributionSource::Wsl:             return L"WSL";
-        case AttributionSource::AiModelCache:    return L"AI 模型与缓存";
-        case AttributionSource::Browser:         return L"浏览器";
-        case AttributionSource::WindowsUpdate:   return L"Windows 更新与组件";
-        case AttributionSource::DevPackageCache: return L"开发与包管理缓存";
-        case AttributionSource::IdeAndEditor:    return L"IDE 与编辑器缓存";
-        case AttributionSource::VirtualMachine:  return L"虚拟机与镜像";
-        case AttributionSource::GamePlatform:    return L"游戏平台与着色器";
-        case AttributionSource::MessagingApp:    return L"通讯与协作软件";
-        case AttributionSource::SystemRestore:   return L"系统休眠/分页/还原";
-        case AttributionSource::TempAndLogs:     return L"临时文件与崩溃日志";
-        case AttributionSource::Downloads:       return L"下载目录";
+        case AttributionSource::AiModelCache:    return sysclean::i18n::Text(L"AI 模型与缓存");
+        case AttributionSource::Browser:         return sysclean::i18n::Text(L"浏览器");
+        case AttributionSource::WindowsUpdate:   return sysclean::i18n::Text(L"Windows 更新与组件");
+        case AttributionSource::DevPackageCache: return sysclean::i18n::Text(L"开发与包管理缓存");
+        case AttributionSource::IdeAndEditor:    return sysclean::i18n::Text(L"IDE 与编辑器缓存");
+        case AttributionSource::VirtualMachine:  return sysclean::i18n::Text(L"虚拟机与镜像");
+        case AttributionSource::GamePlatform:    return sysclean::i18n::Text(L"游戏平台与着色器");
+        case AttributionSource::MessagingApp:    return sysclean::i18n::Text(L"通讯与协作软件");
+        case AttributionSource::SystemRestore:   return sysclean::i18n::Text(L"系统休眠/分页/还原");
+        case AttributionSource::TempAndLogs:     return sysclean::i18n::Text(L"临时文件与崩溃日志");
+        case AttributionSource::Downloads:       return sysclean::i18n::Text(L"下载目录");
         case AttributionSource::PathOnly:
-        default:                                 return L"实际路径";
+        default:                                 return sysclean::i18n::Text(L"实际路径");
     }
 }
 
@@ -1018,7 +1019,7 @@ HotspotAttribution AttributeGrowthPath(const std::wstring& fullPath) {
     if (HasAnySubpath(lower, {L"docker", L"dockerdesktop", L"docker-desktop", L"docker-desktop-data",
                               L"overlay2", L"buildkit", L".docker"}) ||
         fileName == L"docker_data.vhdx") {
-        return make(AttributionSource::Docker, L"容器镜像、卷或 Docker Desktop 数据");
+        return make(AttributionSource::Docker, sysclean::i18n::Text(L"容器镜像、卷或 Docker Desktop 数据"));
     }
 
     // 2. WSL (check before VirtualMachine so ext4.vhdx attributes to WSL)
@@ -1026,7 +1027,7 @@ HotspotAttribution AttributeGrowthPath(const std::wstring& fullPath) {
         HasAnySubpath(lower, {L"lxss", L"wsl", L"canonicalgrouplimited"}) ||
         fileName == L"ext4.vhdx" ||
         lower.find(L"\\packages\\canonicalgrouplimited") != std::wstring::npos) {
-        return make(AttributionSource::Wsl, L"WSL 子系统虚拟磁盘或发行版数据");
+        return make(AttributionSource::Wsl, sysclean::i18n::Text(L"WSL 子系统虚拟磁盘或发行版数据"));
     }
 
     // 3. AI Model & Framework Caches
@@ -1035,14 +1036,14 @@ HotspotAttribution AttributeGrowthPath(const std::wstring& fullPath) {
                               L"transformers", L".cache\\whisper", L"modelscope", L".modelscope",
                               L"nvidia\\cudnn", L"models\\blobs"}) ||
         HasAnySuffix(lower, {L".gguf", L".safetensors", L".ckpt"})) {
-        return make(AttributionSource::AiModelCache, L"本地大模型权重或 AI 推理缓存");
+        return make(AttributionSource::AiModelCache, sysclean::i18n::Text(L"本地大模型权重或 AI 推理缓存"));
     }
 
     // 4. Browsers
     if (HasAnySubpath(lower, {L"google\\chrome", L"microsoft\\edge", L"mozilla\\firefox",
                               L"bravesoftware\\brave-browser", L"opera software", L"vivaldi",
                               L"chromium", L"arc\\user data"})) {
-        return make(AttributionSource::Browser, L"浏览器缓存、扩展或用户数据");
+        return make(AttributionSource::Browser, sysclean::i18n::Text(L"浏览器缓存、扩展或用户数据"));
     }
 
     // 5. Windows Update & Servicing
@@ -1050,7 +1051,7 @@ HotspotAttribution AttributeGrowthPath(const std::wstring& fullPath) {
                               L"$windows.~bt", L"$windows.~ws", L"windows\\winsxs",
                               L"windows\\installer", L"windows\\servicing", L"windows\\catroot2",
                               L"windows\\temp", L"patchcache"})) {
-        return make(AttributionSource::WindowsUpdate, L"Windows 更新下载、传递优化或系统组件");
+        return make(AttributionSource::WindowsUpdate, sysclean::i18n::Text(L"Windows 更新下载、传递优化或系统组件"));
     }
 
     // 6. Dev & Package Manager Caches
@@ -1059,58 +1060,58 @@ HotspotAttribution AttributeGrowthPath(const std::wstring& fullPath) {
                               L".conda", L".cargo", L".rustup", L"go\\pkg\\mod", L"go-build",
                               L".gradle", L".m2\\repository", L".nuget", L"nuget\\packages",
                               L"winget", L"vcpkg", L"node_modules", L"__pycache__"})) {
-        return make(AttributionSource::DevPackageCache, L"开发依赖包或构建缓存");
+        return make(AttributionSource::DevPackageCache, sysclean::i18n::Text(L"开发依赖包或构建缓存"));
     }
 
     // 7. IDE & Editor Caches
     if (HasAnySubpath(lower, {L"code\\cache", L"code\\cacheddata", L"code\\user\\workspacestorage",
                               L"cursor", L"jetbrains", L"visualstudio", L"microsoft\\visualstudio",
                               L"android studio", L"android\\sdk"})) {
-        return make(AttributionSource::IdeAndEditor, L"编辑器索引、插件或工作区缓存");
+        return make(AttributionSource::IdeAndEditor, sysclean::i18n::Text(L"编辑器索引、插件或工作区缓存"));
     }
 
     // 8. Virtual Machines & Disk Images
     if (HasAnySubpath(lower, {L"vmware", L"virtualbox", L"hyper-v", L"virtual hard disks"}) ||
         HasAnySuffix(lower, {L".vhdx", L".vhd", L".vmdk", L".vdi", L".ova", L".qcow2"})) {
-        return make(AttributionSource::VirtualMachine, L"虚拟机磁盘或系统镜像文件");
+        return make(AttributionSource::VirtualMachine, sysclean::i18n::Text(L"虚拟机磁盘或系统镜像文件"));
     }
 
     // 9. Game Platforms & Shader Caches
     if (HasAnySubpath(lower, {L"steam\\steamapps", L"epic games", L"wegame", L"riot games",
                               L"battle.net", L"ea games", L"ubisoft", L"d3dscache",
                               L"nv_cache", L"dxcache", L"shadercache"})) {
-        return make(AttributionSource::GamePlatform, L"游戏资源或 GPU 着色器缓存");
+        return make(AttributionSource::GamePlatform, sysclean::i18n::Text(L"游戏资源或 GPU 着色器缓存"));
     }
 
     // 10. Messaging & Collaboration Apps
     if (HasAnySubpath(lower, {L"wechat files", L"xwechat", L"tencent files", L"qqnt",
                               L"dingtalk", L"feishu", L"lark", L"slack", L"discord",
                               L"microsoft\\teams", L"telegram desktop"})) {
-        return make(AttributionSource::MessagingApp, L"即时通讯缓存或聊天文件");
+        return make(AttributionSource::MessagingApp, sysclean::i18n::Text(L"即时通讯缓存或聊天文件"));
     }
 
     // 11. System Restore, Hibernation, Pagefile, Recycle Bin
     if (fileName == L"hiberfil.sys" || fileName == L"pagefile.sys" || fileName == L"swapfile.sys" ||
         HasAnySubpath(lower, {L"system volume information", L"$recycle.bin"})) {
-        return make(AttributionSource::SystemRestore, L"系统休眠/分页文件、还原点或回收站");
+        return make(AttributionSource::SystemRestore, sysclean::i18n::Text(L"系统休眠/分页文件、还原点或回收站"));
     }
 
     // 12. Temp & Crash Logs
     if (fileName == L"memory.dmp" ||
         HasAnySubpath(lower, {L"appdata\\local\\temp", L"crashdumps", L"minidump",
                               L"windows\\logs", L"wer\\reportarchive", L"wer\\reportqueue"})) {
-        return make(AttributionSource::TempAndLogs, L"临时文件、日志或崩溃转储");
+        return make(AttributionSource::TempAndLogs, sysclean::i18n::Text(L"临时文件、日志或崩溃转储"));
     }
 
     // 13. Downloads
     if (ContainsPathSubpath(lower, L"downloads")) {
-        return make(AttributionSource::Downloads, L"用户下载目录");
+        return make(AttributionSource::Downloads, sysclean::i18n::Text(L"用户下载目录"));
     }
 
     // Fallback: actual path
     attr.source = AttributionSource::PathOnly;
     attr.label = attr.actualPath;
-    attr.detail = L"按实际路径归因";
+    attr.detail = sysclean::i18n::Text(L"按实际路径归因");
     return attr;
 }
 
@@ -1146,29 +1147,29 @@ GrowthReport AnalyzeGrowth(
     report.thresholds = thresholds;
 
     if (oldSnap.nodes.empty() || newSnap.nodes.empty()) {
-        report.errorMessage = L"快照数据为空，无法执行增长对比";
+        report.errorMessage = sysclean::i18n::Text(L"快照数据为空，无法执行增长对比");
         return report;
     }
 
     std::wstring oldNorm = NormalizeSnapshotRootPath(oldSnap.rootPath);
     std::wstring newNorm = NormalizeSnapshotRootPath(newSnap.rootPath);
     if (BuildNormalizedRootKey(oldNorm) != BuildNormalizedRootKey(newNorm)) {
-        report.errorMessage = L"快照目标路径不一致，无法对比: 基线=" + oldNorm + L" / 当前=" + newNorm;
+        report.errorMessage = sysclean::i18n::Text(L"快照目标路径不一致，无法对比: 基线=") + oldNorm + sysclean::i18n::Text(L" / 当前=") + newNorm;
         return report;
     }
 
     if (oldSnap.timestampUnix == 0 || newSnap.timestampUnix == 0) {
-        report.errorMessage = L"快照缺少有效时间戳，无法执行增长对比";
+        report.errorMessage = sysclean::i18n::Text(L"快照缺少有效时间戳，无法执行增长对比");
         return report;
     }
 
     if (newSnap.timestampUnix < oldSnap.timestampUnix) {
-        report.errorMessage = L"对比时间顺序无效：当前快照早于基线快照";
+        report.errorMessage = sysclean::i18n::Text(L"对比时间顺序无效：当前快照早于基线快照");
         return report;
     }
 
     if (newSnap.timestampUnix == oldSnap.timestampUnix) {
-        report.errorMessage = L"对比时间无效：当前快照时间必须晚于基线快照";
+        report.errorMessage = sysclean::i18n::Text(L"对比时间无效：当前快照时间必须晚于基线快照");
         return report;
     }
 
@@ -1179,7 +1180,7 @@ GrowthReport AnalyzeGrowth(
     report.diff = DiffSpaceSnapshots(oldSnap, newSnap);
 
     if (report.diff.nodes.empty()) {
-        report.errorMessage = L"生成差异树失败";
+        report.errorMessage = sysclean::i18n::Text(L"生成差异树失败");
         return report;
     }
 
@@ -1397,7 +1398,7 @@ BaselineSelection SelectBaselineSnapshot(
     }
 
     if (matching.empty()) {
-        sel.errorMessage = L"当前目标路径没有可用的历史快照";
+        sel.errorMessage = sysclean::i18n::Text(L"当前目标路径没有可用的历史快照");
         return sel;
     }
 
@@ -1418,7 +1419,7 @@ BaselineSelection SelectBaselineSnapshot(
             }
         }
         if (!foundCur) {
-            sel.errorMessage = L"未找到指定时间点及之前的当前快照";
+            sel.errorMessage = sysclean::i18n::Text(L"未找到指定时间点及之前的当前快照");
             return sel;
         }
     }
@@ -1434,7 +1435,7 @@ BaselineSelection SelectBaselineSnapshot(
     }
 
     if (earlier.empty()) {
-        sel.errorMessage = L"没有早于当前快照 (" + sel.currentDateText + L") 的历史基线";
+        sel.errorMessage = sysclean::i18n::Text(L"没有早于当前快照 (") + sel.currentDateText + sysclean::i18n::Text(L") 的历史基线");
         return sel;
     }
 
@@ -1480,19 +1481,19 @@ BaselineSelection SelectBaselineSnapshot(
                 }
             }
             if (!matched) {
-                sel.errorMessage = L"未找到指定的自定义基线快照，或该快照不早于当前快照";
+                sel.errorMessage = sysclean::i18n::Text(L"未找到指定的自定义基线快照，或该快照不早于当前快照");
                 return sel;
             }
             sel.targetTimestampUnix = earlier[pickedIdx].timestampUnix;
         } else if (customTargetUnix > 0) {
             if (customTargetUnix >= sel.current.timestampUnix) {
-                sel.errorMessage = L"自定义基线时间必须早于当前快照时间 (" + sel.currentDateText + L")";
+                sel.errorMessage = sysclean::i18n::Text(L"自定义基线时间必须早于当前快照时间 (") + sel.currentDateText + L")";
                 return sel;
             }
             sel.targetTimestampUnix = customTargetUnix;
             pickedIdx = pickClosest(customTargetUnix);
         } else {
-            sel.errorMessage = L"自定义基线需要指定快照文件或目标日期";
+            sel.errorMessage = sysclean::i18n::Text(L"自定义基线需要指定快照文件或目标日期");
             return sel;
         }
     }
@@ -1503,16 +1504,16 @@ BaselineSelection SelectBaselineSnapshot(
     sel.offsetFromTargetSeconds = SafeSignedDelta(sel.targetTimestampUnix, sel.baseline.timestampUnix);
     sel.found = true;
 
-    const wchar_t* modeName = L"上次快照";
-    if (mode == BaselineMode::Days7) modeName = L"7天前";
-    else if (mode == BaselineMode::Days30) modeName = L"30天前";
-    else if (mode == BaselineMode::Custom) modeName = L"自定义";
+    const wchar_t* modeName = sysclean::i18n::Text(L"上次快照");
+    if (mode == BaselineMode::Days7) modeName = sysclean::i18n::Text(L"7天前");
+    else if (mode == BaselineMode::Days30) modeName = sysclean::i18n::Text(L"30天前");
+    else if (mode == BaselineMode::Custom) modeName = sysclean::i18n::Text(L"自定义");
 
-    sel.summary = std::wstring(modeName) + L" 基线: " + sel.baselineDateText +
-                  L" → 当前: " + sel.currentDateText +
-                  L"（间隔 " + FormatSpanFriendly(sel.actualSpanSeconds) + L"）";
+    sel.summary = std::wstring(modeName) + sysclean::i18n::Text(L" 基线: ") + sel.baselineDateText +
+                  sysclean::i18n::Text(L" → 当前: ") + sel.currentDateText +
+                  sysclean::i18n::Text(L"（间隔 ") + FormatSpanFriendly(sel.actualSpanSeconds) + L"）";
     if (sel.offsetFromTargetSeconds != 0) {
-        sel.summary += L" [目标偏差 " +
+        sel.summary += sysclean::i18n::Text(L" [目标偏差 ") +
                        std::wstring(sel.offsetFromTargetSeconds > 0 ? L"+" : L"-") +
                        FormatSpanFriendly(sel.offsetFromTargetSeconds) + L"]";
     }
@@ -1535,7 +1536,7 @@ SpaceTrend BuildTrendFromMetadata(
     }
 
     if (matching.empty()) {
-        trend.errorMessage = L"暂无可用于生成趋势的快照元数据";
+        trend.errorMessage = sysclean::i18n::Text(L"暂无可用于生成趋势的快照元数据");
         return trend;
     }
 
@@ -1591,12 +1592,12 @@ SpaceTrend BuildTrendFromMetadata(
     }
 
     trend.valid = true;
-    trend.summary = L"共 " + std::to_wstring(trend.points.size()) + L" 次快照（" +
+    trend.summary = sysclean::i18n::Text(L"共 ") + std::to_wstring(trend.points.size()) + sysclean::i18n::Text(L" 次快照（") +
                     FormatUnixDate(matching.front().timestampUnix) + L" ~ " +
-                    FormatUnixDate(matching.back().timestampUnix) + L"），净变化 " +
+                    FormatUnixDate(matching.back().timestampUnix) + sysclean::i18n::Text(L"），净变化 ") +
                     FormatSignedBytes(trend.totalDeltaBytes);
     if (trend.averageBytesPerDay != 0) {
-        trend.summary += L"，日均 " + FormatSignedBytes(trend.averageBytesPerDay) + L"/天";
+        trend.summary += sysclean::i18n::Text(L"，日均 ") + FormatSignedBytes(trend.averageBytesPerDay) + sysclean::i18n::Text(L"/天");
     }
     return trend;
 }

@@ -2,11 +2,17 @@
 
 基于 **C++20 + Win32 + COM + MSI + CNG + VirtDisk + WMI + Direct2D + DirectWrite + DWM** 构建的纯原生、零第三方运行时依赖单文件维护工具。
 
+## 界面语言 / Interface language
+
+在左侧导航的「语言设置 / Language Settings」中选择「跟随系统 / Follow system」「简体中文」或「English」。默认根据 Windows 显示语言而非地区、输入法判断，简体中文（中国、新加坡）使用中文，其余语言回退到英文。选择保存在当前用户的 UI 注册表偏好中；切换空闲界面即时刷新。已有扫描、历史和 Windows 自身返回的诊断可能保留生成时语言，重新扫描即可更新可翻译的应用提示。操作系统原生对话框的语言也受已安装系统语言资源影响。路径、注册表名称、持久化键及文件格式不随界面语言变化。
+
+Choose **Language Settings → Follow system / English / 简体中文**. The default follows the Windows display language; unsupported languages fall back to English. The choice is persisted per Windows user. Labels update without restarting when idle; existing diagnostic messages and native Windows dialogs may retain their original language. File paths, internal identifiers and data formats are unchanged. The translation catalog lives in `src/ui/i18n/strings.inc` with locale selection and lookup in `src/ui/i18n.cpp`; adding another locale requires a corresponding translation column and locale mapping. `--self-test-i18n` validates the catalog without writing preferences or scanning files.
+
 ## 从「全部功能」进入专项工具
 
 - **清理白名单**　在「清理设置与白名单」中添加文件、目录或扩展名，WSL 路径需指定发行版。也可以右击清理或重复文件明细，选择本次忽略或永久保护。扫描后新加的保护项会在执行前复核。保护范围限于 SysClean 自行处理的文件，外部卸载程序、系统维护命令和清空回收站无法逐文件拦截。
 - **自定义清理规则**　指定 Windows 目录、匹配与排除模式、文件年龄、大小和递归范围。先预览，再勾选文件送入回收站。常规清理和命令行不会自动运行自定义规则。
-- **空间矩形图**　先在「空间与去重」中创建快照，再打开矩形图。矩形面积代表占用大小。可下钻目录、返回上级、查看文件类型和大文件排行。小文件汇总项受快照粒度限制。
+- **空间矩形图**　先在「空间与去重」中创建快照，再打开矩形图。矩形面积代表逻辑文件大小，不等于实际占用或可释放的物理磁盘空间。可下钻目录、返回上级、查看文件类型和大文件排行。小文件汇总项受快照粒度限制。
 - **异常增长**　打开空间分析或创建快照时，自动对比同一位置的最近两份快照。也可选择近 7 天、近 30 天或自定义基线，以界面显示的实际快照日期为准。默认标出增长至少 1 GiB，或增长至少 256 MiB 且增幅至少 50% 的位置。没有常驻监控。
 - **开发环境**　按需扫描 Windows 和 WSL 中的 Codex、agy、Claude、编辑器与包管理工具。可选缓存和至少 30 天的旧 .log 文件。项目依赖、构建产物、虚拟环境和模型等只显示占用。选择停止中的发行版可能启动它。Windows 清理使用回收站，WSL 删除需要确认且无法通过 Windows 回收站撤销。
 - **历史与备份**　可筛选、导出 CSV 和清空操作历史。默认保留 90 天，清空历史不会删除注册表备份。导入 .reg 前校验内容、请求确认并备份受影响的注册表状态，未知来源需额外确认。普通文件仅提供回收站入口，永久删除或清空回收站后无法通过本工具恢复。
@@ -27,8 +33,10 @@
 - 支持 `Ctrl+F` 实时关键字搜索过滤、三级联动三态复选框、`Shift+点击` 连续区间多选与流式实时进度。
 
 ### 2. 空间分析与去重
-- **目录快照与增减比对**：支持 Windows 任意固定磁盘、指定文件夹及 **`WSL: <Distro>`** 内部 Linux 根分区（`du -B1 -x`）快照（`.scsnap` 二进制格式，每层字节 100% 守恒），自动折叠透传父目录定位增长/缩减最快的根因热点，支持逐层下钻与面包屑导航。
-- **大文件与精准重复文件去重**：**三级漏斗去重**（大小筛选 -> 首尾 64 KB 指纹 -> Windows CNG `bcrypt.dll` SHA-256），自动排除 NTFS 硬链接（`GetFileInformationByHandle`），每组默认保留最早一份原始文件。UI 显示每组 SHA-256 校验凭证；默认跳过 `Windows`/`Program Files`/`ProgramData`/`AppData`/`node_modules` 等程序与运行库目录，`.dll`/`.sys`/`.pak` 等程序组件永不默认勾选。
+- **目录快照与增减比对**：支持 Windows 任意固定磁盘、指定文件夹及 **`WSL: <Distro>`** 内部 Linux 根分区（`du -B1 -x`）快照（`.scsnap` 二进制格式，按已记录项目进行逻辑字节汇总），自动折叠透传父目录定位增长/缩减最快的根因热点，支持逐层下钻与面包屑导航。
+- **大文件与同大小候选（默认，仅元数据）**：明确选择本地固定磁盘或目录，可覆盖用户授权的 Windows 系统目录和图片、视频、文档、下载等个人目录。仅枚举文件名、路径和大小等元数据，不读取文件字节、不计算哈希、不清理；同大小不是内容相同的证据，候选组禁止勾选回收。重解析点/云占位符、权限错误、跨卷以及扫描上限可能限制覆盖，界面和 JSON 显示相关计数。WSL 路径不支持此扫描，不会改扫系统盘。
+- **精准重复校验（显式选择）**：选择内容校验后，每次确认才读取符合保护范围的文件字节（大小筛选 -> 首尾 64 KB 指纹 -> CNG SHA-256）。受保护程序/系统目录和组件不读取文件内容；NTFS 硬链接排除。只有完整、已验证且保护策略可用的结果才可操作，全部默认不勾选，每组保留原件并执行前复核文件身份、保护策略和至少一个保留项；无法验证则跳过而非自动删除。即使内容校验成功，也不代表逻辑大小等于可释放磁盘空间。
+- **覆盖限制**：快照统计的是可访问的逻辑文件大小；权限、链接、节点上限和小文件汇总粒度可能导致覆盖不足，没有物理占用或全盘完整性保证。历史快照没有逐项覆盖证明。
 
 ### 3. 自启与组件治理
 - **四大自启渠道**：注册表 `Run` + 启动文件夹（通过 `StartupApproved` 与任务管理器 100% 同步）、第三方计划任务（`ITaskService`）、第三方自启服务（`SCM`）。
@@ -43,7 +51,7 @@
 - CLI：`SysClean.exe --apps [--filter=<keyword>] [--json]`
 
 ### 4. 限制与安全体检
-- **合规红线**：自动检测企业域/MDM 托管状态（`NetGetJoinInformation` + `Enrollments`）；企业受管设备只读透明展示，个人独立电脑异常策略支持备份 `.reg` 后解除；绝不强行摘钩或绕过 DRM/`SetWindowDisplayAffinity`。
+- **合规红线**：自动检测企业域/MDM 托管状态（`NetGetJoinInformation` + `Enrollments`）；同时区分本机 AD 域、Entra 设备加入、工作账户关联和 MDM 注册信号，逐项显示已观察、未观察和未知。观察到的策略值与可能的企业管理能力分开呈现；单个策略存在不能证明其来源或当前生效。企业受管或管理状态不明确时限制修复保持只读，独立个人电脑仅可在重新检查并经确认后处理本地异常策略；绝不强行摘钩或绕过 DRM/`SetWindowDisplayAffinity`。
 - **按键、截图与 Hook 排查**：本进程加载第三方 DLL 审计（`CreateToolhelp32Snapshot` + `WinVerifyTrust`）、`AppInit_DLLs`、18 组全局热键抢占探测、`.lnk` 隐藏热键清理、`Scancode Map`/`NoWinKeys` 及剪贴板独占进程定位。
 - **浏览器与系统限制**：Chrome/Edge/Brave/Firefox “由贵组织管理”策略翻译与解除、禁用任务管理器/注册表/CMD/自定义 `WUServer` 检查、Windows Defender 排除项只读审计。
 - **远控、根证书与驻留**：RDP/WinRM/第三方远控服务、活跃外部 `ESTABLISHED` TCP 连接（`GetExtendedTcpTable`）、代理/抓包自定义 Root CA 证书审计（`Crypt32.dll`）、PAC 代理脚本 (`AutoConfigURL`)、`IFEO` 映像劫持、WMI 永久事件订阅 (`root\subscription`) 与本地管理员组成员审计。
@@ -73,14 +81,18 @@ SysClean.exe --scan [--json] [--category=<slug>]
 SysClean.exe --clean [--dry-run] [--recycle] [--include-moderate] [--json] [--category=<slug>]
 SysClean.exe --snapshot [--target=<path>] [--json]
 SysClean.exe --diff <old.scsnap> <new.scsnap> [--json]
-SysClean.exe --duplicates [--target=<path>] [--json]
+SysClean.exe --duplicates --target=<path> [--verify-content] [--json]
 SysClean.exe --startup [--json]
 SysClean.exe --security-audit [--json]
 SysClean.exe --wsl-info [--json]
 SysClean.exe --self-test
+SysClean.exe --self-test-i18n
+SysClean.exe --self-test-metadata
 SysClean.exe --smoke-ui
 SysClean.exe --help
 ```
+
+> `--duplicates` 需要显式指定本地固定磁盘上的绝对目录。默认仅元数据；增加 `--verify-content` 明确表示同意对符合保护条件的候选文件读取字节并校验，不执行清理。未完整覆盖返回退出码 1，JSON 仍包含结果和覆盖统计；参数错误返回 2。
 
 > 清单使用 `requireAdministrator` 强制以管理员权限启动（双击自动弹出 UAC 确认）。CLI 诊断可附加 `--allow-non-admin`。
 

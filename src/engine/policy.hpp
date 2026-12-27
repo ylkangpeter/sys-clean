@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -46,5 +47,7 @@ public:
 };
 
 bool TestPolicy(std::string& error);
+// Internal regression fixture seam, never accepts CLI/UI or user paths.
+bool WithSyntheticPolicyForTest(const std::wstring& privateFixtureFile, const std::function<bool()>& test);
 
 } // namespace sysclean

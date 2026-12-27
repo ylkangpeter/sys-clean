@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/history.hpp"
 #include "engine/win_utils.hpp"
 #include "sysclean/engine.hpp"
@@ -107,14 +108,14 @@ bool ComputeSha256Bytes(const BYTE* data, size_t len, std::wstring& outHex, std:
     BcryptAlgGuard alg;
     NTSTATUS st = BCryptOpenAlgorithmProvider(&alg.h, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
     if (!BCRYPT_SUCCESS(st) || !alg.h) {
-        outError = L"初始化 SHA-256 哈希算法失败";
+        outError = sysclean::i18n::Text(L"初始化 SHA-256 哈希算法失败");
         return false;
     }
 
     BcryptHashGuard hash;
     st = BCryptCreateHash(alg.h, &hash.h, nullptr, 0, nullptr, 0, 0);
     if (!BCRYPT_SUCCESS(st) || !hash.h) {
-        outError = L"创建 SHA-256 哈希句柄失败";
+        outError = sysclean::i18n::Text(L"创建 SHA-256 哈希句柄失败");
         return false;
     }
 
@@ -123,7 +124,7 @@ bool ComputeSha256Bytes(const BYTE* data, size_t len, std::wstring& outHex, std:
         size_t chunk = std::min<size_t>(len - offset, 64 * 1024 * 1024);
         st = BCryptHashData(hash.h, const_cast<PUCHAR>(data + offset), static_cast<ULONG>(chunk), 0);
         if (!BCRYPT_SUCCESS(st)) {
-            outError = L"计算 SHA-256 数据摘要失败";
+            outError = sysclean::i18n::Text(L"计算 SHA-256 数据摘要失败");
             return false;
         }
         offset += chunk;
@@ -132,7 +133,7 @@ bool ComputeSha256Bytes(const BYTE* data, size_t len, std::wstring& outHex, std:
     BYTE digest[32] = {};
     st = BCryptFinishHash(hash.h, digest, sizeof(digest), 0);
     if (!BCRYPT_SUCCESS(st)) {
-        outError = L"完成 SHA-256 摘要计算失败";
+        outError = sysclean::i18n::Text(L"完成 SHA-256 摘要计算失败");
         return false;
     }
 
@@ -166,20 +167,20 @@ bool GenerateGuidHex(std::wstring& outHex) {
 
 bool EnsureDirRecursiveSafe(const std::wstring& dir, std::wstring& outError) {
     if (dir.empty()) {
-        outError = L"目录路径不能为空";
+        outError = sysclean::i18n::Text(L"目录路径不能为空");
         return false;
     }
     std::wstring norm = TrimTrailingSlash(NormalizeSlashes(dir));
     DWORD attrs = GetFileAttributesW(ToLongPath(norm).c_str());
     if (attrs != INVALID_FILE_ATTRIBUTES) {
         if (IsReparsePoint(attrs)) {
-            outError = L"拒绝使用重解析点/符号链接目录: " + norm;
+            outError = sysclean::i18n::Text(L"拒绝使用重解析点/符号链接目录: ") + norm;
             return false;
         }
         if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
             return true;
         }
-        outError = L"目标路径不是目录: " + norm;
+        outError = sysclean::i18n::Text(L"目标路径不是目录: ") + norm;
         return false;
     }
 
@@ -201,23 +202,23 @@ bool EnsureDirRecursiveSafe(const std::wstring& dir, std::wstring& outError) {
             return true;
         }
     }
-    outError = L"创建目录失败 (" + std::to_wstring(err) + L"): " + norm;
+    outError = sysclean::i18n::Text(L"创建目录失败 (") + std::to_wstring(err) + L"): " + norm;
     return false;
 }
 
 bool ResolveFullPathNoAds(const std::wstring& rawPath, std::wstring& outFull, std::wstring& outError) {
     outFull.clear();
     if (rawPath.empty()) {
-        outError = L"路径不能为空";
+        outError = sysclean::i18n::Text(L"路径不能为空");
         return false;
     }
     if (rawPath.find(L'\0') != std::wstring::npos) {
-        outError = L"路径包含非法空字符";
+        outError = sysclean::i18n::Text(L"路径包含非法空字符");
         return false;
     }
     for (wchar_t c : rawPath) {
         if (c < 0x20) {
-            outError = L"路径包含非法控制字符";
+            outError = sysclean::i18n::Text(L"路径包含非法控制字符");
             return false;
         }
     }
@@ -230,20 +231,20 @@ bool ResolveFullPathNoAds(const std::wstring& rawPath, std::wstring& outFull, st
     size_t colonPos = norm.find(L':');
     if (colonPos != std::wstring::npos) {
         if (colonPos != 1 || norm.find(L':', 2) != std::wstring::npos) {
-            outError = L"拒绝访问包含备用数据流(ADS)或非法冒号的路径";
+            outError = sysclean::i18n::Text(L"拒绝访问包含备用数据流(ADS)或非法冒号的路径");
             return false;
         }
     }
 
     DWORD needed = GetFullPathNameW(norm.c_str(), 0, nullptr, nullptr);
     if (needed == 0 || needed > 32768) {
-        outError = L"无法解析完整路径";
+        outError = sysclean::i18n::Text(L"无法解析完整路径");
         return false;
     }
     std::wstring buf(needed, L'\0');
     DWORD written = GetFullPathNameW(norm.c_str(), needed, buf.data(), nullptr);
     if (written == 0 || written >= needed) {
-        outError = L"解析完整路径失败";
+        outError = sysclean::i18n::Text(L"解析完整路径失败");
         return false;
     }
     buf.resize(written);
@@ -271,14 +272,14 @@ bool IsPathStrictlyInsideDir(
         // still guard literal directory name ".." defensively.
         std::wstring fileName = GetFileName(candFull);
         if (fileName == L"..") {
-            outError = L"检测到非法路径跳转";
+            outError = sysclean::i18n::Text(L"检测到非法路径跳转");
             return false;
         }
     }
 
     std::wstring candParent = GetParentDir(candFull);
     if (CanonicalKey(candParent) != CanonicalKey(baseFull)) {
-        outError = L"备份文件路径不在受信任的备份目录内: " + candidatePath;
+        outError = sysclean::i18n::Text(L"备份文件路径不在受信任的备份目录内: ") + candidatePath;
         return false;
     }
 
@@ -292,7 +293,7 @@ bool WriteAllBytes(HANDLE hFile, const BYTE* data, size_t totalBytes, std::wstri
         DWORD chunk = static_cast<DWORD>(std::min<size_t>(totalBytes - offset, 64 * 1024));
         DWORD written = 0;
         if (!WriteFile(hFile, data + offset, chunk, &written, nullptr) || written == 0) {
-            outError = L"写入文件失败 (" + std::to_wstring(GetLastError()) + L")";
+            outError = sysclean::i18n::Text(L"写入文件失败 (") + std::to_wstring(GetLastError()) + L")";
             return false;
         }
         offset += written;
@@ -318,31 +319,31 @@ bool ReadRegularFileBytesNoReparse(
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
         nullptr));
     if (!hFile.valid()) {
-        outError = L"无法打开文件 (" + std::to_wstring(GetLastError()) + L"): " + path;
+        outError = sysclean::i18n::Text(L"无法打开文件 (") + std::to_wstring(GetLastError()) + L"): " + path;
         return false;
     }
 
     BY_HANDLE_FILE_INFORMATION info = {};
     if (!GetFileInformationByHandle(hFile, &info)) {
-        outError = L"读取文件属性失败: " + path;
+        outError = sysclean::i18n::Text(L"读取文件属性失败: ") + path;
         return false;
     }
     if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        outError = L"拒绝读取重解析点/符号链接文件: " + path;
+        outError = sysclean::i18n::Text(L"拒绝读取重解析点/符号链接文件: ") + path;
         return false;
     }
     if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        outError = L"目标路径是目录而非文件: " + path;
+        outError = sysclean::i18n::Text(L"目标路径是目录而非文件: ") + path;
         return false;
     }
 
     LARGE_INTEGER sz = {};
     if (!GetFileSizeEx(hFile, &sz) || sz.QuadPart < 0) {
-        outError = L"无法获取文件大小: " + path;
+        outError = sysclean::i18n::Text(L"无法获取文件大小: ") + path;
         return false;
     }
     if (static_cast<uint64_t>(sz.QuadPart) > maxBytes) {
-        outError = L"文件超过安全大小上限: " + path;
+        outError = sysclean::i18n::Text(L"文件超过安全大小上限: ") + path;
         return false;
     }
 
@@ -355,7 +356,7 @@ bool ReadRegularFileBytesNoReparse(
         DWORD readBytes = 0;
         if (!ReadFile(hFile, outBytes.data() + offset, chunk, &readBytes, nullptr) || readBytes == 0) {
             outBytes.clear();
-            outError = L"读取文件内容失败 (" + std::to_wstring(GetLastError()) + L"): " + path;
+            outError = sysclean::i18n::Text(L"读取文件内容失败 (") + std::to_wstring(GetLastError()) + L"): " + path;
             return false;
         }
         offset += readBytes;
@@ -928,22 +929,22 @@ bool ParseCanonicalHiveName(std::wstring_view hive, HKEY& outRoot, std::wstring&
 
 bool ValidateRegSubKey(std::wstring_view subKey, std::wstring& outError) {
     if (subKey.empty()) {
-        outError = L"不允许直接操作注册表根键（子键路径不能为空）";
+        outError = sysclean::i18n::Text(L"不允许直接操作注册表根键（子键路径不能为空）");
         return false;
     }
     if (subKey.front() == L'\\' || subKey.back() == L'\\') {
-        outError = L"注册表子键路径不能以反斜杠开头或结尾";
+        outError = sysclean::i18n::Text(L"注册表子键路径不能以反斜杠开头或结尾");
         return false;
     }
     bool prevSlash = false;
     for (wchar_t c : subKey) {
         if (c < 0x20) {
-            outError = L"注册表子键路径包含非法控制字符";
+            outError = sysclean::i18n::Text(L"注册表子键路径包含非法控制字符");
             return false;
         }
         if (c == L'\\') {
             if (prevSlash) {
-                outError = L"注册表子键路径包含空分段(\\\\)";
+                outError = sysclean::i18n::Text(L"注册表子键路径包含空分段(\\\\)");
                 return false;
             }
             prevSlash = true;
@@ -964,7 +965,7 @@ int HexNibble(wchar_t c) {
 bool ParseQuotedRegString(std::wstring_view s, size_t& ioPos, std::wstring& outStr, std::wstring& outError) {
     outStr.clear();
     if (ioPos >= s.size() || s[ioPos] != L'"') {
-        outError = L"预期双引号开头的字符串";
+        outError = sysclean::i18n::Text(L"预期双引号开头的字符串");
         return false;
     }
     ++ioPos;
@@ -975,24 +976,24 @@ bool ParseQuotedRegString(std::wstring_view s, size_t& ioPos, std::wstring& outS
         }
         if (c == L'\\') {
             if (ioPos >= s.size()) {
-                outError = L"注册表字符串末尾存在未完成转义符";
+                outError = sysclean::i18n::Text(L"注册表字符串末尾存在未完成转义符");
                 return false;
             }
             wchar_t next = s[ioPos++];
             if (next == L'\\' || next == L'"') {
                 outStr.push_back(next);
             } else {
-                outError = L"注册表字符串包含不支持的转义序列";
+                outError = sysclean::i18n::Text(L"注册表字符串包含不支持的转义序列");
                 return false;
             }
         } else if (c < 0x20 && c != L'\t') {
-            outError = L"注册表字符串包含非法控制字符";
+            outError = sysclean::i18n::Text(L"注册表字符串包含非法控制字符");
             return false;
         } else {
             outStr.push_back(c);
         }
     }
-    outError = L"注册表字符串缺少结束双引号";
+    outError = sysclean::i18n::Text(L"注册表字符串缺少结束双引号");
     return false;
 }
 
@@ -1006,13 +1007,13 @@ bool ParseHexByteList(std::wstring_view rhs, std::vector<BYTE>& outBytes, std::w
         while (i < trimmed.size() && iswspace(trimmed[i])) ++i;
         if (i >= trimmed.size()) break;
         if (i + 1 >= trimmed.size()) {
-            outError = L"十六进制数据字节不完整";
+            outError = sysclean::i18n::Text(L"十六进制数据字节不完整");
             return false;
         }
         int hi = HexNibble(trimmed[i]);
         int lo = HexNibble(trimmed[i + 1]);
         if (hi < 0 || lo < 0) {
-            outError = L"十六进制数据包含非法字符";
+            outError = sysclean::i18n::Text(L"十六进制数据包含非法字符");
             return false;
         }
         outBytes.push_back(static_cast<BYTE>((hi << 4) | lo));
@@ -1020,13 +1021,13 @@ bool ParseHexByteList(std::wstring_view rhs, std::vector<BYTE>& outBytes, std::w
         while (i < trimmed.size() && iswspace(trimmed[i])) ++i;
         if (i < trimmed.size()) {
             if (trimmed[i] != L',') {
-                outError = L"十六进制字节列表缺少逗号分隔符";
+                outError = sysclean::i18n::Text(L"十六进制字节列表缺少逗号分隔符");
                 return false;
             }
             ++i;
             while (i < trimmed.size() && iswspace(trimmed[i])) ++i;
             if (i >= trimmed.size()) {
-                outError = L"十六进制字节列表存在多余尾部逗号";
+                outError = sysclean::i18n::Text(L"十六进制字节列表存在多余尾部逗号");
                 return false;
             }
         }
@@ -1045,13 +1046,13 @@ bool ValidateHexTypeAndSize(DWORD type, size_t byteCount, std::wstring& outError
         case REG_DWORD:
         case REG_DWORD_BIG_ENDIAN:
             if (byteCount != sizeof(DWORD)) {
-                outError = L"DWORD 值字节长度必须为 4";
+                outError = sysclean::i18n::Text(L"DWORD 值字节长度必须为 4");
                 return false;
             }
             return true;
         case REG_QWORD:
             if (byteCount != sizeof(uint64_t)) {
-                outError = L"QWORD 值字节长度必须为 8";
+                outError = sysclean::i18n::Text(L"QWORD 值字节长度必须为 8");
                 return false;
             }
             return true;
@@ -1060,12 +1061,12 @@ bool ValidateHexTypeAndSize(DWORD type, size_t byteCount, std::wstring& outError
         case REG_LINK:
         case REG_MULTI_SZ:
             if (byteCount % sizeof(wchar_t) != 0) {
-                outError = L"字符串类注册表值字节长度必须为偶数";
+                outError = sysclean::i18n::Text(L"字符串类注册表值字节长度必须为偶数");
                 return false;
             }
             return true;
         default:
-            outError = L"不支持的注册表值类型 (" + std::to_wstring(type) + L")";
+            outError = sysclean::i18n::Text(L"不支持的注册表值类型 (") + std::to_wstring(type) + L")";
             return false;
     }
 }
@@ -1100,7 +1101,7 @@ bool FormatRegValueLine(
     std::wstring& outError) {
     outLine.clear();
     if (dataLen > 0 && !data) {
-        outError = L"注册表值数据为空指针";
+        outError = sysclean::i18n::Text(L"注册表值数据为空指针");
         return false;
     }
     std::wstring prefix = valName.empty()
@@ -1113,7 +1114,7 @@ bool FormatRegValueLine(
             return true;
         case REG_SZ: {
             if (dataLen % sizeof(wchar_t) != 0) {
-                outError = L"REG_SZ 字节长度非法";
+                outError = sysclean::i18n::Text(L"REG_SZ 字节长度非法");
                 return false;
             }
             std::wstring_view sv(reinterpret_cast<const wchar_t*>(data), dataLen / sizeof(wchar_t));
@@ -1140,7 +1141,7 @@ bool FormatRegValueLine(
             return true;
         case REG_DWORD: {
             if (dataLen != sizeof(DWORD)) {
-                outError = L"REG_DWORD 字节长度非法";
+                outError = sysclean::i18n::Text(L"REG_DWORD 字节长度非法");
                 return false;
             }
             DWORD dw = 0;
@@ -1172,7 +1173,7 @@ bool FormatRegValueLine(
             outLine = prefix + FormatHexBytesW(data, dataLen, L"hex(b):") + L"\r\n";
             return true;
         default:
-            outError = L"不支持的注册表值类型 (" + std::to_wstring(type) + L")";
+            outError = sysclean::i18n::Text(L"不支持的注册表值类型 (") + std::to_wstring(type) + L")";
             return false;
     }
 }
@@ -1480,7 +1481,7 @@ bool WriteUniqueUtf16RegFile(
     for (int attempt = 0; attempt < 4; ++attempt) {
         std::wstring guid;
         if (!GenerateGuidHex(guid)) {
-            outError = L"生成回滚备份文件名 GUID 失败";
+            outError = sysclean::i18n::Text(L"生成回滚备份文件名 GUID 失败");
             return false;
         }
         std::wstring full = JoinPath(dir, prefix + L"_" + FormatTimestampCompact() + L"_" + guid + L".reg");
@@ -1495,7 +1496,7 @@ bool WriteUniqueUtf16RegFile(
         if (!hFile.valid()) {
             DWORD err = GetLastError();
             if (err == ERROR_FILE_EXISTS) continue;
-            outError = L"创建回滚备份文件失败 (" + std::to_wstring(err) + L"): " + full;
+            outError = sysclean::i18n::Text(L"创建回滚备份文件失败 (") + std::to_wstring(err) + L"): " + full;
             return false;
         }
 
@@ -1508,7 +1509,7 @@ bool WriteUniqueUtf16RegFile(
                   (FlushFileBuffers(hFile) != FALSE);
         if (!ok) {
             if (outError.empty()) {
-                outError = L"刷新回滚备份文件缓冲区失败";
+                outError = sysclean::i18n::Text(L"刷新回滚备份文件缓冲区失败");
             }
             hFile.close();
             DeleteFileW(ToLongPath(full).c_str());
@@ -1517,7 +1518,7 @@ bool WriteUniqueUtf16RegFile(
         outPath = full;
         return true;
     }
-    outError = L"创建唯一回滚备份文件失败（文件名冲突）";
+    outError = sysclean::i18n::Text(L"创建唯一回滚备份文件失败（文件名冲突）");
     return false;
 }
 
@@ -1553,7 +1554,7 @@ bool CaptureRollbackSnapshot(
             continue;
         }
         if (st != ERROR_SUCCESS) {
-            outError = L"创建回滚快照失败：无法读取注册表键 (" + std::to_wstring(st) + L"): " + fullKey;
+            outError = sysclean::i18n::Text(L"创建回滚快照失败：无法读取注册表键 (") + std::to_wstring(st) + L"): " + fullKey;
             return false;
         }
 
@@ -1574,7 +1575,7 @@ bool CaptureRollbackSnapshot(
                 continue;
             }
             if (qst != ERROR_SUCCESS) {
-                outError = L"创建回滚快照失败：无法查询注册表值 (" + std::to_wstring(qst) + L"): " + fullKey + L"\\" + displayName;
+                outError = sysclean::i18n::Text(L"创建回滚快照失败：无法查询注册表值 (") + std::to_wstring(qst) + L"): " + fullKey + L"\\" + displayName;
                 return false;
             }
 
@@ -1587,7 +1588,7 @@ bool CaptureRollbackSnapshot(
                 qst = RegQueryValueExW(hKey, queryName, nullptr, &curType, curData.data(), &readLen);
             }
             if (qst != ERROR_SUCCESS) {
-                outError = L"创建回滚快照失败：无法读取注册表值数据 (" + std::to_wstring(qst) + L"): " + fullKey + L"\\" + displayName;
+                outError = sysclean::i18n::Text(L"创建回滚快照失败：无法读取注册表值数据 (") + std::to_wstring(qst) + L"): " + fullKey + L"\\" + displayName;
                 return false;
             }
 
@@ -1671,13 +1672,13 @@ std::wstring OperationHistory::SanitizeText(const std::wstring& text, size_t max
 bool OperationHistory::Append(const HistoryRecord& record, std::wstring& outError) const {
     outError.clear();
     if (historyDir_.empty()) {
-        outError = L"历史记录目录不能为空";
+        outError = sysclean::i18n::Text(L"历史记录目录不能为空");
         return false;
     }
 
     MutexLockGuard lock(MakeHistoryLockName(historyDir_));
     if (!lock.locked) {
-        outError = L"获取历史记录跨进程锁超时";
+        outError = sysclean::i18n::Text(L"获取历史记录跨进程锁超时");
         return false;
     }
 
@@ -1709,7 +1710,7 @@ bool OperationHistory::Append(const HistoryRecord& record, std::wstring& outErro
     clean.backupSha256 = ToLowerTrim(clean.backupSha256);
 
     if (clean.action.empty()) {
-        outError = L"历史记录操作类型不能为空";
+        outError = sysclean::i18n::Text(L"历史记录操作类型不能为空");
         return false;
     }
     if (clean.status.empty()) {
@@ -1733,7 +1734,7 @@ bool OperationHistory::Append(const HistoryRecord& record, std::wstring& outErro
     std::wstring filePath = JoinPath(historyDir_, MonthlyLogFileName(clean.timestampUnix));
     DWORD attrs = GetFileAttributesW(ToLongPath(filePath).c_str());
     if (attrs != INVALID_FILE_ATTRIBUTES && IsReparsePoint(attrs)) {
-        outError = L"拒绝写入重解析点日志文件: " + filePath;
+        outError = sysclean::i18n::Text(L"拒绝写入重解析点日志文件: ") + filePath;
         return false;
     }
 
@@ -1746,19 +1747,19 @@ bool OperationHistory::Append(const HistoryRecord& record, std::wstring& outErro
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr));
     if (!hFile.valid()) {
-        outError = L"无法打开历史日志文件 (" + std::to_wstring(GetLastError()) + L"): " + filePath;
+        outError = sysclean::i18n::Text(L"无法打开历史日志文件 (") + std::to_wstring(GetLastError()) + L"): " + filePath;
         return false;
     }
 
     BY_HANDLE_FILE_INFORMATION info = {};
     if (!GetFileInformationByHandle(hFile, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        outError = L"拒绝写入重解析点日志文件: " + filePath;
+        outError = sysclean::i18n::Text(L"拒绝写入重解析点日志文件: ") + filePath;
         return false;
     }
 
     LARGE_INTEGER endPos = {};
     if (!SetFilePointerEx(hFile, endPos, nullptr, FILE_END)) {
-        outError = L"定位历史日志文件末尾失败: " + filePath;
+        outError = sysclean::i18n::Text(L"定位历史日志文件末尾失败: ") + filePath;
         return false;
     }
 
@@ -1767,7 +1768,7 @@ bool OperationHistory::Append(const HistoryRecord& record, std::wstring& outErro
         return false;
     }
     if (!FlushFileBuffers(hFile)) {
-        outError = L"刷新历史日志文件缓冲区失败 (" + std::to_wstring(GetLastError()) + L")";
+        outError = sysclean::i18n::Text(L"刷新历史日志文件缓冲区失败 (") + std::to_wstring(GetLastError()) + L")";
         return false;
     }
 
@@ -1804,7 +1805,7 @@ bool OperationHistory::LoadAll(
     outError.clear();
 
     if (historyDir_.empty()) {
-        outError = L"历史记录目录不能为空";
+        outError = sysclean::i18n::Text(L"历史记录目录不能为空");
         return false;
     }
     if (!PathExistsRaw(historyDir_)) {
@@ -1812,13 +1813,13 @@ bool OperationHistory::LoadAll(
     }
     DWORD dirAttrs = GetFileAttributesW(ToLongPath(historyDir_).c_str());
     if (dirAttrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(dirAttrs) || !(dirAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
-        outError = L"历史记录目录无效或为重解析点: " + historyDir_;
+        outError = sysclean::i18n::Text(L"历史记录目录无效或为重解析点: ") + historyDir_;
         return false;
     }
 
     MutexLockGuard lock(MakeHistoryLockName(historyDir_));
     if (!lock.locked) {
-        outError = L"获取历史记录跨进程锁超时";
+        outError = sysclean::i18n::Text(L"获取历史记录跨进程锁超时");
         return false;
     }
 
@@ -1938,22 +1939,22 @@ bool OperationHistory::Query(
 
 std::wstring OperationHistory::FormatDetails(const HistoryRecord& record) {
     std::wstring s;
-    s += L"记录ID: " + record.id + L"\r\n";
-    s += L"时间: " + (record.timestampLocal.empty() ? FormatUnixLocal(record.timestampUnix) : record.timestampLocal) + L"\r\n";
-    s += L"操作类型: " + record.action + L"\r\n";
-    s += L"目标: " + record.target + L"\r\n";
-    s += L"状态: " + record.status + L"\r\n";
-    s += L"处理数量: " + FormatCount(static_cast<size_t>(record.itemCount)) + L" 项\r\n";
-    s += L"永久释放: " + FormatBytes(record.bytesFreed) + L"\r\n";
-    s += L"移入回收站: " + FormatBytes(record.bytesRecycled) + L"\r\n";
+    s += sysclean::i18n::Text(L"记录ID: ") + record.id + L"\r\n";
+    s += sysclean::i18n::Text(L"时间: ") + (record.timestampLocal.empty() ? FormatUnixLocal(record.timestampUnix) : record.timestampLocal) + L"\r\n";
+    s += sysclean::i18n::Text(L"操作类型: ") + sysclean::i18n::Display(record.action) + L"\r\n";
+    s += sysclean::i18n::Text(L"目标: ") + record.target + L"\r\n";
+    s += sysclean::i18n::Text(L"状态: ") + sysclean::i18n::Display(record.status) + L"\r\n";
+    s += sysclean::i18n::Text(L"处理数量: ") + FormatCount(static_cast<size_t>(record.itemCount)) + sysclean::i18n::Text(L" 项\r\n");
+    s += sysclean::i18n::Text(L"永久释放: ") + FormatBytes(record.bytesFreed) + L"\r\n";
+    s += sysclean::i18n::Text(L"移入回收站: ") + FormatBytes(record.bytesRecycled) + L"\r\n";
     if (!record.detail.empty()) {
-        s += L"详情: " + record.detail + L"\r\n";
+        s += sysclean::i18n::Text(L"详情: ") + sysclean::i18n::Diagnostic(record.detail) + L"\r\n";
     }
     if (!record.backupFile.empty()) {
-        s += L"关联备份: " + record.backupFile + L"\r\n";
+        s += sysclean::i18n::Text(L"关联备份: ") + record.backupFile + L"\r\n";
     }
     if (!record.backupSha256.empty()) {
-        s += L"备份SHA256: " + record.backupSha256 + L"\r\n";
+        s += sysclean::i18n::Text(L"备份SHA256: ") + record.backupSha256 + L"\r\n";
     }
     return s;
 }
@@ -1976,11 +1977,11 @@ bool OperationHistory::ExportCsv(
     DWORD existingAttrs = GetFileAttributesW(ToLongPath(resolved).c_str());
     if (existingAttrs != INVALID_FILE_ATTRIBUTES) {
         if (IsReparsePoint(existingAttrs)) {
-            outError = L"拒绝覆盖重解析点文件: " + resolved;
+            outError = sysclean::i18n::Text(L"拒绝覆盖重解析点文件: ") + resolved;
             return false;
         }
         if ((existingAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            outError = L"导出目标路径是目录: " + resolved;
+            outError = sysclean::i18n::Text(L"导出目标路径是目录: ") + resolved;
             return false;
         }
     }
@@ -2023,7 +2024,7 @@ bool OperationHistory::ExportCsv(
 
     std::wstring guid;
     if (!GenerateGuidHex(guid)) {
-        outError = L"生成临时导出文件名失败";
+        outError = sysclean::i18n::Text(L"生成临时导出文件名失败");
         return false;
     }
     std::wstring tmpPath = resolved + L"." + guid.substr(0, 12) + L".tmp";
@@ -2037,7 +2038,7 @@ bool OperationHistory::ExportCsv(
             FILE_ATTRIBUTE_NORMAL,
             nullptr));
         if (!hFile.valid()) {
-            outError = L"创建临时 CSV 文件失败 (" + std::to_wstring(GetLastError()) + L"): " + tmpPath;
+            outError = sysclean::i18n::Text(L"创建临时 CSV 文件失败 (") + std::to_wstring(GetLastError()) + L"): " + tmpPath;
             return false;
         }
         bool ok = WriteAllBytes(hFile, reinterpret_cast<const BYTE*>(csv.data()), csv.size(), outError) &&
@@ -2045,7 +2046,7 @@ bool OperationHistory::ExportCsv(
         if (!ok) {
             hFile.close();
             DeleteFileW(ToLongPath(tmpPath).c_str());
-            if (outError.empty()) outError = L"写入 CSV 缓冲区失败";
+            if (outError.empty()) outError = sysclean::i18n::Text(L"写入 CSV 缓冲区失败");
             return false;
         }
     }
@@ -2053,7 +2054,7 @@ bool OperationHistory::ExportCsv(
     if (!MoveFileExW(ToLongPath(tmpPath).c_str(),
                      ToLongPath(resolved).c_str(),
                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        outError = L"提交导出 CSV 文件失败 (" + std::to_wstring(GetLastError()) + L"): " + resolved;
+        outError = sysclean::i18n::Text(L"提交导出 CSV 文件失败 (") + std::to_wstring(GetLastError()) + L"): " + resolved;
         DeleteFileW(ToLongPath(tmpPath).c_str());
         return false;
     }
@@ -2067,7 +2068,7 @@ bool OperationHistory::PruneExpired(
     outRemovedFiles = 0;
     outError.clear();
     if (historyDir_.empty()) {
-        outError = L"历史记录目录不能为空";
+        outError = sysclean::i18n::Text(L"历史记录目录不能为空");
         return false;
     }
     if (!PathExistsRaw(historyDir_)) {
@@ -2076,7 +2077,7 @@ bool OperationHistory::PruneExpired(
 
     MutexLockGuard lock(MakeHistoryLockName(historyDir_));
     if (!lock.locked) {
-        outError = L"获取历史记录跨进程锁超时";
+        outError = sysclean::i18n::Text(L"获取历史记录跨进程锁超时");
         return false;
     }
 
@@ -2102,7 +2103,7 @@ bool OperationHistory::PruneExpired(
                 if (DeleteFileW(ToLongPath(full).c_str())) {
                     ++outRemovedFiles;
                 } else {
-                    outError = L"删除过期历史日志失败: " + full;
+                    outError = sysclean::i18n::Text(L"删除过期历史日志失败: ") + full;
                     return false;
                 }
             }
@@ -2115,7 +2116,7 @@ bool OperationHistory::ClearHistory(size_t& outRemovedFiles, std::wstring& outEr
     outRemovedFiles = 0;
     outError.clear();
     if (historyDir_.empty()) {
-        outError = L"历史记录目录不能为空";
+        outError = sysclean::i18n::Text(L"历史记录目录不能为空");
         return false;
     }
     if (!PathExistsRaw(historyDir_)) {
@@ -2123,13 +2124,13 @@ bool OperationHistory::ClearHistory(size_t& outRemovedFiles, std::wstring& outEr
     }
     DWORD dirAttrs = GetFileAttributesW(ToLongPath(historyDir_).c_str());
     if (dirAttrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(dirAttrs) || !(dirAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
-        outError = L"历史记录目录无效或为重解析点: " + historyDir_;
+        outError = sysclean::i18n::Text(L"历史记录目录无效或为重解析点: ") + historyDir_;
         return false;
     }
 
     MutexLockGuard lock(MakeHistoryLockName(historyDir_));
     if (!lock.locked) {
-        outError = L"获取历史记录跨进程锁超时";
+        outError = sysclean::i18n::Text(L"获取历史记录跨进程锁超时");
         return false;
     }
 
@@ -2149,7 +2150,7 @@ bool OperationHistory::ClearHistory(size_t& outRemovedFiles, std::wstring& outEr
             if (DeleteFileW(ToLongPath(full).c_str())) {
                 ++outRemovedFiles;
             } else {
-                outError = L"清理历史日志文件失败 (" + std::to_wstring(GetLastError()) + L"): " + full;
+                outError = sysclean::i18n::Text(L"清理历史日志文件失败 (") + std::to_wstring(GetLastError()) + L"): " + full;
                 return false;
             }
         } while (FindNextFileW(fg, &wfd));
@@ -2244,7 +2245,7 @@ bool BackupManager::InspectFile(const std::wstring& filePath, BackupFileInfo& ou
         return false;
     }
     if (GetExtensionLower(resolved) != L".reg") {
-        outError = L"仅支持 .reg 注册表备份文件: " + resolved;
+        outError = sysclean::i18n::Text(L"仅支持 .reg 注册表备份文件: ") + resolved;
         return false;
     }
 
@@ -2276,7 +2277,7 @@ bool BackupManager::Discover(std::vector<BackupFileInfo>& outBackups, std::wstri
     outError.clear();
 
     if (backupDir_.empty()) {
-        outError = L"备份目录不能为空";
+        outError = sysclean::i18n::Text(L"备份目录不能为空");
         return false;
     }
     if (!PathExistsRaw(backupDir_)) {
@@ -2284,7 +2285,7 @@ bool BackupManager::Discover(std::vector<BackupFileInfo>& outBackups, std::wstri
     }
     DWORD dirAttrs = GetFileAttributesW(ToLongPath(backupDir_).c_str());
     if (dirAttrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(dirAttrs) || !(dirAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
-        outError = L"备份目录无效或为重解析点: " + backupDir_;
+        outError = sysclean::i18n::Text(L"备份目录无效或为重解析点: ") + backupDir_;
         return false;
     }
 
@@ -2322,7 +2323,7 @@ BackupImportResult BackupManager::ImportBackup(
     BackupImportResult res;
 
     if (!confirmFn) {
-        res.error = L"导入注册表备份必须提供确认回调";
+        res.error = sysclean::i18n::Text(L"导入注册表备份必须提供确认回调");
         return res;
     }
 
@@ -2331,7 +2332,7 @@ BackupImportResult BackupManager::ImportBackup(
         return res;
     }
     if (GetExtensionLower(resolved) != L".reg") {
-        res.error = L"仅支持导入 .reg 注册表备份文件";
+        res.error = sysclean::i18n::Text(L"仅支持导入 .reg 注册表备份文件");
         return res;
     }
 
@@ -2355,11 +2356,11 @@ BackupImportResult BackupManager::ImportBackup(
 
     ParsedRegDocument doc;
     if (!ParseRegBytes(rawBytes, info, doc)) {
-        res.error = info.parseError.empty() ? L"备份文件校验未通过，已拒绝导入" : info.parseError;
+        res.error = info.parseError.empty() ? sysclean::i18n::Text(L"备份文件校验未通过，已拒绝导入") : info.parseError;
         return res;
     }
     if (info.hasUnsafeDirectives || !info.isUtf16Le || !info.hasValidHeader) {
-        res.error = L"备份文件包含不安全指令或格式无效，已拒绝导入";
+        res.error = sysclean::i18n::Text(L"备份文件包含不安全指令或格式无效，已拒绝导入");
         return res;
     }
 
@@ -2375,7 +2376,7 @@ BackupImportResult BackupManager::ImportBackup(
     }
     if (!confirmFn(req1)) {
         res.cancelled = true;
-        res.error = L"用户已取消导入";
+        res.error = sysclean::i18n::Text(L"用户已取消导入");
         return res;
     }
 
@@ -2390,7 +2391,7 @@ BackupImportResult BackupManager::ImportBackup(
         const BackupConfirmCallback& extraCb = unknownOriginConfirmFn ? unknownOriginConfirmFn : confirmFn;
         if (!extraCb(req2)) {
             res.cancelled = true;
-            res.error = L"未知来源备份未通过二次确认，已取消导入";
+            res.error = sysclean::i18n::Text(L"未知来源备份未通过二次确认，已取消导入");
             return res;
         }
     }
@@ -2398,7 +2399,7 @@ BackupImportResult BackupManager::ImportBackup(
     // Step 3: Mandatory rollback .reg snapshot of current affected values before touching the registry.
     std::wstring rollbackErr;
     if (!CaptureRollbackSnapshot(info, doc, backupDir_, res.rollbackBackupFile, res.notes, rollbackErr)) {
-        res.error = rollbackErr.empty() ? L"创建导入前回滚备份失败，已中止导入" : rollbackErr;
+        res.error = rollbackErr.empty() ? sysclean::i18n::Text(L"创建导入前回滚备份失败，已中止导入") : rollbackErr;
         return res;
     }
 
@@ -2445,7 +2446,7 @@ BackupImportResult BackupManager::ImportBackup(
 
     res.succeeded = (res.valuesSkipped == 0);
     if (!res.succeeded) {
-        res.error = L"部分注册表值写入失败，可使用回滚文件恢复: " + res.rollbackBackupFile;
+        res.error = sysclean::i18n::Text(L"部分注册表值写入失败，可使用回滚文件恢复: ") + res.rollbackBackupFile;
     }
 
     // Record rollback & import result in configured historyDir_ (stays isolated in tests).
@@ -2474,26 +2475,26 @@ bool BackupManager::DeleteBackup(const std::wstring& filePath, std::wstring& out
         return false;
     }
     if (GetExtensionLower(resolved) != L".reg") {
-        outError = L"仅允许删除 .reg 注册表备份文件: " + resolved;
+        outError = sysclean::i18n::Text(L"仅允许删除 .reg 注册表备份文件: ") + resolved;
         return false;
     }
 
     DWORD attrs = GetFileAttributesW(ToLongPath(resolved).c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES) {
-        outError = L"备份文件不存在: " + resolved;
+        outError = sysclean::i18n::Text(L"备份文件不存在: ") + resolved;
         return false;
     }
     if (IsReparsePoint(attrs)) {
-        outError = L"拒绝删除重解析点/符号链接: " + resolved;
+        outError = sysclean::i18n::Text(L"拒绝删除重解析点/符号链接: ") + resolved;
         return false;
     }
     if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        outError = L"目标路径是目录而非备份文件: " + resolved;
+        outError = sysclean::i18n::Text(L"目标路径是目录而非备份文件: ") + resolved;
         return false;
     }
 
     if (!DeleteFileW(ToLongPath(resolved).c_str())) {
-        outError = L"删除备份文件失败 (" + std::to_wstring(GetLastError()) + L"): " + resolved;
+        outError = sysclean::i18n::Text(L"删除备份文件失败 (") + std::to_wstring(GetLastError()) + L"): " + resolved;
         return false;
     }
     return true;

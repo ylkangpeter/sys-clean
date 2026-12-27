@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include <algorithm>
 #include "engine/protected_cleanup.hpp"
 #include "engine/history.hpp"
@@ -50,9 +51,9 @@ std::string RiskSlug(RiskLevel r) {
 
 std::wstring FormatElapsedZh(uint64_t seconds) {
     if (seconds < 60) {
-        return std::to_wstring(seconds) + L" 秒";
+        return std::to_wstring(seconds) + sysclean::i18n::Text(L" 秒");
     }
-    return std::to_wstring(seconds / 60) + L" 分 " + std::to_wstring(seconds % 60) + L" 秒";
+    return std::to_wstring(seconds / 60) + sysclean::i18n::Text(L" 分 ") + std::to_wstring(seconds % 60) + sysclean::i18n::Text(L" 秒");
 }
 
 bool RunHiddenCommand(
@@ -152,7 +153,7 @@ ScanReport Engine::Scan(
 
     ProtectionPolicy policy;
     if(!policy.Load(report.protectionError)){
-        if(onProgress) onProgress(L"白名单读取失败",report.protectionError,1,0);
+        if(onProgress) onProgress(sysclean::i18n::Text(L"白名单读取失败"),report.protectionError,1,0);
         return report;
     }
     ProgressEvent ev;
@@ -167,7 +168,7 @@ ScanReport Engine::Scan(
         if (onDetailedProgress) onDetailedProgress(ev);
     };
 
-    emitProgress(L"正在建立已安装软件指纹索引", L"枚举卸载列表、服务、UWP 与开始菜单...", 0.02, 0);
+    emitProgress(sysclean::i18n::Text(L"正在建立已安装软件指纹索引"), sysclean::i18n::Text(L"枚举卸载列表、服务、UWP 与开始菜单..."), 0.02, 0);
 
     InstalledSoftwareIndex index;
     if (ShouldRunCategory(CategoryId::InstallLeftovers, filterCategories) || filterCategories.empty()) {
@@ -194,7 +195,7 @@ ScanReport Engine::Scan(
         if (cancelFlag.load()) return;
         ev.activeCategory = idx;
         ev.categoryState[idx] = 1;
-        emitProgress(std::wstring(L"正在搜索: ") + GetCategoryMeta(catId).title, L"准备扫描...", ev.progress01, ctx.runningBytes);
+        emitProgress(std::wstring(sysclean::i18n::Text(L"正在搜索: ")) + sysclean::i18n::Text(GetCategoryMeta(catId).title), sysclean::i18n::Text(L"准备扫描..."), ev.progress01, ctx.runningBytes);
 
         size_t beforeRules = report.rules.size();
         fn(ctx, report.rules);
@@ -211,8 +212,8 @@ ScanReport Engine::Scan(
         ev.categoryItems[idx] = catItems;
         ev.categoryState[idx] = 2;
         ++ev.processedCount;
-        emitProgress(std::wstring(L"已完成: ") + GetCategoryMeta(catId).title,
-                     FormatBytes(catBytes) + L" · " + FormatCount(catItems) + L" 项",
+        emitProgress(std::wstring(sysclean::i18n::Text(L"已完成: ")) + sysclean::i18n::Text(GetCategoryMeta(catId).title),
+                     FormatBytes(catBytes) + L" · " + FormatCount(catItems) + sysclean::i18n::Text(L" 项"),
                      static_cast<double>(ev.processedCount) / static_cast<double>(ev.totalCount),
                      ctx.runningBytes);
     };
@@ -230,8 +231,8 @@ ScanReport Engine::Scan(
     ev.activeCategory = -1;
 
     emitProgress(
-        cancelFlag.load() ? L"扫描已取消" : L"深度扫描完成",
-        L"共发现 " + FormatCount(report.TotalDiscoveredItems()) + L" 项",
+        cancelFlag.load() ? sysclean::i18n::Text(L"扫描已取消") : sysclean::i18n::Text(L"深度扫描完成"),
+        sysclean::i18n::Text(L"共发现 ") + FormatCount(report.TotalDiscoveredItems()) + sysclean::i18n::Text(L" 项"),
         1.0,
         report.TotalDiscoveredBytes());
     return report;
@@ -250,7 +251,7 @@ CleanReport Engine::Clean(
     std::wstring policyError;
     if(!policy.Load(policyError)){
         ++out.errorsCount;
-        out.notes.push_back(L"无法读取白名单，已停止清理："+policyError);
+        out.notes.push_back(sysclean::i18n::Text(L"无法读取白名单，已停止清理：")+policyError);
         return out;
     }
     ScanReport preview;
@@ -259,11 +260,11 @@ CleanReport Engine::Clean(
     out.itemsSkippedProtected=targets.itemsSkippedProtected;
     for(auto& r:targets.rules)FilterProtected(r,policy,out.itemsSkippedProtected,cancelFlag,true);
     if(out.itemsSkippedProtected)
-        out.notes.push_back(L"白名单保护或无法安全处理，已跳过 "+FormatCount(out.itemsSkippedProtected)+L" 项");
+        out.notes.push_back(sysclean::i18n::Text(L"白名单保护或无法安全处理，已跳过 ")+FormatCount(out.itemsSkippedProtected)+sysclean::i18n::Text(L" 项"));
     if(cancelFlag.load()){out.cancelled=true;return out;}
     size_t totalToProcess = targets.TotalSelectedItems();
     if (totalToProcess == 0) {
-        out.notes.push_back(L"没有选中的清理项目");
+        out.notes.push_back(sysclean::i18n::Text(L"没有选中的清理项目"));
         return out;
     }
 
@@ -331,7 +332,7 @@ CleanReport Engine::Clean(
                             ++out.itemsSkippedUnsupported;
                             if (!notedBinReject) {
                                 notedBinReject = true;
-                                out.notes.push_back(L"回收站模式下已拒绝清空回收站操作");
+                                out.notes.push_back(sysclean::i18n::Text(L"回收站模式下已拒绝清空回收站操作"));
                             }
                             break;
                         case ItemActionKind::DeleteRegistryKey:
@@ -349,7 +350,7 @@ CleanReport Engine::Clean(
                 }
             }
         }
-        out.notes.push_back(L"演练模式 (Dry-Run)：未执行任何实际删除操作");
+        out.notes.push_back(sysclean::i18n::Text(L"演练模式 (Dry-Run)：未执行任何实际删除操作"));
         auto t1 = std::chrono::steady_clock::now();
         out.durationSeconds = std::chrono::duration<double>(t1 - t0).count();
         return out;
@@ -389,13 +390,13 @@ CleanReport Engine::Clean(
     if (!regTargets.empty() && options.backupRegistry) {
         std::wstring backupDir = options.backupDirectory.empty() ? DefaultBackupDirectory() : options.backupDirectory;
         std::wstring backupErr;
-        emitClean(L"正在备份注册表项", backupDir, 0.03, 0, 0, true);
+        emitClean(sysclean::i18n::Text(L"正在备份注册表项"), backupDir, 0.03, 0, 0, true);
         if (!scanners::ExportRegistryBackup(regTargets, backupDir, out.registryBackupFile, backupErr)) {
             allowRegDelete = false;
             ++out.errorsCount;
-            out.notes.push_back(L"注册表备份失败，已安全跳过所有注册表清理项: " + backupErr);
+            out.notes.push_back(sysclean::i18n::Text(L"注册表备份失败，已安全跳过所有注册表清理项: ") + backupErr);
         } else {
-            out.notes.push_back(L"已自动导出注册表备份: " + out.registryBackupFile);
+            out.notes.push_back(sysclean::i18n::Text(L"已自动导出注册表备份: ") + out.registryBackupFile);
         }
     }
 
@@ -418,8 +419,8 @@ CleanReport Engine::Clean(
     auto flushRecycleBatch = [&]() {
         if (recycleBatch.empty()) return;
         emitClean(
-            L"正在移至回收站",
-            L"批量移入 " + FormatCount(recycleBatch.size()) + L" 项 (" + FormatBytes(recycleBatchBytes) + L")...",
+            sysclean::i18n::Text(L"正在移至回收站"),
+            sysclean::i18n::Text(L"批量移入 ") + FormatCount(recycleBatch.size()) + sysclean::i18n::Text(L" 项 (") + FormatBytes(recycleBatchBytes) + L")...",
             currentPct, processed, out.bytesFreed + out.bytesRecycled, true);
 
         uint64_t liveBatchRecycled = 0;
@@ -429,7 +430,7 @@ CleanReport Engine::Clean(
             nullptr,
             [&](const std::wstring& curPath, uint64_t deltaBytes) {
                 liveBatchRecycled += deltaBytes;
-                emitClean(L"正在移至回收站", curPath, currentPct, processed,
+                emitClean(sysclean::i18n::Text(L"正在移至回收站"), curPath, currentPct, processed,
                           out.bytesFreed + out.bytesRecycled + liveBatchRecycled, false);
             });
 
@@ -454,7 +455,7 @@ CleanReport Engine::Clean(
                     ++out.itemsSkippedUnsupported;
                     if (!notedRecycleUnsupported) {
                         notedRecycleUnsupported = true;
-                        out.notes.push_back(L"部分项目路径不支持回收站（超长路径/网络路径/重解析点），已安全跳过且未永久删除");
+                        out.notes.push_back(sysclean::i18n::Text(L"部分项目路径不支持回收站（超长路径/网络路径/重解析点），已安全跳过且未永久删除"));
                     }
                     break;
                 case RecycleItemStatus::SkippedLocked:
@@ -462,7 +463,7 @@ CleanReport Engine::Clean(
                     ++out.itemsSkippedLocked;
                     if (!notedRecycleSkipped) {
                         notedRecycleSkipped = true;
-                        out.notes.push_back(L"部分项目正被占用或权限受限，无法移至回收站，已跳过");
+                        out.notes.push_back(sysclean::i18n::Text(L"部分项目正被占用或权限受限，无法移至回收站，已跳过"));
                     }
                     break;
                 case RecycleItemStatus::Cancelled:
@@ -477,7 +478,7 @@ CleanReport Engine::Clean(
                     ++out.errorsCount;
                     if (!notedRecycleError) {
                         notedRecycleError = true;
-                        out.notes.push_back(L"部分项目移至回收站失败，已保留原位并记录错误");
+                        out.notes.push_back(sysclean::i18n::Text(L"部分项目移至回收站失败，已保留原位并记录错误"));
                     }
                     break;
             }
@@ -504,7 +505,7 @@ CleanReport Engine::Clean(
                                      item.actionKind == ItemActionKind::EmptyRecycleBin);
             bool forceEmit = (processed == 1 || processed == totalToProcess || ruleFirstItem || isBlockingAction);
             ruleFirstItem = false;
-            emitClean(L"正在清理: " + rule.name, item.path, currentPct, processed, out.bytesFreed + out.bytesRecycled, forceEmit);
+            emitClean(sysclean::i18n::Text(L"正在清理: ") + rule.name, item.path, currentPct, processed, out.bytesFreed + out.bytesRecycled, forceEmit);
 
             switch (item.actionKind) {
                 case ItemActionKind::RemoveFile: {
@@ -547,7 +548,7 @@ CleanReport Engine::Clean(
                             item.path, cancelFlag, st, true,
                             [&](const std::wstring& curPath, uint64_t deltaBytes) {
                                 liveCounter += deltaBytes;
-                                emitClean(L"正在清理: " + rule.name, curPath, currentPct, processed, liveCounter, false);
+                                emitClean(sysclean::i18n::Text(L"正在清理: ") + rule.name, curPath, currentPct, processed, liveCounter, false);
                             });
                         out.bytesFreed += st.bytesDeleted;
                         out.itemsSkippedLocked += st.skippedLocked;
@@ -576,7 +577,7 @@ CleanReport Engine::Clean(
                             nullptr,
                             [&](const std::wstring& curPath, uint64_t deltaBytes) {
                                 liveCounter += deltaBytes;
-                                emitClean(L"正在移至回收站: " + rule.name, curPath, currentPct, processed, liveCounter, false);
+                                emitClean(sysclean::i18n::Text(L"正在移至回收站: ") + rule.name, curPath, currentPct, processed, liveCounter, false);
                             });
                         out.bytesRecycled += dirRes.bytesRecycled;
                         out.itemsRecycled += dirRes.itemsRecycled;
@@ -585,15 +586,15 @@ CleanReport Engine::Clean(
                         out.errorsCount += dirRes.errorsCount;
                         if (dirRes.itemsSkippedUnsupported > 0 && !notedRecycleUnsupported) {
                             notedRecycleUnsupported = true;
-                            out.notes.push_back(L"部分目录子项路径不支持回收站（超长路径/网络路径/重解析点），已安全跳过且未永久删除");
+                            out.notes.push_back(sysclean::i18n::Text(L"部分目录子项路径不支持回收站（超长路径/网络路径/重解析点），已安全跳过且未永久删除"));
                         }
                         if (dirRes.itemsSkippedLocked > 0 && !notedRecycleSkipped) {
                             notedRecycleSkipped = true;
-                            out.notes.push_back(L"部分目录子项正被占用或权限受限，无法移至回收站，已跳过");
+                            out.notes.push_back(sysclean::i18n::Text(L"部分目录子项正被占用或权限受限，无法移至回收站，已跳过"));
                         }
                         if (dirRes.errorsCount > 0 && !notedRecycleError) {
                             notedRecycleError = true;
-                            out.notes.push_back(L"部分目录子项移至回收站失败，已保留原位并记录错误");
+                            out.notes.push_back(sysclean::i18n::Text(L"部分目录子项移至回收站失败，已保留原位并记录错误"));
                         }
                         if (dirRes.cancelled || cancelFlag.load(std::memory_order_relaxed)) {
                             operationCancelled = true;
@@ -614,7 +615,7 @@ CleanReport Engine::Clean(
                             item.path, cancelFlag, st, false,
                             [&](const std::wstring& curPath, uint64_t deltaBytes) {
                                 liveCounter += deltaBytes;
-                                emitClean(L"正在清理: " + rule.name, curPath, currentPct, processed, liveCounter, false);
+                                emitClean(sysclean::i18n::Text(L"正在清理: ") + rule.name, curPath, currentPct, processed, liveCounter, false);
                             });
                         out.bytesFreed += st.bytesDeleted;
                         out.itemsSkippedLocked += st.skippedLocked;
@@ -639,7 +640,7 @@ CleanReport Engine::Clean(
                         ++out.itemsSkippedUnsupported;
                         if (!notedBinRejected) {
                             notedBinRejected = true;
-                            out.notes.push_back(L"回收站模式下已拒绝清空回收站操作");
+                            out.notes.push_back(sysclean::i18n::Text(L"回收站模式下已拒绝清空回收站操作"));
                         }
                         item.selected = false;
                         break;
@@ -706,14 +707,14 @@ CleanReport Engine::Clean(
                     flushRecycleBatch();
                     if (isCancelled()) break;
                     emitClean(
-                        L"正在执行系统命令: " + rule.name,
-                        item.path + L"（系统后台处理中，请稍候...）",
+                        sysclean::i18n::Text(L"正在执行系统命令: ") + rule.name,
+                        item.path + sysclean::i18n::Text(L"（系统后台处理中，请稍候...）"),
                         currentPct, processed, out.bytesFreed + out.bytesRecycled, true);
                     DWORD exitCode = 0;
                     if (RunHiddenCommand(item.path, cancelFlag, exitCode, [&](uint64_t elapsedSec) {
                             emitClean(
-                                L"正在执行系统命令: " + rule.name,
-                                item.path + L"（已运行 " + FormatElapsedZh(elapsedSec) + L"，系统后台处理中...）",
+                                sysclean::i18n::Text(L"正在执行系统命令: ") + rule.name,
+                                item.path + sysclean::i18n::Text(L"（已运行 ") + FormatElapsedZh(elapsedSec) + sysclean::i18n::Text(L"，系统后台处理中...）"),
                                 currentPct, processed, out.bytesFreed + out.bytesRecycled, true);
                         }) && exitCode == 0) {
                         out.bytesFreed += item.sizeBytes;
@@ -743,7 +744,7 @@ CleanReport Engine::Clean(
 
     out.cancelled = isCancelled();
     if (out.cancelled) {
-        out.notes.push_back(L"清理已取消，未处理项目已保留");
+        out.notes.push_back(sysclean::i18n::Text(L"清理已取消，未处理项目已保留"));
     }
 
     auto t1 = std::chrono::steady_clock::now();
@@ -756,15 +757,15 @@ CleanReport Engine::Clean(
                                          : L"清理完成");
     std::wstring finalDetail;
     if (out.bytesRecycled > 0 || out.itemsRecycled > 0) {
-        finalDetail = L"已移入回收站 " + FormatBytes(out.bytesRecycled) + L" · 回收 " + FormatCount(out.itemsRecycled) + L" 项";
+        finalDetail = sysclean::i18n::Text(L"已移入回收站 ") + FormatBytes(out.bytesRecycled) + sysclean::i18n::Text(L" · 回收 ") + FormatCount(out.itemsRecycled) + sysclean::i18n::Text(L" 项");
         if (out.bytesFreed > 0 || out.itemsCleaned > 0) {
-            finalDetail += L" · 释放 " + FormatBytes(out.bytesFreed) + L" (" + FormatCount(out.itemsCleaned) + L" 项)";
+            finalDetail += sysclean::i18n::Text(L" · 释放 ") + FormatBytes(out.bytesFreed) + L" (" + FormatCount(out.itemsCleaned) + sysclean::i18n::Text(L" 项)");
         }
     } else {
-        finalDetail = L"已释放 " + FormatBytes(out.bytesFreed) + L" · 成功 " + FormatCount(out.itemsCleaned) + L" 项";
+        finalDetail = sysclean::i18n::Text(L"已释放 ") + FormatBytes(out.bytesFreed) + sysclean::i18n::Text(L" · 成功 ") + FormatCount(out.itemsCleaned) + sysclean::i18n::Text(L" 项");
     }
     emitClean(
-        finalPhase,
+        sysclean::i18n::Display(finalPhase),
         finalDetail,
         1.0,
         processed,

@@ -1,3 +1,4 @@
+#include "ui/i18n.hpp"
 #include "engine/scanners.hpp"
 #include "engine/win_utils.hpp"
 
@@ -121,7 +122,7 @@ void ScanDirImpl(
             item.sizeBytes = CombineFileSize(wfd.nFileSizeHigh, wfd.nFileSizeLow);
             item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
             item.actionKind = ItemActionKind::RemoveFile;
-            item.detail = (isRecentDir ? L"最近文档 · " : L"") + std::wstring(L"指向已不存在的目标: ") + brokenTarget;
+            item.detail = (isRecentDir ? sysclean::i18n::Text(L"最近文档 · ") : L"") + std::wstring(sysclean::i18n::Text(L"指向已不存在的目标: ")) + brokenTarget;
             outItems.push_back(std::move(item));
         }
     } while (FindNextFileW(fg, &wfd));
@@ -142,7 +143,7 @@ void ScanBrokenShortcutsInDir(
 }
 
 void ScanBrokenShortcuts(ScanContext& ctx, std::vector<RuleResult>& out) {
-    ctx.Report(L"正在扫描无效快捷方式", L"桌面、开始菜单与快速启动", 0.76);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描无效快捷方式"), sysclean::i18n::Text(L"桌面、开始菜单与快速启动"), 0.76);
     ComGuard com(COINIT_APARTMENTTHREADED);
     std::unordered_set<std::wstring> seen;
 
@@ -151,8 +152,8 @@ void ScanBrokenShortcuts(ScanContext& ctx, std::vector<RuleResult>& out) {
         RuleResult rule;
         rule.id = "broken_desktop_start_shortcuts";
         rule.category = CategoryId::BrokenShortcuts;
-        rule.name = L"桌面、开始菜单与快速启动无效快捷方式";
-        rule.description = L"自动排除 UWP、MSI 广告快捷方式（如 Office）、网络共享与可移动磁盘目标";
+        rule.name = sysclean::i18n::Text(L"桌面、开始菜单与快速启动无效快捷方式");
+        rule.description = sysclean::i18n::Text(L"自动排除 UWP、MSI 广告快捷方式（如 Office）、网络共享与可移动磁盘目标");
         rule.risk = RiskLevel::Moderate;
 
         struct ScRoot {
@@ -181,13 +182,13 @@ void ScanBrokenShortcuts(ScanContext& ctx, std::vector<RuleResult>& out) {
     if (ctx.cancelFlag.load()) return;
 
     // 2. Recent documents broken .lnk
-    ctx.Report(L"正在扫描无效快捷方式", L"最近打开文档记录 (Recent)", 0.80);
+    ctx.Report(sysclean::i18n::Text(L"正在扫描无效快捷方式"), sysclean::i18n::Text(L"最近打开文档记录 (Recent)"), 0.80);
     {
         RuleResult rule;
         rule.id = "broken_recent_shortcuts";
         rule.category = CategoryId::BrokenShortcuts;
-        rule.name = L"最近打开的无效快捷方式 (Recent)";
-        rule.description = L"清理“快速访问/最近文件”中目标文件已被删除或移动的失效 .lnk";
+        rule.name = sysclean::i18n::Text(L"最近打开的无效快捷方式 (Recent)");
+        rule.description = sysclean::i18n::Text(L"清理“快速访问/最近文件”中目标文件已被删除或移动的失效 .lnk");
         rule.risk = RiskLevel::Safe;
 
         ScanDirImpl(GetKnownFolder(FOLDERID_Recent), false, true, 0, 1, ctx.cancelFlag, seen, rule.items);

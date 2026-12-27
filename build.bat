@@ -17,6 +17,7 @@ clang++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter ^
   src\engine\history.cpp ^
   src\engine\development.cpp ^
   src\engine\migration.cpp ^
+  src\ui\i18n.cpp ^
   src\ui\navigation.cpp ^
   src\ui\settings.cpp ^
   src\ui\visual_page.cpp ^

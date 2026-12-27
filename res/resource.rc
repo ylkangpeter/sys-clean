@@ -1,3 +1,4 @@
+#pragma code_page(65001)
 #include <windows.h>
 
 101 ICON "app.ico"
@@ -17,6 +18,16 @@ BEGIN
         BLOCK "080404B0"
         BEGIN
             VALUE "CompanyName",      "SysClean"
+            VALUE "FileDescription",  "SysClean Windows 原生系统分析与清理工具"
+            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "InternalName",     "SysClean"
+            VALUE "OriginalFilename", "SysClean.exe"
+            VALUE "ProductName",      "SysClean"
+            VALUE "ProductVersion",   "1.0.0.0"
+        END
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "SysClean"
             VALUE "FileDescription",  "SysClean Native Windows Deep System Cleaner"
             VALUE "FileVersion",      "1.0.0.0"
             VALUE "InternalName",     "SysClean"
@@ -27,6 +38,6 @@ BEGIN
     END
     BLOCK "VarFileInfo"
     BEGIN
-        VALUE "Translation", 0x0804, 1200
+        VALUE "Translation", 0x0804, 1200, 0x0409, 1200
     END
 END
