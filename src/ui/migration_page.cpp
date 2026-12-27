@@ -455,9 +455,9 @@ private:
         updateButtons();
     }
 
-    void startResumeVerify() { runPendingAction(L"恢复校验", L"迁移恢复校验", false, false); }
-    void startRollback()     { runPendingAction(L"回滚迁移", L"迁移回滚", false, true); }
-    void startCleanupSource(){ runPendingAction(L"清理源目录", L"迁移清理源目录", true, false); }
+    void startResumeVerify() { runPendingAction(sysclean::i18n::Text(L"恢复校验"), L"迁移恢复校验", false, false); }
+    void startRollback()     { runPendingAction(sysclean::i18n::Text(L"回滚迁移"), L"迁移回滚", false, true); }
+    void startCleanupSource(){ runPendingAction(sysclean::i18n::Text(L"清理源目录"), L"迁移清理源目录", true, false); }
 
     void showPendingDetail(const MigrationJournal& j) {
         std::wstring d = sysclean::i18n::Text(L"任务 ID: ") + j.journalId + sysclean::i18n::Text(L" | 类型: ") + MigrationEngine::KindDisplayName(j.kind) +
