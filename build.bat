@@ -12,6 +12,18 @@ clang++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter ^
   -municode -mwindows -static ^
   -Iinclude -Isrc ^
   src\main.cpp ^
+  src\engine\policy.cpp ^
+  src\engine\visual.cpp ^
+  src\engine\history.cpp ^
+  src\engine\development.cpp ^
+  src\engine\migration.cpp ^
+  src\ui\navigation.cpp ^
+  src\ui\settings.cpp ^
+  src\ui\visual_page.cpp ^
+  src\ui\history_page.cpp ^
+  src\ui\dev_page.cpp ^
+  src\ui\migration_page.cpp ^
+  src\ui\tool_window.cpp ^
   src\engine\win_utils.cpp ^
   src\engine\installed_index.cpp ^
   src\engine\scanners_system.cpp ^
@@ -35,7 +47,7 @@ clang++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter ^
   build\resource.o ^
   -ld2d1 -ldwrite -ldwmapi -lmsi -lole32 -loleaut32 -luuid ^
   -lshell32 -lshlwapi -ladvapi32 -luxtheme -lcomctl32 -lversion -lgdi32 -luser32 ^
-  -lvirtdisk -ltaskschd -liphlpapi -lws2_32 -lcrypt32 -lwintrust -lnetapi32 -lrstrtmgr -lbcrypt -lwbemuuid ^
+  -lvirtdisk -ltaskschd -liphlpapi -lws2_32 -lcrypt32 -lwintrust -lnetapi32 -lrstrtmgr -lbcrypt -lwbemuuid -lcomdlg32 -lwindowscodecs ^
   -o build\SysClean.exe
 
 if errorlevel 1 exit /b 1

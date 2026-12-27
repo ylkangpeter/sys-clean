@@ -1,3 +1,5 @@
+#include "engine/history.hpp"
+#include "engine/policy.hpp"
 #include "ui/main_window.hpp"
 #include "engine/win_utils.hpp"
 
@@ -46,7 +48,9 @@ bool MainWindow::HandleSecurityClick(const HitRect& hit) {
             if (hit.indexA >= 0 && hit.indexA < static_cast<int>(securityReport_.findings.size())) {
                 auto& f = securityReport_.findings[hit.indexA];
                 std::wstring backupFile, err;
-                if (RemediateSecurityFinding(f, Engine::DefaultBackupDirectory(), backupFile, err)) {
+                bool ok=RemediateSecurityFinding(f, Engine::DefaultBackupDirectory(), backupFile, err);
+                RecordOperation(L"安全修复",f.title,ok?L"完成":L"失败",ok,0,0,err,backupFile);
+                if(ok){
                     securityStatus_ = L"已修复/解除: " + f.title + (backupFile.empty() ? L"" : L"（已备份 .reg）");
                 } else {
                     securityStatus_ = L"无法修复: " + err;

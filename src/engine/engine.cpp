@@ -1,3 +1,6 @@
+#include <algorithm>
+#include "engine/protected_cleanup.hpp"
+#include "engine/history.hpp"
 #include "sysclean/engine.hpp"
 #include "sysclean/capi.h"
 #include "engine/category_filter.hpp"
@@ -147,6 +150,11 @@ ScanReport Engine::Scan(
         report.driveTotalBytes = totalBytes.QuadPart;
     }
 
+    ProtectionPolicy policy;
+    if(!policy.Load(report.protectionError)){
+        if(onProgress) onProgress(L"白名单读取失败",report.protectionError,1,0);
+        return report;
+    }
     ProgressEvent ev;
     ev.totalCount = static_cast<size_t>(CategoryId::Count);
 
@@ -190,6 +198,9 @@ ScanReport Engine::Scan(
 
         size_t beforeRules = report.rules.size();
         fn(ctx, report.rules);
+        for(size_t i=beforeRules;i<report.rules.size();++i)
+            FilterProtected(report.rules[i],policy,report.itemsSkippedProtected,cancelFlag);
+        std::erase_if(report.rules,[](const RuleResult& rule){return rule.items.empty();});
         uint64_t catBytes = 0;
         size_t catItems = 0;
         for (size_t ri = beforeRules; ri < report.rules.size(); ++ri) {
@@ -235,7 +246,22 @@ CleanReport Engine::Clean(
     auto t0 = std::chrono::steady_clock::now();
     CleanReport out;
 
-    size_t totalToProcess = report.TotalSelectedItems();
+    ProtectionPolicy policy;
+    std::wstring policyError;
+    if(!policy.Load(policyError)){
+        ++out.errorsCount;
+        out.notes.push_back(L"无法读取白名单，已停止清理："+policyError);
+        return out;
+    }
+    ScanReport preview;
+    if(options.dryRun)preview=report;
+    auto& targets=options.dryRun?preview:report;
+    out.itemsSkippedProtected=targets.itemsSkippedProtected;
+    for(auto& r:targets.rules)FilterProtected(r,policy,out.itemsSkippedProtected,cancelFlag,true);
+    if(out.itemsSkippedProtected)
+        out.notes.push_back(L"白名单保护或无法安全处理，已跳过 "+FormatCount(out.itemsSkippedProtected)+L" 项");
+    if(cancelFlag.load()){out.cancelled=true;return out;}
+    size_t totalToProcess = targets.TotalSelectedItems();
     if (totalToProcess == 0) {
         out.notes.push_back(L"没有选中的清理项目");
         return out;
@@ -243,7 +269,7 @@ CleanReport Engine::Clean(
 
     if (options.dryRun) {
         bool notedBinReject = false;
-        for (const auto& rule : report.rules) {
+        for (const auto& rule : targets.rules) {
             if (rule.lockedByPrivilege) continue;
             for (const auto& item : rule.items) {
                 if (!item.selected) continue;
@@ -744,12 +770,28 @@ CleanReport Engine::Clean(
         processed,
         out.bytesFreed + out.bytesRecycled,
         true);
+    std::wstring summary;
+    for(const auto& note:out.notes){
+        if(note.find(L"系统命令")!=std::wstring::npos)continue;
+        summary+=note+L" ";
+    }
+    std::wstring labels;
+    for(const auto& rule:report.rules){
+        if(std::any_of(rule.items.begin(),rule.items.end(),[](const CleanItem& it){return it.cleaned;})){
+            if(!labels.empty())labels+=L"、";
+            labels+=rule.name;
+        }
+    }
+    RecordOperation(L"文件与注册表清理",labels,finalPhase,out.itemsCleaned+out.itemsRecycled,
+                    out.bytesFreed,out.bytesRecycled,summary,out.registryBackupFile);
     return out;
 }
 
 std::string Engine::ToJson(const ScanReport& report) {
     std::ostringstream oss;
     oss << "{\n";
+    oss << "  \"itemsSkippedProtected\": " << report.itemsSkippedProtected << ",\n";
+    oss << "  \"protectionError\": \"" << JsonEscape(WideToUtf8(report.protectionError)) << "\",\n";
     oss << "  \"isAdmin\": " << (report.isAdmin ? "true" : "false") << ",\n";
     oss << "  \"durationSeconds\": " << report.durationSeconds << ",\n";
     oss << "  \"driveTotalBytes\": " << report.driveTotalBytes << ",\n";
@@ -805,6 +847,7 @@ std::string Engine::ToJson(const CleanReport& report) {
     oss << "  \"bytesRecycled\": " << report.bytesRecycled << ",\n";
     oss << "  \"itemsCleaned\": " << report.itemsCleaned << ",\n";
     oss << "  \"itemsRecycled\": " << report.itemsRecycled << ",\n";
+    oss << "  \"itemsSkippedProtected\": " << report.itemsSkippedProtected << ",\n";
     oss << "  \"itemsSkippedLocked\": " << report.itemsSkippedLocked << ",\n";
     oss << "  \"itemsSkippedUnsupported\": " << report.itemsSkippedUnsupported << ",\n";
     oss << "  \"errorsCount\": " << report.errorsCount << ",\n";
@@ -857,6 +900,8 @@ char* sysclean_clean_json(const char* categoryFilterCsv, int flags) {
     sysclean::Engine engine;
     std::atomic<bool> cancel{false};
     auto report = engine.Scan(cancel, nullptr, parsed.categories);
+    if(!report.protectionError.empty())
+        return sysclean::DuplicateUtf8CString(sysclean::BuildCliOrApiErrorJson("policy_error",sysclean::util::WideToUtf8(report.protectionError)));
     for (auto& rule : report.rules) {
         if (rule.lockedByPrivilege) continue;
         bool want = (rule.risk == sysclean::RiskLevel::Safe) ||

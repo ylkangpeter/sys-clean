@@ -75,7 +75,7 @@ struct Palette {
     Color trackBg;
     Color scrollThumb;
     Color scrollThumbHover;
-    Color categoryColors[7];
+    Color categoryColors[static_cast<int>(CategoryId::Count)];
 };
 
 inline Palette MakeDarkPalette() {

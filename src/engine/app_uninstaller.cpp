@@ -1,3 +1,5 @@
+#include "engine/history.hpp"
+#include "engine/policy.hpp"
 #include "sysclean/app_uninstaller.hpp"
 #include "engine/scanners.hpp"
 #include "engine/win_utils.hpp"
@@ -779,7 +781,7 @@ void RemoveMatchingShortcutsInDir(
     const std::wstring& targetPrefixKey,
     bool isSingleFile,
     int depth,
-    size_t& outRemoved) {
+    size_t& outRemoved, const ProtectionPolicy& protection) {
     if (dirPath.empty() || depth > 4 || !IsDirectoryRaw(dirPath)) return;
     WIN32_FIND_DATAW wfd = {};
     FindGuard fg(FindFirstFileW(JoinPath(dirPath, L"*").c_str(), &wfd));
@@ -791,7 +793,7 @@ void RemoveMatchingShortcutsInDir(
         if (IsReparsePoint(wfd.dwFileAttributes)) continue;
         std::wstring full = JoinPath(dirPath, n);
         if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            RemoveMatchingShortcutsInDir(full, targetPrefixKey, isSingleFile, depth + 1, outRemoved);
+            RemoveMatchingShortcutsInDir(full, targetPrefixKey, isSingleFile, depth + 1, outRemoved, protection);
             continue;
         }
         if (!EqualsI(GetExtensionLower(full), L".lnk")) continue;
@@ -809,7 +811,7 @@ void RemoveMatchingShortcutsInDir(
                         if (hit) {
                             ppf->Release();
                             psl->Release();
-                            if (DeleteFileW(ToLongPath(full).c_str())) ++outRemoved;
+                            if (!protection.Blocks(full) && DeleteFileW(ToLongPath(full).c_str())) ++outRemoved;
                             continue;
                         }
                     }
@@ -821,27 +823,30 @@ void RemoveMatchingShortcutsInDir(
     } while (FindNextFileW(fg, &wfd));
 }
 
-void ScheduleDeleteRemainingOnReboot(const std::wstring& dirPath, const std::atomic<bool>& cancelFlag, bool& outScheduled, int depth = 0) {
-    if (depth > 16 || cancelFlag.load(std::memory_order_relaxed)) return;
-    WIN32_FIND_DATAW wfd = {};
-    FindGuard fg(FindFirstFileW(JoinPath(ToLongPath(dirPath), L"*").c_str(), &wfd));
-    if (!fg.valid()) return;
-    do {
-        const wchar_t* n = wfd.cFileName;
-        if (n[0] == L'.' && (n[1] == L'\0' || (n[1] == L'.' && n[2] == L'\0'))) continue;
-        std::wstring full = JoinPath(dirPath, n);
-        if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!IsReparsePoint(wfd.dwFileAttributes)) {
-                ScheduleDeleteRemainingOnReboot(full, cancelFlag, outScheduled, depth + 1);
-            }
-        }
-        if (MoveFileExW(full.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
-            outScheduled = true;
-        }
-    } while (FindNextFileW(fg, &wfd));
-    if (MoveFileExW(dirPath.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
-        outScheduled = true;
-    }
+bool ScheduleDeleteRemainingOnReboot(const std::wstring& dirPath, const std::atomic<bool>& cancelFlag,
+                                     bool& anyScheduled, int depth = 0) {
+    if(depth>128||cancelFlag.load())return false;
+    WIN32_FIND_DATAW fd{};
+    FindGuard fg(FindFirstFileW(JoinPath(ToLongPath(dirPath),L"*").c_str(),&fd));
+    if(!fg.valid())return false;
+    bool complete=true;
+    do{
+        if(cancelFlag.load())return false;
+        std::wstring name=fd.cFileName;
+        if(name==L"."||name==L"..")continue;
+        auto child=JoinPath(dirPath,name);
+        if(IsReparsePoint(fd.dwFileAttributes)||IsCloudPlaceholder(fd.dwFileAttributes)){
+            complete=false;
+        }else if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY){
+            if(!ScheduleDeleteRemainingOnReboot(child,cancelFlag,anyScheduled,depth+1))complete=false;
+        }else if(MoveFileExW(ToLongPath(child).c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT)){
+            anyScheduled=true;
+        }else complete=false;
+    }while(FindNextFileW(fg,&fd));
+    if(GetLastError()!=ERROR_NO_MORE_FILES||!complete||cancelFlag.load())return false;
+    if(!MoveFileExW(ToLongPath(dirPath).c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT))return false;
+    anyScheduled=true;
+    return true;
 }
 
 void CollectWin32AppsFromHive(
@@ -2039,6 +2044,19 @@ ForceRemoveResult ForceManualUninstallApp(
         return res;
     }
 
+    ProtectionPolicy protection;
+    std::wstring policyError;
+    auto blocked=[&](const std::wstring& path){
+        return !path.empty() && protection.Blocks(path,IsDirectoryRaw(path));
+    };
+    if(!protection.Load(policyError)||blocked(app.installLocation)||
+       std::any_of(app.extraPaths.begin(),app.extraPaths.end(),blocked)){
+        res.abortedByPreflight=true;
+        res.message=policyError.empty()?L"白名单保护了安装目录或附加路径，跳过整个应用":policyError;
+        res.conflictReason=res.message;
+        return res;
+    }
+
     // Step 3: Complete registry backup BEFORE process termination or any deletion
     {
         std::vector<CleanItem> bkpItems;
@@ -2133,7 +2151,7 @@ ForceRemoveResult ForceManualUninstallApp(
         res.bytesReclaimed += ds.bytesDeleted;
         if (!cancelFlag.load(std::memory_order_relaxed) && IsDirectoryRaw(app.installLocation)) {
             bool targetSched = false;
-            ScheduleDeleteRemainingOnReboot(app.installLocation, cancelFlag, targetSched);
+            targetCleanOrScheduled=ScheduleDeleteRemainingOnReboot(app.installLocation, cancelFlag, targetSched);
             if (targetSched) res.scheduledRebootDelete = true;
             else targetCleanOrScheduled = false;
         }
@@ -2151,7 +2169,7 @@ ForceRemoveResult ForceManualUninstallApp(
             res.bytesReclaimed += ds.bytesDeleted;
             if (IsDirectoryRaw(extra)) {
                 bool extraSched = false;
-                ScheduleDeleteRemainingOnReboot(extra, cancelFlag, extraSched);
+                if(!ScheduleDeleteRemainingOnReboot(extra,cancelFlag,extraSched))extrasCleanOrScheduled=false;
                 if (extraSched) res.scheduledRebootDelete = true;
                 else extrasCleanOrScheduled = false;
             }
@@ -2210,7 +2228,7 @@ ForceRemoveResult ForceManualUninstallApp(
         }
         for (const auto& scDir : {GetKnownFolder(FOLDERID_Desktop), GetKnownFolder(FOLDERID_PublicDesktop),
                                   GetKnownFolder(FOLDERID_Programs), GetKnownFolder(FOLDERID_CommonPrograms)}) {
-            RemoveMatchingShortcutsInDir(scDir, prefixKey, app.isSingleFileTarget, 0, res.shortcutsRemoved);
+            RemoveMatchingShortcutsInDir(scDir, prefixKey, app.isSingleFileTarget, 0, res.shortcutsRemoved, protection);
         }
     }
 

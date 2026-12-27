@@ -43,7 +43,7 @@ struct CategoryMeta {
 };
 
 inline const CategoryMeta kCategories[static_cast<int>(CategoryId::Count)] = {
-    {CategoryId::SysTemp, "sys_temp", L"系统临时与缓存", L"用户与系统临时文件、缩略图、着色器缓存与回收站"},
+    {CategoryId::SysTemp, "sys_temp", L"系统临时与缓存", L"用户与系统临时文件、缩略图、着色器缓存与旧预读取文件"},
     {CategoryId::WinDeep, "win_deep", L"Windows 深层空间", L"更新下载、传递优化、转储日志、孤立 MSI 与系统组件"},
     {CategoryId::InstallLeftovers, "install_leftovers", L"安装残留与孤立配置", L"卸载遗留空壳目录、孤立 AppData 与安装包解压缓存"},
     {CategoryId::RegistryLeftovers, "registry_leftovers", L"残留注册表与配置项", L"失效卸载项、死链自启、App Paths、MuiCache 与空键"},
@@ -127,6 +127,8 @@ struct RuleResult {
 };
 
 struct ScanReport {
+    size_t itemsSkippedProtected = 0;
+    std::wstring protectionError;
     bool isAdmin = false;
     double durationSeconds = 0.0;
     uint64_t driveTotalBytes = 0;
@@ -213,6 +215,7 @@ struct CleanOptions {
 };
 
 struct CleanReport {
+    size_t itemsSkippedProtected = 0;
     uint64_t bytesFreed = 0;
     uint64_t bytesRecycled = 0;
     size_t itemsCleaned = 0;
@@ -234,9 +237,9 @@ struct ProgressEvent {
     size_t processedCount = 0;
     size_t totalCount = 0;
     int activeCategory = -1;       // 0..6 during category scan
-    uint8_t categoryState[7] = {}; // 0 = pending, 1 = active, 2 = done
-    uint64_t categoryBytes[7] = {};
-    size_t categoryItems[7] = {};
+    uint8_t categoryState[static_cast<int>(CategoryId::Count)] = {}; // 0 = pending, 1 = active, 2 = done
+    uint64_t categoryBytes[static_cast<int>(CategoryId::Count)] = {};
+    size_t categoryItems[static_cast<int>(CategoryId::Count)] = {};
 };
 
 using ProgressCallback = std::function<void(

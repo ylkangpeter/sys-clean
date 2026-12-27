@@ -1,3 +1,5 @@
+#include "engine/protected_cleanup.hpp"
+#include "engine/history.hpp"
 #include "sysclean/wsl_manager.hpp"
 #include "engine/win_utils.hpp"
 
@@ -1090,6 +1092,13 @@ std::vector<WslCleanItem> ScanWslGarbage(
         items.push_back(std::move(it));
     }
 
+    ProtectionPolicy policy;
+    std::wstring policyErr;
+    if(!policy.Load(policyErr))return {};
+    std::erase_if(items,[&](const WslCleanItem& it){
+        return it.kind==WslCleanKind::RemovePath && (policy.Blocks(it.pathOrTarget,true,distroName)||
+            (it.pathOrTarget==L"/tmp"&&policy.Blocks(L"/var/tmp",true,distroName)));
+    });
     std::sort(items.begin(), items.end(), [](const WslCleanItem& a, const WslCleanItem& b) {
         return a.sizeBytes > b.sizeBytes;
     });
@@ -1102,6 +1111,9 @@ uint64_t CleanWslGarbage(
     const std::atomic<bool>& cancelFlag,
     std::wstring& outNotes) {
     outNotes.clear();
+    ProtectionPolicy policy;
+    if(!policy.Load(outNotes))return 0;
+    size_t completed=0;
     uint64_t freed = 0;
 
     for (auto& it : items) {
@@ -1116,6 +1128,11 @@ uint64_t CleanWslGarbage(
         } else if (it.kind == WslCleanKind::DockerPrune) {
             cmd = "docker system prune -f";
         } else {
+            if(policy.Blocks(it.pathOrTarget,true,distroName)||
+               (it.pathOrTarget==L"/tmp"&&policy.Blocks(L"/var/tmp",true,distroName))){
+                outNotes+=L"白名单已保护 "+it.pathOrTarget+L" ";
+                continue;
+            }
             std::string p = WideToUtf8(it.pathOrTarget);
             if (p.empty() || p[0] != '/' || p == "/" || p == "/home" || p == "/root") {
                 continue; // Safety guard!
@@ -1129,11 +1146,13 @@ uint64_t CleanWslGarbage(
 
         std::string out, err;
         if (RunWslCommandUtf8(distroName, cmd, out, err, cancelFlag, 60000)) {
-            freed += it.sizeBytes;
+            ++completed;freed += it.sizeBytes;
             it.cleaned = true;
             it.selected = false;
         }
     }
+    for(const auto& it:items)if(it.selected&&!it.cleaned)outNotes+=L"未处理 "+it.pathOrTarget+L" ";
+    RecordOperation(L"WSL 清理",distroName,cancelFlag?L"取消":(outNotes.empty()?L"完成":L"部分完成"),completed,freed,0,outNotes);
     return freed;
 }
 

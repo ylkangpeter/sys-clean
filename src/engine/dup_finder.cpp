@@ -1,3 +1,5 @@
+#include "engine/protected_cleanup.hpp"
+#include "engine/history.hpp"
 #include "sysclean/dup_finder.hpp"
 #include "engine/win_utils.hpp"
 
@@ -309,6 +311,9 @@ DupScanReport ScanDuplicatesAndLargeFiles(
     std::vector<LargeFileEntry> allLarge;
     ULONGLONG lastEmitMs = 0;
 
+    ProtectionPolicy policy;
+    std::wstring error;
+    if(!policy.Load(error))return report;
     // Stage 1: Group by exact file size
     WalkCandidates(report.rootPath, CanonicalKey(report.rootPath), options.minFileSizeBytes,
                    options.excludeProgramDirs, cancelFlag, 0, report.totalFilesScanned,
@@ -423,9 +428,12 @@ DupScanReport ScanDuplicatesAndLargeFiles(
                     item.isOriginal = (i == 0);
                     item.isProgramAsset = IsProgramAssetPath(item.path);
                     item.selected = (i > 0 && !item.isProgramAsset);
+                    if(policy.Blocks(item.path)) continue;
+                    item.isOriginal=grp.files.empty();
+                    item.selected=!item.isOriginal&&!item.isProgramAsset;
                     grp.files.push_back(std::move(item));
                 }
-                report.duplicateGroups.push_back(std::move(grp));
+                if(grp.files.size()>1) report.duplicateGroups.push_back(std::move(grp));
             }
         }
     }

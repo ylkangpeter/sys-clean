@@ -1,3 +1,5 @@
+#include "engine/protected_cleanup.hpp"
+#include "engine/history.hpp"
 #include "engine/win_utils.hpp"
 
 #include <shellapi.h>
@@ -1303,6 +1305,10 @@ DuplicateRecycleResult RecycleDuplicateSelections(
     const std::atomic<bool>& cancelFlag,
     const RecycleExecutorFn& executor) {
     DuplicateRecycleResult out;
+    ProtectionPolicy policy;
+    std::wstring policyError;
+    if(!policy.Load(policyError)){++out.errorsCount;return out;}
+    size_t excluded=0;
 
     struct TargetRef {
         size_t groupIdx = 0;
@@ -1315,13 +1321,14 @@ DuplicateRecycleResult RecycleDuplicateSelections(
         const auto& g = report.duplicateGroups[gi];
         for (size_t fi = 0; fi < g.files.size(); ++fi) {
             if (g.files[fi].selected) {
+                if(policy.Blocks(g.files[fi].path)){++excluded;continue;}
                 refs.push_back({gi, fi});
                 requests.push_back({g.files[fi].path, g.fileSizeBytes});
             }
         }
     }
 
-    if (requests.empty()) return out;
+    if (requests.empty()){out.itemsSkippedUnsupported=excluded;return out;}
 
     RecycleBatchResult batch = RecycleItems(requests, cancelFlag, executor);
     std::vector<std::vector<bool>> verifiedRemoved(report.duplicateGroups.size());
@@ -1357,7 +1364,7 @@ DuplicateRecycleResult RecycleDuplicateSelections(
     out.bytesRecycled = batch.bytesRecycled;
     out.itemsRecycled = batch.itemsRecycled;
     out.itemsSkippedLocked = batch.itemsSkippedLocked;
-    out.itemsSkippedUnsupported = batch.itemsSkippedUnsupported;
+    out.itemsSkippedUnsupported = excluded+batch.itemsSkippedUnsupported;
     out.errorsCount = batch.errorsCount;
     out.cancelled = batch.cancelled;
     return out;
@@ -1395,19 +1402,27 @@ bool EmptyRecycleBinSafe(
         return false;
     }
 
-    uint64_t binBytes = 0;
-    uint64_t binItems = 0;
-    QueryRecycleBinStats(binBytes, binItems);
-
-    HRESULT hr = emptyFn
-                     ? emptyFn()
-                     : SHEmptyRecycleBinW(nullptr, nullptr, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
-    if (SUCCEEDED(hr) || hr == S_FALSE || hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
-        outBytesFreed = binBytes;
-        return true;
+    if(emptyFn){
+        if(SUCCEEDED(emptyFn()))return true;
+        outError=L"回收站操作失败";
+        return false;
     }
-    outError = L"清空回收站返回非零状态";
-    return false;
+    DWORD drives=GetLogicalDrives();
+    if(!drives){outError=L"无法枚举磁盘";return false;}
+    for(int i=0;i<26;++i){
+        wchar_t root[]={static_cast<wchar_t>(L'A'+i),L':',L'\\',0};
+        if(!(drives&(1u<<i))||GetDriveTypeW(root)!=DRIVE_FIXED)continue;
+        SHQUERYRBINFO info{};info.cbSize=sizeof(info);
+        if(FAILED(SHQueryRecycleBinW(root,&info))){
+            outError+=std::wstring(root)+L" 无法查询，已跳过。";
+            continue;
+        }
+        if(!info.i64NumItems&&!info.i64Size)continue;
+        auto hr=SHEmptyRecycleBinW(nullptr,root,SHERB_NOCONFIRMATION|SHERB_NOPROGRESSUI|SHERB_NOSOUND);
+        if(hr==S_OK)outBytesFreed+=info.i64Size;
+        else outError+=std::wstring(root)+L" 未能清空。";
+    }
+    return outError.empty();
 }
 
 std::string JsonEscape(std::string_view s) {

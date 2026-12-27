@@ -1,3 +1,5 @@
+#include "engine/history.hpp"
+#include "engine/policy.hpp"
 #include "ui/main_window.hpp"
 #include "engine/win_utils.hpp"
 
@@ -119,8 +121,13 @@ void MainWindow::StartUninstallerAction(size_t appIndex, bool forceMode) {
         if (forceMode) {
             AppInventoryReport liveInv = ScanAllInstalledApps(uninstCancel_);
             pendingForceRes_ = ForceManualUninstallApp(appCopy, backupDir, liveInv.apps, uninstCancel_);
+            auto& r=pendingForceRes_;
+            RecordOperation(L"强力卸载",appCopy.displayName,r.succeeded?L"成功":L"未完成",r.filesRemoved,r.bytesReclaimed,0,r.message,r.regBackupFile);
         } else {
             pendingOfficialRes_ = RunOfficialUninstall(appCopy, uninstCancel_);
+            auto& r=pendingOfficialRes_;
+            RecordOperation(L"官方卸载",appCopy.displayName,r.cancelled?L"取消":
+                (r.launched&&!r.timedOut&&!r.stillPresent&&!r.exitCode?L"成功":L"未完成"),1,0,0,r.message);
         }
         PostMessageW(hwnd_, WM_APP_UNINST_ACTION_DONE, 0, 0);
     });
@@ -216,6 +223,7 @@ void MainWindow::StartUninstallerBatchCleanOld(const std::wstring& familyKey) {
                 continue;
             }
             ForceRemoveResult r = ForceManualUninstallApp(o, backupDir, liveInv.apps, uninstCancel_);
+            RecordOperation(L"旧版本清理",o.displayName+L" "+o.displayVersion,r.succeeded?L"成功":L"未完成",r.filesRemoved,r.bytesReclaimed,0,r.message,r.regBackupFile);
             std::lock_guard<std::mutex> lk(g_uninstUi.mtx);
             ++g_uninstUi.batchAttempted;
             if (r.regBackupAttempted) {
@@ -512,7 +520,7 @@ bool MainWindow::HandleUninstallerClick(const HitRect& hit) {
         case HitKind::UninstOfficialRun:
             if (hit.indexA >= 0 && hit.indexA < static_cast<int>(uninstReport_.apps.size())) {
                 const auto& app = uninstReport_.apps[hit.indexA];
-                std::wstring msg = L"即将启动官方卸载程序：\n" + app.displayName +
+                std::wstring msg = L"外部卸载程序不受 SysClean 白名单控制。\n即将启动官方卸载程序：\n" + app.displayName +
                                    (app.displayVersion.empty() ? L"" : (L" (v" + app.displayVersion + L")")) +
                                    L"\n\n若卸载器失效或卸载后仍有残留，SysClean 会提示您切换为「强力手动删除」。是否继续？";
                 if (app.source == AppSourceKind::MsixAppx) {

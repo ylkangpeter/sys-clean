@@ -92,6 +92,7 @@ private:
 
     enum class HitKind {
         None,
+        MenuToggle, OpenDev, OpenSettings, OpenHistory, OpenMigration, OpenMap, OpenGrowth,
         SwitchTabCleaner,
         SwitchTabSpaceDiff,
         SwitchTabUninstaller,
@@ -207,7 +208,14 @@ private:
 
     void OnPaint();
     void OnResize(UINT width, UINT height);
+    bool navOpen_=false;
+    float navOffset_=0,navMax_=0;
+    bool TaskRunning() const;
+    void DrawNavigation(float w,float h);
+    void ShowProtectionMenu(float x,float y);
+    void OpenPage(HitKind kind);
     void OnMouseMove(float x, float y);
+    void RefreshProtection();
     void OnMouseLeave();
     void OnLButtonDown(float x, float y);
     void OnMouseWheel(int delta);
@@ -316,6 +324,7 @@ private:
     ID2D1Factory* d2dFactory_ = nullptr;
     IDWriteFactory* dwriteFactory_ = nullptr;
     ID2D1HwndRenderTarget* rt_ = nullptr;
+    ID2D1Bitmap* logo_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;
 
     IDWriteTextFormat* fmtLogo_ = nullptr;
@@ -337,7 +346,7 @@ private:
     bool cleaningUseRecycleBin_ = false;
     bool isAdmin_ = false;
     bool hasCleanSummary_ = false;
-    bool categoryCollapsed_[7] = {};
+    bool categoryCollapsed_[static_cast<int>(CategoryId::Count)] = {};
 
     std::wstring searchQuery_;
     bool searchFocused_ = false;

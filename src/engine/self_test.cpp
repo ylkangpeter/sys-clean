@@ -1,3 +1,9 @@
+#include "engine/development.hpp"
+#include "engine/migration.hpp"
+#include "ui/pages.hpp"
+#include "engine/visual.hpp"
+#include "engine/history.hpp"
+#include "engine/protected_cleanup.hpp"
 #include "sysclean/app_uninstaller.hpp"
 #include "sysclean/dup_finder.hpp"
 #include "sysclean/engine.hpp"
@@ -98,6 +104,10 @@ bool ContainsPath(const std::vector<CleanItem>& items, const std::wstring& targe
 } // namespace
 
 int RunSelfTest(std::string* outLog) {
+    struct SuppressHistory {
+        SuppressHistory(){suppressHistoryForTests=true;}
+        ~SuppressHistory(){suppressHistoryForTests=false;}
+    } quiet;
     std::string log;
     auto Log = [&](const std::string& line) {
         log += line + "\n";
@@ -785,7 +795,52 @@ int RunSelfTest(std::string* outLog) {
         }
         ++suite;
     }
-    Log("[SELF-TEST] ALL 15 SUITES PASSED");
+    {
+        const auto dir=JoinPath(sandbox,L"protected");
+        const auto nested=JoinPath(dir,L"nested");
+        const auto keep=JoinPath(nested,L"keep.txt");
+        const auto remove=JoinPath(nested,L"remove.txt");
+        ProtectionPolicy policy;
+        policy.entries.push_back({ProtectKind::File,keep,L"",true});
+        RuleResult rule;
+        CleanItem item;
+        item.path=dir;
+        item.actionKind=ItemActionKind::DeleteDirectoryTree;
+        item.selected=true;
+        rule.items.push_back(item);
+        size_t skipped=0;
+        std::atomic<bool> stop{false};
+        bool ready=CreateDirectoryW(dir.c_str(),nullptr)&&CreateDirectoryW(nested.c_str(),nullptr)
+            &&WriteDummyFileWithAge(keep,12,60)&&WriteDummyFileWithAge(remove,16,60);
+        FilterProtected(rule,policy,skipped,stop,true);
+        bool ok=ready&&skipped==1&&rule.items.size()==1&&rule.items.front().path==remove
+            &&rule.items.front().selected&&rule.items.front().sizeBytes==16;
+        Log(std::string("[SELF-TEST]")+(ok?"[PASS]":"[FAIL]")+" Suite "+std::to_string(suite)+": Nested whitelist");
+        if(!ok){if(outLog)*outLog=log;return suite;}
+        ++suite;
+    }
+    struct ModuleTest {const char* name;bool (*run)(std::string&);};
+    const ModuleTest modules[]={
+        {"Protection policy and custom rules",TestPolicy},
+        {"Treemap and growth analysis",TestVisual},
+        {"Developer tools and WSL fixtures",TestDevelopment},
+        {"Migration with isolated settings",TestMigration},
+        {"Settings UI",ui::TestSettingsUI},
+        {"History UI",ui::TestHistoryUI},
+        {"Treemap UI",ui::TestVisualUI},
+        {"Developer UI",ui::TestDevUI},
+        {"History and isolated registry recovery",TestHistory},
+    };
+    int failedSuite=0;
+    for(auto& t:modules){
+        std::string error;
+        bool ok=t.run(error);
+        Log(std::string("[SELF-TEST]")+(ok?"[PASS]":"[FAIL]")+" Suite "+std::to_string(suite)+": "+t.name+" "+error);
+        if(!ok&&!failedSuite)failedSuite=suite;
+        ++suite;
+    }
+    if(failedSuite){if(outLog)*outLog=log;return failedSuite;}
+    Log("[SELF-TEST] ALL "+std::to_string(suite-1)+" SUITES PASSED");
     if (outLog) *outLog = log;
     return 0;
 }

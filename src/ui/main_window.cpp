@@ -1,3 +1,9 @@
+#include <windows.h>
+#include <wincodec.h>
+#include "ui/tool_window.hpp"
+#include "ui/pages.hpp"
+#include "engine/history.hpp"
+#include "engine/visual.hpp"
 #include "ui/main_window.hpp"
 #include "engine/win_utils.hpp"
 
@@ -188,11 +194,26 @@ bool MainWindow::CreateD2DResources() {
         rt_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         rt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
         rt_->CreateSolidColorBrush(palette_.textPrimary.ToD2D(), &brush_);
+        IWICImagingFactory* factory = nullptr;
+        IWICBitmap* bitmap = nullptr;
+        IWICBitmapSource* pixels = nullptr;
+        HICON icon = static_cast<HICON>(LoadImageW(hInstance_, MAKEINTRESOURCEW(101),
+                                                   IMAGE_ICON, 128, 128, LR_SHARED));
+        if (icon && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                               IID_PPV_ARGS(&factory))) &&
+            SUCCEEDED(factory->CreateBitmapFromHICON(icon, &bitmap)) &&
+            SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, bitmap, &pixels))) {
+            rt_->CreateBitmapFromWicBitmap(pixels, nullptr, &logo_);
+        }
+        SafeRelease(pixels);
+        SafeRelease(bitmap);
+        SafeRelease(factory);
     }
     return rt_ != nullptr && brush_ != nullptr;
 }
 
 void MainWindow::DiscardDeviceResources() {
+    SafeRelease(logo_);
     SafeRelease(brush_);
     SafeRelease(rt_);
 }
@@ -220,16 +241,16 @@ void MainWindow::PopulateSmokeMockData() {
     lastClean_.registryBackupFile = L"C:\\Users\\Demo\\AppData\\Local\\SysClean\\Backups\\reg_backup_demo.reg";
 
     report_.rules.clear();
-    const wchar_t* sampleRules[7] = {
+    const wchar_t* sampleRules[static_cast<int>(CategoryId::Count)] = {
         L"用户临时文件 (%TEMP%)", L"Windows 更新下载缓存", L"Program Files 卸载空壳残留目录",
         L"陈旧 MuiCache 与程序兼容性历史记录", L"桌面与开始菜单无效快捷方式",
         L"Chromium 内核浏览器纯缓存", L"包管理器下载缓存"
     };
-    uint64_t sampleSizes[7] = {
+    uint64_t sampleSizes[static_cast<int>(CategoryId::Count)] = {
         842ULL * 1024 * 1024, 2410ULL * 1024 * 1024, 198ULL * 1024 * 1024,
         0, 8192, 1320ULL * 1024 * 1024, 620ULL * 1024 * 1024
     };
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < static_cast<int>(CategoryId::Count); ++i) {
         RuleResult r;
         r.id = "smoke_" + std::to_string(i);
         r.category = static_cast<CategoryId>(i);
@@ -250,6 +271,7 @@ void MainWindow::PopulateSmokeMockData() {
 }
 
 int MainWindow::Run(HINSTANCE hInstance, int nCmdShow, bool smokeTest) {
+    ComGuard apartment;
     hInstance_ = hInstance;
     smokeTest_ = smokeTest;
 
@@ -266,7 +288,9 @@ int MainWindow::Run(HINSTANCE hInstance, int nCmdShow, bool smokeTest) {
     wc.hInstance = hInstance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = kClassName;
-    wc.hIcon = LoadIconW(nullptr, IDI_SHIELD);
+    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(101));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
     RegisterClassExW(&wc);
 
     HDC screenDc = GetDC(nullptr);
@@ -294,7 +318,7 @@ int MainWindow::Run(HINSTANCE hInstance, int nCmdShow, bool smokeTest) {
         return 2;
     }
 
-    bool allSmokeOk = true;
+    bool allSmokeOk = wc.hIcon && wc.hIconSm && logo_;
     if (smokeTest_) {
         PopulateSmokeMockData();
         ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
@@ -381,6 +405,15 @@ int MainWindow::Run(HINSTANCE hInstance, int nCmdShow, bool smokeTest) {
         wslSub_ = WslSubMode::CleanupCompact;
         palette_ = MakeDarkPalette(); ApplyDwmTheme(); paintCheck();
 
+        navOpen_=true;paintCheck();navOpen_=false;
+        for(bool dark:{false,true}){
+            ShowSettings(hwnd_,dark,true);
+            ShowDevelopment(hwnd_,dark,true);
+            ShowHistory(hwnd_,dark,true);
+            ShowMigration(hwnd_,dark,true);
+            ShowVisual(hwnd_,dark,true,L"",false);
+            ShowVisual(hwnd_,dark,true,L"",true);
+        }
         smokeRenderOk_ = allSmokeOk;
         SetTimer(hwnd_, kTimerSmoke, 250, nullptr);
     } else {
@@ -396,7 +429,7 @@ int MainWindow::Run(HINSTANCE hInstance, int nCmdShow, bool smokeTest) {
     }
 
     if (smokeTest_) {
-        return smokeRenderOk_ ? 0 : 3;
+        return smokeRenderOk_ && allSmokeOk && ToolWindow::smokeOk ? 0 : 3;
     }
     return static_cast<int>(msg.wParam);
 }
@@ -452,6 +485,11 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         static_cast<float>(GET_Y_LPARAM(lParam)) * scale);
             return 0;
         }
+        case WM_RBUTTONUP:{
+            float scale=96.f/dpi_;
+            ShowProtectionMenu(GET_X_LPARAM(lParam)*scale,GET_Y_LPARAM(lParam)*scale);
+            return 0;
+        }
         case WM_MOUSELEAVE:
             OnMouseLeave();
             return 0;
@@ -499,6 +537,8 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                      FormatBytes(report_.TotalDiscoveredBytes()).c_str(),
                      FormatCount(report_.TotalDiscoveredItems()).c_str());
             statusText_ = buf;
+            if(report_.itemsSkippedProtected)statusText_+=L" · 白名单保护 "+FormatCount(report_.itemsSkippedProtected)+L" 项";
+            if(!report_.protectionError.empty())statusText_=L"白名单读取失败："+report_.protectionError;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -533,6 +573,7 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 st += L" · 移入回收站 " + FormatBytes(lastClean_.bytesRecycled) +
                       L" (" + FormatCount(lastClean_.itemsRecycled) + L" 项)";
             }
+            if(lastClean_.itemsSkippedProtected)st+=L" · 保护 "+FormatCount(lastClean_.itemsSkippedProtected)+L" 项";
             if (lastClean_.itemsSkippedLocked > 0) {
                 st += L" · 跳过占用 " + FormatCount(lastClean_.itemsSkippedLocked) + L" 项";
             }
@@ -555,10 +596,11 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 spaceStatusText_ = L"快照失败: " + pendingSnapError_;
                 pendingSnapError_.clear();
             } else if (!pendingSnap_.nodes.empty()) {
-                currentSnap_ = std::move(pendingSnap_);
+                currentSnap_ = std::move(pendingSnap_);baselineSnapIndex_=-1;
                 RefreshSnapshotList();
+                spaceStatusText_.clear();
                 RecomputeSpaceDiff();
-                spaceStatusText_ = L"快照已保存: " + FormatBytes(currentSnap_.nodes[0].totalBytes) +
+                if(spaceStatusText_.empty()) spaceStatusText_ = L"快照已保存: " + FormatBytes(currentSnap_.nodes[0].totalBytes) +
                                    L" · 共 " + FormatCount(currentSnap_.nodes[0].totalFiles) + L" 个文件";
             }
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -635,6 +677,7 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 void MainWindow::OnKeyDown(WPARAM vk) {
+    if(navOpen_){if(vk==VK_ESCAPE){navOpen_=false;InvalidateRect(hwnd_,nullptr,FALSE);}return;}
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     if (ctrl && vk == 'F') {
         searchFocused_ = true;
@@ -846,6 +889,10 @@ void MainWindow::OnLButtonDown(float x, float y) {
 }
 
 void MainWindow::OnMouseWheel(int delta) {
+    if(navOpen_){
+        navOffset_=std::clamp(navOffset_-delta*0.45f,0.f,navMax_);
+        InvalidateRect(hwnd_,nullptr,FALSE);return;
+    }
     float step = -static_cast<float>(delta) / 120.0f * 56.0f;
     if (activeTab_ == AppTab::SpaceDiff) {
         if (spaceSubMode_ == SpaceSubMode::DupHunter) dupScrollOffset_ += step;
@@ -866,6 +913,13 @@ void MainWindow::OnMouseWheel(int delta) {
 }
 
 void MainWindow::HandleHitClick(const HitRect& hit) {
+    if(hit.kind==HitKind::MenuToggle){
+        navOpen_=!navOpen_;hoveredHit_=-1;InvalidateRect(hwnd_,nullptr,FALSE);return;
+    }
+    if(navOpen_){navOpen_=false;hoveredHit_=-1;InvalidateRect(hwnd_,nullptr,FALSE);}
+    if(hit.kind>=HitKind::OpenDev&&hit.kind<=HitKind::OpenGrowth){
+        OpenPage(hit.kind);return;
+    }
     if (HandleUninstallerClick(hit)) return;
     if (HandleStartupClick(hit)) return;
     if (HandleSecurityClick(hit)) return;
@@ -877,7 +931,12 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             if (activeTab_ != AppTab::Cleaner) { activeTab_ = AppTab::Cleaner; searchFocused_ = false; InvalidateRect(hwnd_, nullptr, FALSE); }
             break;
         case HitKind::SwitchTabSpaceDiff:
-            if (activeTab_ != AppTab::SpaceDiff) { activeTab_ = AppTab::SpaceDiff; searchFocused_ = false; EnsureSpaceDiffInitialized(); InvalidateRect(hwnd_, nullptr, FALSE); }
+            if (activeTab_ != AppTab::SpaceDiff) {
+                activeTab_=AppTab::SpaceDiff;searchFocused_=false;
+                if(spaceInitialized_&&!spaceScanning_){RefreshSnapshotList();baselineSnapIndex_=snapshots_.size()>1?1:-1;RecomputeSpaceDiff();}
+                else EnsureSpaceDiffInitialized();
+                InvalidateRect(hwnd_,nullptr,FALSE);
+            }
             break;
         case HitKind::SwitchTabUninstaller:
             if (activeTab_ != AppTab::Uninstaller) { activeTab_ = AppTab::Uninstaller; searchFocused_ = false; EnsureUninstallerInitialized(); InvalidateRect(hwnd_, nullptr, FALSE); }
@@ -1099,7 +1158,7 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         case HitKind::CategorySectionToggle:
-            if (hit.indexA >= 0 && hit.indexA < 7) {
+            if (hit.indexA >= 0 && hit.indexA < static_cast<int>(CategoryId::Count)) {
                 categoryCollapsed_[hit.indexA] = !categoryCollapsed_[hit.indexA];
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
@@ -1215,7 +1274,7 @@ void MainWindow::StartScan() {
     phase_ = AppPhase::Scanning;
     hasCleanSummary_ = false;
     searchQuery_.clear();
-    for (int i = 0; i < 7; ++i) categoryCollapsed_[i] = false;
+    for (int i = 0; i < static_cast<int>(CategoryId::Count); ++i) categoryCollapsed_[i] = false;
     {
         std::lock_guard<std::mutex> lk(progressMutex_);
         progress_ = {};
@@ -1355,7 +1414,9 @@ void MainWindow::EmptyRecycleBinExplicit() {
 
     uint64_t freedBytes = 0;
     std::wstring err;
-    if (EmptyRecycleBinSafe(useRecycleBin_, freedBytes, err)) {
+    bool emptied=EmptyRecycleBinSafe(useRecycleBin_, freedBytes, err);
+    RecordOperation(L"清空回收站",L"本地固定磁盘",emptied?L"完成":L"部分失败",emptied?binItems:0,freedBytes,0,err);
+    if (emptied) {
         std::wstring sysRoot = GetSystemDriveRoot();
         ULARGE_INTEGER avail = {}, total = {};
         if (GetDiskFreeSpaceExW(sysRoot.c_str(), &avail, &total, nullptr)) {
@@ -1568,6 +1629,7 @@ void MainWindow::OnPaint() {
         DrawInspector(w, h);
     }
     DrawStatusBar(w, h);
+    if(navOpen_)DrawNavigation(w,h);
 
     HRESULT hr = rt_->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
@@ -1585,20 +1647,16 @@ void MainWindow::DrawHeader(float w) {
     brush_->SetColor(palette_.divider.ToD2D());
     rt_->DrawLine(D2D1::Point2F(0.0f, kHeaderHeight), D2D1::Point2F(w, kHeaderHeight), brush_, 1.0f);
 
-    // Logo badge
-    D2D1_RECT_F badge = D2D1::RectF(22.0f, 20.0f, 58.0f, 56.0f);
-    FillRounded(badge, 10.0f, palette_.accent);
-    brush_->SetColor(palette_.accentTextOn.ToD2D());
-    float bx = (badge.left + badge.right) * 0.5f;
-    float by = (badge.top + badge.bottom) * 0.5f;
-    rt_->DrawLine(D2D1::Point2F(bx, by - 9.0f), D2D1::Point2F(bx, by + 9.0f), brush_, 2.2f);
-    rt_->DrawLine(D2D1::Point2F(bx - 9.0f, by), D2D1::Point2F(bx + 9.0f, by), brush_, 2.2f);
-    rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(bx, by), 4.2f, 4.2f), brush_, 2.0f);
+    if (logo_) rt_->DrawBitmap(logo_, D2D1::RectF(17, 15, 63, 61));
 
     DrawTextLine(L"SysClean", D2D1::RectF(68.0f, 18.0f, 220.0f, 42.0f), fmtLogo_, palette_.textPrimary);
-    DrawTextLine(L"深度系统清理 · Native Win32/Direct2D", D2D1::RectF(68.0f, 42.0f, 340.0f, 58.0f), fmtCaption_, palette_.textMuted);
+    DrawTextLine(L"空间管理与系统维护", D2D1::RectF(68.0f, 42.0f, 340.0f, 58.0f), fmtCaption_, palette_.textMuted);
 
-    // 6-Tab Segmented Navigation Row
+    auto menu=D2D1::RectF(280,20,437,56);
+    int menuIdx=static_cast<int>(hits_.size());
+    hits_.push_back({menu,HitKind::MenuToggle});
+    DrawButton(menu,L"☰  全部功能",true,false,hoveredHit_==menuIdx,fmtBodyBold_);
+    // Quick navigation
     float pillX = 18.0f;
     float pillY = 92.0f;
     struct TabSpec { AppTab t; HitKind k; const wchar_t* label; float w; };
@@ -2077,7 +2135,7 @@ void MainWindow::DrawRuleCard(size_t ri, int catColorIdx, float left, float card
         StrokeRounded(cardRect, 10.0f, palette_.border, 1.0f);
 
         // Left category color accent strip
-        if (catColorIdx >= 0 && catColorIdx < 7) {
+        if (catColorIdx >= 0 && catColorIdx < static_cast<int>(CategoryId::Count)) {
             FillRounded(D2D1::RectF(cardRect.left + 1.0f, cardRect.top + 12.0f, cardRect.left + 4.5f, cardRect.bottom - 12.0f),
                         2.0f, palette_.categoryColors[catColorIdx]);
         }
@@ -2587,7 +2645,11 @@ void MainWindow::RecomputeSpaceDiff() {
                 return;
             }
         }
-        diffTree_ = DiffSpaceSnapshots(baseSnap_, currentSnap_);
+        auto growth=AnalyzeGrowth(baseSnap_,currentSnap_);
+        if(growth.valid){
+            diffTree_=std::move(growth.diff);
+            spaceStatusText_=L"检测到 "+FormatCount(growth.growthHotspots.size())+L" 个异常增长位置 · 查看「异常增长」";
+        }else{diffTree_=BuildSingleSnapshotView(currentSnap_);spaceStatusText_=growth.errorMessage;}
     } else {
         diffTree_ = BuildSingleSnapshotView(currentSnap_);
     }
@@ -2718,6 +2780,13 @@ void MainWindow::DrawSpaceSidebar(float h) {
     DrawButton(mDup, L"大文件与重复去重", spaceSubMode_ == SpaceSubMode::DupHunter, false, hoveredHit_ == ms2, fmtBadge_);
     y += 40.0f;
 
+    for(int j=0;j<2;++j){
+        auto rect=D2D1::RectF(12.f+j*134,y,140.f+j*134,y+30);
+        int pos=static_cast<int>(hits_.size());
+        hits_.push_back({rect,j?HitKind::OpenGrowth:HitKind::OpenMap});
+        DrawButton(rect,j?L"异常增长":L"空间矩形图",false,false,hoveredHit_==pos,fmtBadge_);
+    }
+    y+=39;
     DrawTextLine(L"扫描目标", D2D1::RectF(16.0f, y, kSidebarWidth - 16.0f, y + 20.0f), fmtBodyBold_, palette_.textPrimary);
     y += 28.0f;
 
@@ -3110,6 +3179,7 @@ void MainWindow::CleanSelectedDuplicates() {
     DuplicateRecycleResult res = RecycleDuplicateSelections(dupReport_, dupCancelFlag_);
     bool hasIssues = (res.itemsSkippedLocked > 0 || res.itemsSkippedUnsupported > 0 ||
                       res.errorsCount > 0 || res.cancelled);
+    RecordOperation(L"重复文件",dupReport_.rootPath,hasIssues?L"部分完成":L"完成",res.itemsRecycled,0,res.bytesRecycled);
     if (!hasIssues) {
         spaceStatusText_ = L"已将 " + FormatCount(res.itemsRecycled) + L" 个重复副本移至回收站（" +
                            FormatBytes(res.bytesRecycled) + L"），清空回收站后将释放对应空间";
@@ -3186,7 +3256,7 @@ void MainWindow::DrawDupInspector(float w, float h) {
                 D2D1_RECT_F row = D2D1::RectF(card.left + 10, iy, card.right - 10, iy + 32.0f);
                 D2D1_RECT_F cb = D2D1::RectF(row.left + 6, row.top + 7, row.left + 24, row.top + 25);
                 int ti = static_cast<int>(hits_.size());
-                hits_.push_back({cb, HitKind::DupToggleItem, static_cast<int>(gi), static_cast<int>(fi)});
+                hits_.push_back({row, HitKind::DupToggleItem, static_cast<int>(gi), static_cast<int>(fi)});
                 DrawCheckbox(cb, f.selected ? 2 : 0, false, hoveredHit_ == ti);
                 DrawTextLine(f.path, D2D1::RectF(cb.right + 10, row.top, row.right - 134, row.bottom), fmtMono_, palette_.textPrimary);
                 std::wstring tag = f.isOriginal ? L"原始保留" : (f.isProgramAsset ? L"[程序组件·慎删]" : L"重复副本");

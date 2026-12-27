@@ -1,3 +1,5 @@
+#include "engine/history.hpp"
+#include "engine/policy.hpp"
 #include "ui/main_window.hpp"
 #include "engine/win_utils.hpp"
 
@@ -96,6 +98,7 @@ bool MainWindow::HandleStartupClick(const HitRect& hit) {
                 } else {
                     startupStatus_ = err;
                 }
+                RecordOperation(L"启动项",it.name,it.enabled==wantEnable?L"成功":L"未完成",1,0,0,startupStatus_);
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return true;
@@ -120,7 +123,9 @@ bool MainWindow::HandleStartupClick(const HitRect& hit) {
         case HitKind::DoctorFixSelected: {
             std::wstring backupFile, err;
             size_t fixed = 0;
-            if (FixRegistryDoctorItems(startupReport_.doctorItems, Engine::DefaultBackupDirectory(), backupFile, fixed, err)) {
+            bool ok=FixRegistryDoctorItems(startupReport_.doctorItems, Engine::DefaultBackupDirectory(), backupFile, fixed, err);
+            RecordOperation(L"注册表修复",L"自启与注册表",ok?L"完成":L"失败",fixed,0,0,err,backupFile);
+            if(ok){
                 startupStatus_ = L"已修复 " + std::to_wstring(fixed) + L" 项注册表异常" +
                                  (backupFile.empty() ? L"" : L"（已备份 .reg）");
             } else {

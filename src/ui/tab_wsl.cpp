@@ -173,12 +173,13 @@ bool MainWindow::HandleWslClick(const HitRect& hit) {
             return true;
         case HitKind::WslRunClean:
             if (!curDistro.empty()) {
+                if(MessageBoxW(hwnd_,L"WSL 文件将永久删除。白名单仅保护直接删除的路径，无法控制 Docker、APT 等外部命令。确认执行？",L"WSL 清理",MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES)return true;
                 std::wstring notes;
                 uint64_t freed = CleanWslGarbage(curDistro, wslReport_.cleanItems, wslCancel_, notes);
                 wslReport_.cleanItems.erase(
                     std::remove_if(wslReport_.cleanItems.begin(), wslReport_.cleanItems.end(), [](const WslCleanItem& c) { return c.cleaned; }),
                     wslReport_.cleanItems.end());
-                wslStatus_ = L"WSL 内部清理完成，逻辑释放 " + FormatBytes(freed) + L"（点击左侧压缩回收 .vhdx 可退回宿主机）";
+                wslStatus_ = !notes.empty()?notes:L"WSL 内部清理完成，逻辑释放 " + FormatBytes(freed) + L"（点击左侧压缩回收 .vhdx 可退回宿主机）";
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return true;

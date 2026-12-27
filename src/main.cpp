@@ -279,6 +279,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         std::atomic<bool> cancel{false};
         auto report = engine.Scan(cancel, nullptr, filterCats);
 
+        if(!report.protectionError.empty()){
+            auto error=sysclean::util::WideToUtf8(report.protectionError);
+            WriteCliUtf8(doJson?sysclean::BuildCliOrApiErrorJson("policy_error",error):error);
+            return 1;
+        }
         if (doClean) {
             for (auto& r : report.rules) {
                 if (r.lockedByPrivilege) continue;
@@ -300,6 +305,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     << " | Recycled: " << cleanRep.itemsRecycled << " items ("
                     << sysclean::util::WideToUtf8(sysclean::util::FormatBytes(cleanRep.bytesRecycled)) << ")"
                     << " | Skipped(unsupported): " << cleanRep.itemsSkippedUnsupported
+                    << " | Protected: " << cleanRep.itemsSkippedProtected
                     << " | Skipped(locked): " << cleanRep.itemsSkippedLocked
                     << " | Errors: " << cleanRep.errorsCount << "\n";
                 if (!cleanRep.registryBackupFile.empty()) {
