@@ -79,16 +79,15 @@ bool MainWindow::HandleStartupClick(const HitRect& hit) {
                 auto& it = startupReport_.startupItems[hit.indexA];
                 bool wantEnable = !it.enabled;
                 std::wstring err;
-                if (SetStartupItemEnabled(it, wantEnable, err, false)) {
+                bool completed = SetStartupItemEnabled(it, wantEnable, err, false);
+                if (completed) {
                     startupStatus_ = (it.enabled ? sysclean::i18n::Text(L"已启用启动项: ") : sysclean::i18n::Text(L"已禁用启动项: ")) + it.name;
                 } else if (it.channel == StartupChannel::ThirdPartyService && it.hasDenyConfigDacl && !it.isPplProtected) {
-                    std::wstring msg = sysclean::i18n::Text(L"服务「") + it.name + sysclean::i18n::Text(L"」虽然您已是管理员，但厂商在服务 DACL 中设置了\n"
-                                       L"“Everyone 拒绝修改配置 (Deny SERVICE_CHANGE_CONFIG)”防修改锁。\n\n"
-                                       L"是否授权 SysClean 调用 SetServiceObjectSecurity (WRITE_DAC)\n"
-                                       L"移除该自保护拒绝项并切换启动类型？");
+                    std::wstring msg = sysclean::i18n::Text(L"服务「") + it.name + sysclean::i18n::Text(L"」的权限规则拒绝修改服务配置。是否将原始 DACL 保存到历史记录，临时解除限制并在恢复权限后更改启动类型？");
                     if (sysclean::i18n::LocalizedMessageBox(hwnd_, msg.c_str(), sysclean::i18n::Text(L"SysClean — 移除服务防修改 DACL 锁"),
                                     MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES) {
-                        if (SetStartupItemEnabled(it, wantEnable, err, true)) {
+                        completed = SetStartupItemEnabled(it, wantEnable, err, true);
+                        if (completed) {
                             startupStatus_ = (it.enabled ? sysclean::i18n::Text(L"已解锁并启用服务: ") : sysclean::i18n::Text(L"已解锁并禁用服务: ")) + it.name;
                         } else {
                             startupStatus_ = err;
@@ -99,7 +98,11 @@ bool MainWindow::HandleStartupClick(const HitRect& hit) {
                 } else {
                     startupStatus_ = err;
                 }
-                RecordOperation(L"启动项",it.name,it.enabled==wantEnable?L"成功":L"未完成",1,0,0,startupStatus_);
+                RecordOperation(L"启动项",it.name,completed?L"成功":L"未完成",1,0,0,startupStatus_);
+                if (it.daclRestoreFailed) {
+                    sysclean::i18n::LocalizedMessageBox(hwnd_, startupStatus_.c_str(),
+                        sysclean::i18n::Text(L"SysClean — 服务 DACL 恢复失败"), MB_OK | MB_ICONERROR);
+                }
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return true;
@@ -135,37 +138,18 @@ bool MainWindow::HandleStartupClick(const HitRect& hit) {
             InvalidateRect(hwnd_, nullptr, FALSE);
             return true;
         }
-        case HitKind::AppUninstallRun:
-            if (hit.indexA >= 0 && hit.indexA < static_cast<int>(startupReport_.installedApps.size())) {
-                const auto& app = startupReport_.installedApps[hit.indexA];
-                std::wstring msg = sysclean::i18n::Text(L"即将启动官方卸载程序：\n") + app.displayName + sysclean::i18n::Text(L"\n\n卸载完成后可继续扫描该软件残留目录。是否继续？");
-                if (sysclean::i18n::LocalizedMessageBox(hwnd_, msg.c_str(), sysclean::i18n::Text(L"SysClean 强力卸载"), MB_ICONQUESTION | MB_YESNO) == IDYES) {
-                    std::wstring err;
-                    LaunchAppUninstallerAndWait(app, startupCancel_, err);
-                    if (!err.empty()) {
-                        startupStatus_ = err;
-                    } else {
-                        auto residue = ScanLeftoversForApp(app, startupCancel_);
-                        if (!residue.rules.empty()) {
-                            report_ = std::move(residue);
-                            phase_ = AppPhase::Ready;
-                            activeTab_ = AppTab::Cleaner;
-                            statusText_ = sysclean::i18n::Text(L"已自动扫描到「") + app.displayName + sysclean::i18n::Text(L"」卸载残留，请勾选清理");
-                        } else {
-                            startupStatus_ = sysclean::i18n::Text(L"未检测到「") + app.displayName + sysclean::i18n::Text(L"」的明显残留目录");
-                        }
-                    }
-                    InvalidateRect(hwnd_, nullptr, FALSE);
-                }
-            }
-            return true;
         case HitKind::LockInspectPick:
             PickFileForLockCheck();
             return true;
         case HitKind::LockKillPid:
             if (hit.indexA > 0) {
                 std::wstring err;
-                if (TerminateLockingProcess(static_cast<uint32_t>(hit.indexA), err)) {
+                uint64_t expectedStart = 0;
+                if (hit.indexB >= 0 && hit.indexB < static_cast<int>(lockedProcs_.size()) &&
+                    lockedProcs_[hit.indexB].pid == static_cast<uint32_t>(hit.indexA)) {
+                    expectedStart = lockedProcs_[hit.indexB].processStartTime;
+                }
+                if (TerminateLockingProcess(static_cast<uint32_t>(hit.indexA), err, expectedStart)) {
                     startupStatus_ = sysclean::i18n::Text(L"已结束占用进程 PID ") + std::to_wstring(hit.indexA);
                     if (!lockedInspectTarget_.empty()) {
                         std::wstring e2;
@@ -286,9 +270,8 @@ void MainWindow::DrawStartupInspector(float w, float h) {
                 DrawTextLine(it.command, D2D1::RectF(row.left + 14, row.top + 28, row.right - 112, row.top + 46), fmtMono_, palette_.textMuted);
 
                 D2D1_RECT_F tg = D2D1::RectF(row.right - 92, row.top + 14, row.right - 14, row.bottom - 14);
-                int ti = static_cast<int>(hits_.size());
-                hits_.push_back({tg, HitKind::StartupToggleItem, static_cast<int>(i), -1});
-                DrawButton(tg, it.enabled ? sysclean::i18n::Text(L"已启用") : sysclean::i18n::Text(L"已禁用"), it.enabled, false, hoveredHit_ == ti, fmtBadge_);
+                int ti = PushClippedHit(tg, view, HitKind::StartupToggleItem, static_cast<int>(i), -1);
+                DrawButton(tg, it.enabled ? sysclean::i18n::Text(L"已启用") : sysclean::i18n::Text(L"已禁用"), it.enabled, false, ti >= 0 && hoveredHit_ == ti, fmtBadge_);
             }
             y += 60.0f;
         }
@@ -300,18 +283,16 @@ void MainWindow::DrawStartupInspector(float w, float h) {
                 FillRounded(row, 8.0f, palette_.cardBg);
                 StrokeRounded(row, 8.0f, palette_.border, 1.0f);
                 D2D1_RECT_F cb = D2D1::RectF(row.left + 12, row.top + 18, row.left + 30, row.top + 36);
-                int ci = static_cast<int>(hits_.size());
-                hits_.push_back({cb, HitKind::DoctorToggleItem, static_cast<int>(i), -1});
-                DrawCheckbox(cb, it.selected ? 2 : 0, false, hoveredHit_ == ci);
+                int ci = PushClippedHit(cb, view, HitKind::DoctorToggleItem, static_cast<int>(i), -1);
+                DrawCheckbox(cb, it.selected ? 2 : 0, false, ci >= 0 && hoveredHit_ == ci);
 
                 DrawTextLine(it.title, D2D1::RectF(row.left + 42, row.top + 6, row.right - 130, row.top + 27), fmtBodyBold_, palette_.textPrimary);
                 DrawTextLine(it.targetDetail, D2D1::RectF(row.left + 42, row.top + 28, row.right - 130, row.top + 46), fmtCaption_, palette_.textMuted);
 
                 if (it.kind == DoctorItemKind::ContextMenuHandler) {
                     D2D1_RECT_F tg = D2D1::RectF(row.right - 92, row.top + 14, row.right - 14, row.bottom - 14);
-                    int ti = static_cast<int>(hits_.size());
-                    hits_.push_back({tg, HitKind::DoctorToggleCtxMenu, static_cast<int>(i), -1});
-                    DrawButton(tg, it.isDisabled ? sysclean::i18n::Text(L"已禁用") : sysclean::i18n::Text(L"禁用项"), !it.isDisabled, false, hoveredHit_ == ti, fmtBadge_);
+                    int ti = PushClippedHit(tg, view, HitKind::DoctorToggleCtxMenu, static_cast<int>(i), -1);
+                    DrawButton(tg, it.isDisabled ? sysclean::i18n::Text(L"已禁用") : sysclean::i18n::Text(L"禁用项"), !it.isDisabled, false, ti >= 0 && hoveredHit_ == ti, fmtBadge_);
                 }
             }
             y += 60.0f;
@@ -320,17 +301,20 @@ void MainWindow::DrawStartupInspector(float w, float h) {
         if (!lockedProcs_.empty()) {
             DrawTextLine(sysclean::i18n::Text(L"占用进程检测结果: ") + lockedInspectTarget_, D2D1::RectF(left + padX, y, left + padX + cardW, y + 24), fmtBodyBold_, palette_.moderate);
             y += 28.0f;
-            for (const auto& lp : lockedProcs_) {
+            for (size_t lpIdx = 0; lpIdx < lockedProcs_.size(); ++lpIdx) {
+                const auto& lp = lockedProcs_[lpIdx];
                 D2D1_RECT_F row = D2D1::RectF(left + padX, y, left + padX + cardW, y + 48.0f);
-                FillRounded(row, 8.0f, palette_.moderateSoft);
-                StrokeRounded(row, 8.0f, palette_.moderate, 1.0f);
-                DrawTextLine(lp.appName + L" (PID " + std::to_wstring(lp.pid) + L")",
-                             D2D1::RectF(row.left + 14, row.top + 6, row.right - 110, row.top + 24), fmtBodyBold_, palette_.textPrimary);
-                DrawTextLine(lp.imagePath, D2D1::RectF(row.left + 14, row.top + 24, row.right - 110, row.top + 42), fmtMono_, palette_.textMuted);
-                D2D1_RECT_F kb = D2D1::RectF(row.right - 92, row.top + 11, row.right - 14, row.bottom - 11);
-                int ki = static_cast<int>(hits_.size());
-                if (lp.canTerminate) hits_.push_back({kb, HitKind::LockKillPid, static_cast<int>(lp.pid), -1});
-                DrawButton(kb, lp.canTerminate ? sysclean::i18n::Text(L"结束进程") : sysclean::i18n::Text(L"系统保护"), false, lp.canTerminate, hoveredHit_ == ki, fmtBadge_, !lp.canTerminate);
+                if (row.bottom >= view.top - 16 && row.top <= view.bottom + 16) {
+                    FillRounded(row, 8.0f, palette_.moderateSoft);
+                    StrokeRounded(row, 8.0f, palette_.moderate, 1.0f);
+                    DrawTextLine(lp.appName + L" (PID " + std::to_wstring(lp.pid) + L")",
+                                 D2D1::RectF(row.left + 14, row.top + 6, row.right - 110, row.top + 24), fmtBodyBold_, palette_.textPrimary);
+                    DrawTextLine(lp.imagePath, D2D1::RectF(row.left + 14, row.top + 24, row.right - 110, row.top + 42), fmtMono_, palette_.textMuted);
+                    D2D1_RECT_F kb = D2D1::RectF(row.right - 92, row.top + 11, row.right - 14, row.bottom - 11);
+                    int ki = -1;
+                    if (lp.canTerminate) ki = PushClippedHit(kb, view, HitKind::LockKillPid, static_cast<int>(lp.pid), static_cast<int>(lpIdx));
+                    DrawButton(kb, lp.canTerminate ? sysclean::i18n::Text(L"结束进程") : sysclean::i18n::Text(L"系统保护"), false, lp.canTerminate, ki >= 0 && hoveredHit_ == ki, fmtBadge_, !lp.canTerminate);
+                }
                 y += 54.0f;
             }
         } else {

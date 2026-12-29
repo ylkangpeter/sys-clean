@@ -138,6 +138,33 @@ bool HasDotDotSegment(const std::wstring& path, wchar_t sep) {
     return false;
 }
 
+bool HasReparsePointOnSelfOrAncestor(const std::wstring& path) {
+    if (path.empty()) return true;
+    std::wstring cur = TrimTrailingSlash(NormalizeSlashes(path));
+    if (StartsWithI(cur, L"\\\\?\\")) {
+        cur = cur.substr(4);
+    }
+    for (;;) {
+        if (cur.empty()) return false;
+        DWORD attrs = GetFileAttributesW(ToLongPath(cur).c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            return true;
+        }
+        if (IsReparsePoint(attrs)) {
+            return true;
+        }
+        if (cur.size() <= 3 && iswalpha(cur[0]) && cur[1] == L':') {
+            break;
+        }
+        std::wstring parent = GetParentDir(cur);
+        if (parent.empty() || parent.size() >= cur.size()) {
+            break;
+        }
+        cur = std::move(parent);
+    }
+    return false;
+}
+
 bool IsExactWinChildPath(const std::wstring& candidate, const std::wstring& root, std::wstring_view relSuffix) {
     if (root.empty() || relSuffix.empty()) return false;
     std::wstring expected = CanonicalKey(JoinPath(root, std::wstring(relSuffix)));
@@ -583,7 +610,8 @@ void ScanOldLogsInDir(
     if (rootDir.empty() || cancelFlag.load(std::memory_order_relaxed)) return;
     DWORD rootAttrs = GetFileAttributesW(ToLongPath(rootDir).c_str());
     if (rootAttrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(rootAttrs) ||
-        IsCloudPlaceholder(rootAttrs) || !(rootAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        IsCloudPlaceholder(rootAttrs) || !(rootAttrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        HasReparsePointOnSelfOrAncestor(rootDir)) {
         return;
     }
 
@@ -659,7 +687,8 @@ void AddWindowsCacheDir(
     if (dirPath.empty() || cancelFlag.load(std::memory_order_relaxed)) return;
     DWORD attrs = GetFileAttributesW(ToLongPath(dirPath).c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(attrs) ||
-        IsCloudPlaceholder(attrs) || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        IsCloudPlaceholder(attrs) || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        HasReparsePointOnSelfOrAncestor(dirPath)) {
         return;
     }
     if (DevEnvironmentScanner::IsForbiddenDevPath(dirPath, DevScope::Windows)) return;
@@ -701,7 +730,8 @@ void AddWindowsReportDir(
     if (dirPath.empty() || cancelFlag.load(std::memory_order_relaxed)) return;
     DWORD attrs = GetFileAttributesW(ToLongPath(dirPath).c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(attrs) ||
-        IsCloudPlaceholder(attrs) || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        IsCloudPlaceholder(attrs) || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        HasReparsePointOnSelfOrAncestor(dirPath)) {
         return;
     }
 
@@ -767,7 +797,7 @@ std::string BuildWslScanScript(int minAgeDays, bool includeDockerReport) {
       << "      check_cache \"$ide/caches\"\n"
       << "      check_cache \"$ide/tmp\"\n"
       << "      check_cache \"$ide/httpFileSystem\"\n"
-      << "      check_logs \"$ide/log\" ''\n"
+      << "      check_logs \"$ide/log\" '*.log'\n"
       << "    done\n"
       << "  fi\n";
     for (const auto& rule : kWslLogSuffixes) {
@@ -788,11 +818,29 @@ std::string BuildWslScanScript(int minAgeDays, bool includeDockerReport) {
 }
 
 std::string BuildWslCleanScript(const DevTarget& target, int minAgeDays) {
-    std::string qPath = DevEnvironmentScanner::EscapePosixSingleQuote(WideToUtf8(target.path));
+    std::string u8Path = WideToUtf8(target.path);
+    std::string homePath;
+    if (u8Path.rfind("/root/", 0) == 0) {
+        homePath = "/root";
+    } else if (u8Path.rfind("/home/", 0) == 0) {
+        size_t nextSlash = u8Path.find('/', 6);
+        if (nextSlash != std::string::npos && nextSlash > 6) {
+            homePath = u8Path.substr(0, nextSlash);
+        }
+    }
+    if (homePath.empty()) {
+        return "exit 2";
+    }
+    std::string qPath = DevEnvironmentScanner::EscapePosixSingleQuote(u8Path);
+    std::string qHome = DevEnvironmentScanner::EscapePosixSingleQuote(homePath);
     // A mounted Windows drive under a cache path must never be treated as Linux cache.
-    const std::string prefix = "p=" + qPath + "; "
+    const std::string prefix = "p=" + qPath + "; home=" + qHome + "; "
+        "[ -d \"$home\" ] && [ ! -L \"$home\" ] || exit 2; "
+        "hcanon=$(readlink -f -- \"$home\" 2>/dev/null || true); "
+        "[ \"$hcanon\" = \"$home\" ] || exit 2; "
+        "hdev=$(stat -c %d -- \"$home\") || exit 2; "
         "dev=$(stat -c %d -- \"$p\") || exit 2; "
-        "[ \"$dev\" = \"$(stat -c %d /)\" ] || exit 2; ";
+        "[ \"$dev\" = \"$hdev\" ] || exit 2; ";
     if (target.isOldLog) {
         int mtimeArg = std::max(kDevOldLogDays, minAgeDays) - 1;
         return prefix +
@@ -1048,16 +1096,7 @@ std::vector<std::wstring> DevEnvironmentScanner::ListAvailableWslDistros() {
 }
 
 bool DevEnvironmentScanner::IsSafeWslDistroName(std::wstring_view distro) {
-    if (distro.empty() || distro.size() > 128) return false;
-    for (wchar_t c : distro) {
-        if (c < 0x21 || c == L'"' || c == L'\'' || c == L'/' || c == L'\\' ||
-            c == L';' || c == L'|' || c == L'&' || c == L'$' || c == L'`' ||
-            c == L'<' || c == L'>' || c == L'(' || c == L')' || c == L'*' ||
-            c == L'?' || c == L'[' || c == L']' || c == L'{') {
-            return false;
-        }
-    }
-    return true;
+    return util::IsSafeWslDistroName(distro);
 }
 
 bool DevEnvironmentScanner::IsSafePosixPathSyntax(std::string_view path) {
@@ -1236,7 +1275,13 @@ DevScanResult DevEnvironmentScanner::Scan(
     const ProtectionPolicy* policy = options.policy;
     if (!policy) {
         std::wstring pErr;
-        defaultPolicy.Load(pErr);
+        if (!defaultPolicy.Load(pErr)) {
+            result.warnings.push_back(sysclean::i18n::Text(L"加载保护策略失败，已中止扫描：") + pErr);
+            auto t1 = std::chrono::steady_clock::now();
+            result.durationSeconds = std::chrono::duration<double>(t1 - t0).count();
+            report(sysclean::i18n::Text(L"扫描已中止"), pErr, 1.0);
+            return result;
+        }
         policy = &defaultPolicy;
     }
 
@@ -1608,7 +1653,16 @@ DevCleanResult DevEnvironmentScanner::Clean(
     const ProtectionPolicy* policy = options.policy;
     if (!policy) {
         std::wstring pErr;
-        defaultPolicy.Load(pErr);
+        if (!defaultPolicy.Load(pErr)) {
+            ++out.errorsCount;
+            out.notes.push_back(sysclean::i18n::Text(L"加载保护策略失败，已中止清理：") + pErr);
+            auto t1 = std::chrono::steady_clock::now();
+            out.durationSeconds = std::chrono::duration<double>(t1 - t0).count();
+            if (onProgress) {
+                onProgress({sysclean::i18n::Text(L"开发清理已中止"), out.FormatSummary(), 1.0, 0});
+            }
+            return out;
+        }
         policy = &defaultPolicy;
     }
 
@@ -1682,6 +1736,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
                     continue;
                 }
                 if (IsReparsePoint(attrs) || IsCloudPlaceholder(attrs) ||
+                    HasReparsePointOnSelfOrAncestor(t.path) ||
                     bool(attrs & FILE_ATTRIBUTE_DIRECTORY) != t.isDirectory || t.isDirectory == t.isOldLog) {
                     res.status = DevCleanStatus::SkippedUnsafePath;
                     res.message = sysclean::i18n::Text(L"拒绝清理符号链接/联接点/云占位目标");
@@ -1788,8 +1843,38 @@ DevCleanResult DevEnvironmentScanner::Clean(
                 res.message = sysclean::i18n::Text(L"已取消，未处理");
             } else {
                 t->selected = false;
-                res.status = DevCleanStatus::SkippedLocked;
-                res.message = sysclean::i18n::Text(L"未能全部移入回收站（可能被占用、含符号链接或不支持回收站）");
+                std::wstring shellPath;
+                RecycleItemStatus rReason = RecycleItemStatus::Failed;
+                if (!IsPathSupportedForRecycleBin(t->path, shellPath, rReason, true)) {
+                    if (rReason == RecycleItemStatus::SkippedUnsupported) {
+                        res.status = DevCleanStatus::SkippedUnsupported;
+                        res.message = sysclean::i18n::Text(L"不支持回收站");
+                    } else if (rReason == RecycleItemStatus::SkippedLocked) {
+                        res.status = DevCleanStatus::SkippedLocked;
+                        res.message = sysclean::i18n::Text(L"文件被占用");
+                    } else {
+                        res.status = DevCleanStatus::Failed;
+                        res.message = sysclean::i18n::Text(L"失败");
+                    }
+                } else if (engRep.itemsSkippedUnsupported > 0 && engRep.itemsSkippedLocked == 0 && engRep.errorsCount == 0) {
+                    res.status = DevCleanStatus::SkippedUnsupported;
+                    res.message = sysclean::i18n::Text(L"不支持回收站");
+                } else if (engRep.errorsCount > 0 && engRep.itemsSkippedLocked == 0 && engRep.itemsSkippedUnsupported == 0) {
+                    res.status = DevCleanStatus::Failed;
+                    res.message = sysclean::i18n::Text(L"失败");
+                } else if (engRep.itemsSkippedLocked > 0 && engRep.itemsSkippedUnsupported == 0 && engRep.errorsCount == 0) {
+                    res.status = DevCleanStatus::SkippedLocked;
+                    res.message = sysclean::i18n::Text(L"文件被占用");
+                } else if (engRep.errorsCount > 0) {
+                    res.status = DevCleanStatus::Failed;
+                    res.message = sysclean::i18n::Text(L"未能全部移入回收站（存在错误、占用或不支持的项目）");
+                } else if (engRep.itemsSkippedUnsupported > 0) {
+                    res.status = DevCleanStatus::SkippedUnsupported;
+                    res.message = sysclean::i18n::Text(L"未能全部移入回收站（部分项目不支持回收站）");
+                } else {
+                    res.status = DevCleanStatus::SkippedLocked;
+                    res.message = sysclean::i18n::Text(L"未能全部移入回收站（可能被占用、含符号链接或不支持回收站）");
+                }
             }
             out.items.push_back(std::move(res));
         }

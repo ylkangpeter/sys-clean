@@ -130,7 +130,6 @@ void InstalledSoftwareIndex::ScanAppPathsKey(void* rootVoid, unsigned long wowFl
             break;
         }
         std::wstring keyName(subName, len);
-        AddPathLeafTokens(keyName);
         std::wstring target;
         if (ReadRegString(root, basePath + L"\\" + keyName, nullptr, wowFlags, target)) {
             AddPathLeafTokens(target);

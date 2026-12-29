@@ -166,7 +166,11 @@ std::wstring NormalizeSlashes(std::wstring path) {
 }
 
 std::wstring TrimTrailingSlash(std::wstring path) {
-    while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) {
+    size_t minLen = 3;
+    if (StartsWithI(path, L"\\\\?\\") && path.size() >= 7 && iswalpha(path[4]) && path[5] == L':' && path[6] == L'\\') {
+        minLen = 7;
+    }
+    while (path.size() > minLen && (path.back() == L'\\' || path.back() == L'/')) {
         path.pop_back();
     }
     return path;
@@ -225,10 +229,11 @@ std::wstring ToLongPath(const std::wstring& path) {
 }
 
 std::wstring CanonicalKey(const std::wstring& path) {
-    std::wstring norm = TrimTrailingSlash(NormalizeSlashes(path));
+    std::wstring norm = NormalizeSlashes(path);
     if (StartsWithI(norm, L"\\\\?\\")) {
         norm = norm.substr(4);
     }
+    norm = TrimTrailingSlash(std::move(norm));
     return ToLower(norm);
 }
 
@@ -276,6 +281,36 @@ std::wstring GetSystemDriveRoot() {
         return win.substr(0, 2) + L"\\";
     }
     return L"C:\\";
+}
+
+std::wstring ResolveSystemBinaryPath(const wchar_t* relativePath) {
+    if (!relativePath || !*relativePath) return {};
+    wchar_t sysBuf[MAX_PATH] = {};
+    UINT sysLen = GetSystemDirectoryW(sysBuf, MAX_PATH);
+    if (sysLen == 0 || sysLen >= MAX_PATH) return {};
+    std::wstring candidate = JoinPath(std::wstring(sysBuf, sysLen), relativePath);
+    DWORD attrs = GetFileAttributesW(ToLongPath(candidate).c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) || IsReparsePoint(attrs)) {
+        return {};
+    }
+    return candidate;
+}
+
+bool IsSafeWslDistroName(std::wstring_view distro) {
+    if (distro.empty() || distro.size() > 128) return false;
+    if (distro.front() == L'-') return false;
+    for (wchar_t c : distro) {
+        bool ok = (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
+                  (c >= L'0' && c <= L'9') || c == L'.' || c == L'_' || c == L'-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool IsOlderThanMinAge(uint64_t newestUnix, uint64_t nowUnix, int64_t minAgeSeconds) {
+    if (minAgeSeconds <= 0) return true;
+    if (newestUnix == 0 || newestUnix >= nowUnix) return false;
+    return static_cast<int64_t>(nowUnix - newestUnix) >= minAgeSeconds;
 }
 
 std::wstring FormatBytes(uint64_t bytes) {
@@ -407,13 +442,19 @@ bool PathExistsWithWow64Check(const std::wstring& path) {
 }
 
 bool IsFileUnlockedForDelete(const std::wstring& path) {
+    std::wstring lp = ToLongPath(path);
+    DWORD attrs = GetFileAttributesW(lp.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        IsReparsePoint(attrs) || IsCloudPlaceholder(attrs)) {
+        return false;
+    }
     HANDLE h = CreateFileW(
-        ToLongPath(path).c_str(),
+        lp.c_str(),
         DELETE | GENERIC_READ,
         0,
         nullptr,
         OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | 0x00100000 /* FILE_FLAG_OPEN_NO_RECALL */,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     CloseHandle(h);
@@ -648,9 +689,15 @@ bool DeleteSingleFileFast(const std::wstring& path, DeleteStats& stats) {
     std::wstring lp = ToLongPath(path);
     DWORD attrs = GetFileAttributesW(lp.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD err = GetLastError();
+        if (err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION) {
+            ++stats.skippedLocked;
+        } else if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) {
+            ++stats.errors;
+        }
         return false;
     }
-    if (IsCloudPlaceholder(attrs)) {
+    if (IsReparsePoint(attrs) || IsCloudPlaceholder(attrs)) {
         ++stats.skippedLocked;
         return false;
     }
@@ -711,8 +758,20 @@ void DeleteDirectoryContentsFastImpl(
 
     std::wstring lpDir = ToLongPath(dirPath);
     DWORD rootAttrs = GetFileAttributesW(lpDir.c_str());
-    if (rootAttrs == INVALID_FILE_ATTRIBUTES) return;
-    // Never descend into a junction/symlink!
+    if (rootAttrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD rootErr = GetLastError();
+        if (rootErr == ERROR_ACCESS_DENIED || rootErr == ERROR_SHARING_VIOLATION || rootErr == ERROR_LOCK_VIOLATION) {
+            ++stats.skippedLocked;
+        } else if (rootErr != ERROR_FILE_NOT_FOUND && rootErr != ERROR_PATH_NOT_FOUND) {
+            ++stats.errors;
+        }
+        return;
+    }
+    // Never descend into a junction/symlink or cloud placeholder!
+    if (IsCloudPlaceholder(rootAttrs)) {
+        ++stats.skippedLocked;
+        return;
+    }
     if (IsReparsePoint(rootAttrs)) {
         if (removeRootDir) {
             RemoveDirectoryW(lpDir.c_str());
@@ -752,6 +811,9 @@ void DeleteDirectoryContentsFastImpl(
                 } else {
                     DeleteDirectoryContentsFastImpl(child, cancelFlag, stats, true, onTick, lastTickOps, lastTickMs, lastTickBytes, lastTickPath);
                 }
+            } else if (IsReparsePoint(wfd.dwFileAttributes)) {
+                ++stats.skippedLocked;
+                maybeTick(child);
             } else {
                 uint64_t before = stats.bytesDeleted;
                 DeleteSingleFileFast(child, stats);
@@ -773,7 +835,7 @@ void DeleteDirectoryContentsFastImpl(
         DWORD enumErr = GetLastError();
         if (enumErr == ERROR_ACCESS_DENIED || enumErr == ERROR_SHARING_VIOLATION || enumErr == ERROR_LOCK_VIOLATION) {
             ++stats.skippedLocked;
-        } else {
+        } else if (enumErr != ERROR_FILE_NOT_FOUND && enumErr != ERROR_PATH_NOT_FOUND) {
             ++stats.errors;
         }
     }
@@ -980,7 +1042,7 @@ HRESULT ExecuteIFileOperationRecycle(
         hrPerform = pfo->PerformOperations();
         BOOL aborted = FALSE;
         pfo->GetAnyOperationsAborted(&aborted);
-        bool wasCancelled = cancelFlag.load(std::memory_order_relaxed) || (aborted != FALSE) || IsCancelHresult(hrPerform);
+        bool wasCancelled = cancelFlag.load(std::memory_order_relaxed) || IsCancelHresult(hrPerform);
         for (size_t i = 0; i < paths.size(); ++i) {
             if (!itemSettled[i]) {
                 itemSettled[i] = true;
@@ -1320,6 +1382,13 @@ DuplicateRecycleResult RecycleDuplicateSelections(
         return out;
     }
 
+    ProtectionPolicy policy;
+    std::wstring policyError;
+    if (!policy.Load(policyError)) {
+        out.errorsCount += countSelected();
+        return out;
+    }
+
     std::vector<std::vector<bool>> verifiedRemoved(report.duplicateGroups.size());
     std::unordered_set<std::wstring> processedPaths;
     for (size_t gi=0;gi<report.duplicateGroups.size();++gi) {
@@ -1346,9 +1415,6 @@ DuplicateRecycleResult RecycleDuplicateSelections(
             }
             if (!survivor) { ++out.itemsSkippedUnsupported; continue; }
 
-            ProtectionPolicy policy;
-            std::wstring policyError;
-            if (!policy.Load(policyError)) { ++out.errorsCount; continue; }
             if (policy.Blocks(target.path) || !ValidateDuplicateMemberForCleanup(report,group,target)) {
                 ++out.itemsSkippedUnsupported; continue;
             }
@@ -1423,20 +1489,33 @@ bool EmptyRecycleBinSafe(
     }
     DWORD drives=GetLogicalDrives();
     if(!drives){outError=sysclean::i18n::Text(L"无法枚举磁盘");return false;}
+    bool anyEmptied=false;
+    bool anyEmptyFailed=false;
+    std::wstring skippedNote;
     for(int i=0;i<26;++i){
         wchar_t root[]={static_cast<wchar_t>(L'A'+i),L':',L'\\',0};
         if(!(drives&(1u<<i))||GetDriveTypeW(root)!=DRIVE_FIXED)continue;
         SHQUERYRBINFO info{};info.cbSize=sizeof(info);
         if(FAILED(SHQueryRecycleBinW(root,&info))){
-            outError+=std::wstring(root)+sysclean::i18n::Text(L" 无法查询，已跳过。");
+            skippedNote+=std::wstring(root)+sysclean::i18n::Text(L" 无法查询，已跳过。");
             continue;
         }
         if(!info.i64NumItems&&!info.i64Size)continue;
         auto hr=SHEmptyRecycleBinW(nullptr,root,SHERB_NOCONFIRMATION|SHERB_NOPROGRESSUI|SHERB_NOSOUND);
-        if(hr==S_OK)outBytesFreed+=info.i64Size;
-        else outError+=std::wstring(root)+sysclean::i18n::Text(L" 未能清空。");
+        if(hr==S_OK){
+            outBytesFreed+=info.i64Size;
+            anyEmptied=true;
+        }else{
+            anyEmptyFailed=true;
+            outError+=std::wstring(root)+sysclean::i18n::Text(L" 未能清空。");
+        }
     }
-    return outError.empty();
+    if(anyEmptied&&!anyEmptyFailed){
+        if(!skippedNote.empty())outError=skippedNote;
+        return true;
+    }
+    if(!skippedNote.empty())outError=skippedNote+outError;
+    return !anyEmptyFailed&&outError.empty();
 }
 
 std::string JsonEscape(std::string_view s) {

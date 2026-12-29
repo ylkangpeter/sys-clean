@@ -275,8 +275,8 @@ struct ScanState {
     uint64_t candidatePathChars=0;
     uint64_t candidateCount=0;
     ULONGLONG lastEmitMs=0;
-    std::unordered_map<uint64_t,std::vector<CandidateFile>> sizeBuckets;
-    std::vector<LargeFileEntry> allLarge;
+    std::unordered_map<uint64_t,std::vector<CandidateFile>> sizeBuckets{};
+    std::vector<LargeFileEntry> allLarge{};
     bool stopped=false;
 
     bool Stop() {
@@ -639,8 +639,9 @@ DupScanReport ScanDuplicatesAndLargeFiles(
                     if (state.Stop()) break;
                     std::string digest;
                     bool opened=false;
-                    if (HashCandidate(algorithm,c,report,false,cancelFlag,deadline,digest,opened))
-                        exact[digest].push_back(c);
+                    bool ok=HashCandidate(algorithm,c,report,false,cancelFlag,deadline,digest,opened);
+                    if (opened) ++report.contentFilesRead;
+                    if (ok) exact[digest].push_back(c);
                     else if (!state.Stop()) ++report.contentReadErrors;
                     hashProgress(true,c.path);
                 }
@@ -721,6 +722,29 @@ std::string DupReportToJson(const DupScanReport& report) {
 
 // ---------- Restart Manager Locked-File Inspector ----------
 
+namespace {
+
+bool QueryProcessImagePathDynamic(HANDLE hProc, std::wstring& outPath) {
+    outPath.clear();
+    DWORD cap = 4096;
+    while (cap <= 32768) {
+        std::wstring buf(cap, L'\0');
+        DWORD len = cap;
+        if (QueryFullProcessImageNameW(hProc, 0, buf.data(), &len)) {
+            buf.resize(len);
+            outPath = std::move(buf);
+            return true;
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            return false;
+        }
+        cap *= 2;
+    }
+    return false;
+}
+
+} // namespace
+
 std::vector<LockingProcessInfo> InspectLockingProcesses(const std::wstring& targetPath, std::wstring& outError) {
     outError.clear();
     std::vector<LockingProcessInfo> results;
@@ -784,27 +808,31 @@ std::vector<LockingProcessInfo> InspectLockingProcesses(const std::wstring& targ
                 lpi.serviceShortName = infos[i].strServiceShortName;
 
                 HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, lpi.pid);
+                bool verifiedInfo = false;
                 if (hProc) {
                     FILETIME ftCreate = {}, ftExit = {}, ftKernel = {}, ftUser = {};
                     bool pidMatches = true;
                     if (GetProcessTimes(hProc, &ftCreate, &ftExit, &ftKernel, &ftUser)) {
                         if (CompareFileTime(&ftCreate, &infos[i].Process.ProcessStartTime) != 0) {
                             pidMatches = false;
+                        } else {
+                            lpi.processStartTime = RawTime(ftCreate);
                         }
                     }
                     if (pidMatches) {
-                        wchar_t pathBuf[MAX_PATH] = {};
-                        DWORD pathLen = MAX_PATH;
-                        if (QueryFullProcessImageNameW(hProc, 0, pathBuf, &pathLen)) {
-                            lpi.imagePath.assign(pathBuf, pathLen);
-                        }
+                        verifiedInfo = QueryProcessImagePathDynamic(hProc, lpi.imagePath);
                     }
                     CloseHandle(hProc);
                     if (!pidMatches) continue;
                 }
 
-                lpi.isCriticalSystem = IsCriticalSystemProcess(lpi.pid, lpi.imagePath);
-                lpi.canTerminate = !lpi.isCriticalSystem;
+                if (!verifiedInfo) {
+                    lpi.isCriticalSystem = true;
+                    lpi.canTerminate = false;
+                } else {
+                    lpi.isCriticalSystem = IsCriticalSystemProcess(lpi.pid, lpi.imagePath);
+                    lpi.canTerminate = !lpi.isCriticalSystem;
+                }
                 results.push_back(std::move(lpi));
             }
         }
@@ -814,18 +842,27 @@ std::vector<LockingProcessInfo> InspectLockingProcesses(const std::wstring& targ
     return results;
 }
 
-bool TerminateLockingProcess(uint32_t pid, std::wstring& outError) {
+bool TerminateLockingProcess(uint32_t pid, std::wstring& outError, uint64_t expectedStartTime) {
     outError.clear();
     HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid);
     if (!hProc) {
         outError = sysclean::i18n::Text(L"无法打开进程 (PID ") + std::to_wstring(pid) + sysclean::i18n::Text(L")，可能已退出或权限不足");
         return false;
     }
-    wchar_t pathBuf[MAX_PATH] = {};
-    DWORD pathLen = MAX_PATH;
+    if (expectedStartTime != 0) {
+        FILETIME ftCreate = {}, ftExit = {}, ftKernel = {}, ftUser = {};
+        if (!GetProcessTimes(hProc, &ftCreate, &ftExit, &ftKernel, &ftUser) ||
+            RawTime(ftCreate) != expectedStartTime) {
+            CloseHandle(hProc);
+            outError = sysclean::i18n::Text(L"进程身份已变化（PID 可能已被复用），已取消结束操作");
+            return false;
+        }
+    }
     std::wstring img;
-    if (QueryFullProcessImageNameW(hProc, 0, pathBuf, &pathLen)) {
-        img.assign(pathBuf, pathLen);
+    if (!QueryProcessImagePathDynamic(hProc, img)) {
+        CloseHandle(hProc);
+        outError = sysclean::i18n::Text(L"无法验证进程可执行文件路径，已安全拒绝结束操作");
+        return false;
     }
     if (IsCriticalSystemProcess(pid, img)) {
         CloseHandle(hProc);
@@ -833,11 +870,14 @@ bool TerminateLockingProcess(uint32_t pid, std::wstring& outError) {
         return false;
     }
     BOOL ok = TerminateProcess(hProc, 1);
-    CloseHandle(hProc);
     if (!ok) {
-        outError = sysclean::i18n::Text(L"结束进程失败，错误码 ") + std::to_wstring(GetLastError());
+        DWORD err = GetLastError();
+        CloseHandle(hProc);
+        outError = sysclean::i18n::Text(L"结束进程失败，错误码 ") + std::to_wstring(err);
         return false;
     }
+    WaitForSingleObject(hProc, 1500);
+    CloseHandle(hProc);
     return true;
 }
 

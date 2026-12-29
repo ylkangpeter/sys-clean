@@ -45,6 +45,16 @@ jobs:
         run: |
           $p = Start-Process -FilePath (Resolve-Path 'build\SysClean.exe') -ArgumentList '--self-test-metadata' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Metadata self-test exited $($p.ExitCode)" }
+      - name: Run full isolated self-test suite
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path 'build\SysClean.exe') -ArgumentList '--self-test','--allow-non-admin' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Full self-test exited $($p.ExitCode)" }
+      - name: Run dual-language UI smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path 'build\SysClean.exe') -ArgumentList '--smoke-ui','--allow-non-admin' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "UI smoke test exited $($p.ExitCode)" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: SysClean-win-x64

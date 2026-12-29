@@ -32,6 +32,7 @@ public:
 
 // Isolated sandbox end-to-end verification suite.
 int RunSelfTest(std::string* outLog = nullptr);
+int RunIntegrationSelfTest(std::string* outLog = nullptr);
 // Synthetic duplicate metadata regression, no live scans or recycle operations.
 int RunMetadataSelfTest(std::string* outLog = nullptr);
 

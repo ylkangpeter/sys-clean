@@ -458,6 +458,10 @@ bool IsSafeTargetPath(
     if (!checkNotWindowsOrShallow(canon)) return false;
 
     std::wstring resolved = ResolveFinalPathCanonical(clean);
+    if (resolved.empty() && PathExistsRaw(clean)) {
+        outReason = sysclean::i18n::Text(L"无法解析目标真实路径，已中止操作: ") + clean;
+        return false;
+    }
     if (!resolved.empty() && resolved != canon) {
         if (!checkNotWindowsOrShallow(resolved)) return false;
         if (isDirectoryTarget && !IsSafeDedicatedAppDir(resolved)) {
@@ -498,7 +502,10 @@ bool CheckNestedReparsePointConflict(
     while (!stack.empty() && visited < 1500) {
         Frame f = std::move(stack.back());
         stack.pop_back();
-        if (f.depth > 6) continue;
+        if (f.depth > 6) {
+            outReason = sysclean::i18n::Text(L"目录层级过深，无法完整核验嵌套重解析点: ") + f.path;
+            return true;
+        }
 
         WIN32_FIND_DATAW wfd = {};
         FindGuard fg(FindFirstFileW(JoinPath(ToLongPath(f.path), L"*").c_str(), &wfd));
@@ -705,11 +712,11 @@ void ClearReadOnlyAttributesRecursive(const std::wstring& path, const std::atomi
     if (depth > 20 || cancelFlag.load(std::memory_order_relaxed)) return;
     std::wstring lp = ToLongPath(path);
     DWORD attrs = GetFileAttributesW(lp.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES) return;
+    if (attrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(attrs)) return;
     if (attrs & FILE_ATTRIBUTE_READONLY) {
         SetFileAttributesW(lp.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
     }
-    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) || IsReparsePoint(attrs)) return;
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) return;
 
     WIN32_FIND_DATAW wfd = {};
     FindGuard fg(FindFirstFileW(JoinPath(lp, L"*").c_str(), &wfd));
@@ -747,13 +754,26 @@ size_t TerminateProcessesFromTarget(const std::wstring& targetPath, bool isSingl
             if (pe.th32ProcessID <= 4 || pe.th32ProcessID == myPid) continue;
             HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
             if (!hProc) continue;
-            wchar_t imgBuf[MAX_PATH] = {};
-            DWORD imgLen = MAX_PATH;
-            if (QueryFullProcessImageNameW(hProc, 0, imgBuf, &imgLen)) {
-                std::wstring img(imgBuf, imgLen);
-                std::wstring imgKey = CanonicalKey(img);
+            std::wstring imgBuf(4096, L'\0');
+            DWORD imgLen = static_cast<DWORD>(imgBuf.size());
+            bool gotImg = false;
+            while (true) {
+                if (QueryFullProcessImageNameW(hProc, 0, imgBuf.data(), &imgLen)) {
+                    imgBuf.resize(imgLen);
+                    gotImg = true;
+                    break;
+                }
+                if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && imgBuf.size() < 32768) {
+                    imgBuf.resize(std::min<size_t>(imgBuf.size() * 2, 32768));
+                    imgLen = static_cast<DWORD>(imgBuf.size());
+                    continue;
+                }
+                break;
+            }
+            if (gotImg && !imgBuf.empty()) {
+                std::wstring imgKey = CanonicalKey(imgBuf);
                 bool matches = isSingleFile ? (imgKey == targetKey) : StartsWithI(imgKey, targetKey);
-                if (matches && !IsCriticalProcessName(img)) {
+                if (matches && !IsCriticalProcessName(imgBuf)) {
                     if (TerminateProcess(hProc, 1)) {
                         WaitForSingleObject(hProc, 1500);
                         ++killed;
@@ -771,7 +791,7 @@ size_t TerminateProcessesFromTarget(const std::wstring& targetPath, bool isSingl
     for (const auto& lp : locks) {
         if (lp.canTerminate) {
             std::wstring terr;
-            if (TerminateLockingProcess(lp.pid, terr)) ++killed;
+            if (TerminateLockingProcess(lp.pid, terr, lp.processStartTime)) ++killed;
         }
     }
     return killed;
@@ -1119,25 +1139,84 @@ std::string ExtractJsonStringField(const std::string& json, const char* fieldNam
     return {};
 }
 
+bool IsValidNpmPackageName(std::wstring_view name) {
+    if (name.empty() || name.size() > 214) return false;
+    if (name.front() == L'-' || name.front() == L'.' || name.front() == L'_') return false;
+    if (name.back() == L'.') return false;
+    if (name.find(L"..") != std::wstring_view::npos) return false;
+    size_t slashCount = 0;
+    for (size_t i = 0; i < name.size(); ++i) {
+        wchar_t c = name[i];
+        if (c == L'/') {
+            ++slashCount;
+            if (slashCount > 1 || name.front() != L'@' || i <= 1 || i + 1 >= name.size()) return false;
+            continue;
+        }
+        if (c == L'@') {
+            if (i != 0) return false;
+            continue;
+        }
+        bool ok = (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
+                  (c >= L'0' && c <= L'9') || c == L'-' || c == L'_' || c == L'.' || c == L'~';
+        if (!ok) return false;
+    }
+    if (name.front() == L'@' && slashCount != 1) return false;
+    if (slashCount) {
+        size_t slash = name.find(L'/');
+        if (name[1] == L'-' || name[1] == L'.' || name[1] == L'_' ||
+            name[slash - 1] == L'.' || name[slash + 1] == L'-' ||
+            name[slash + 1] == L'.' || name[slash + 1] == L'_') return false;
+    }
+    return true;
+}
+
+// npm uninstall acts on the package name, so never accept a manifest for a
+// different directory or a stale entry pointing outside this user's prefix.
+bool NpmPackageDirectoryMatches(const std::wstring& root, const std::wstring& name,
+                                const std::wstring& path) {
+    if (root.empty() || path.empty() || !IsValidNpmPackageName(name)) return false;
+    std::wstring expected = JoinPath(JoinPath(root, L"node_modules"), name);
+    return EqualsI(CanonicalKey(expected), CanonicalKey(path));
+}
+
+bool IsValidNpmBinName(std::wstring_view bin) {
+    if (bin.empty() || bin.size() > 128) return false;
+    if (bin == L"." || bin == L".." || bin.find(L"..") != std::wstring_view::npos) return false;
+    if (bin.front() == L' ' || bin.back() == L' ' || bin.back() == L'.') return false;
+    for (wchar_t c : bin) {
+        if (c < 0x20 || c == L'/' || c == L'\\' || c == L':' || c == L'*' ||
+            c == L'?' || c == L'"' || c == L'<' || c == L'>' || c == L'|') {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::vector<std::wstring> ExtractNpmBinNames(const std::string& json, const std::wstring& fallbackName) {
     std::vector<std::wstring> bins;
-    // Object form: "bin": { "codex": "bin/codex.js" }
-    std::regex objRe("\"bin\"\\s*:\\s*\\{([^}]*)\\}");
-    std::smatch om;
-    if (std::regex_search(json, om, objRe) && om.size() >= 2) {
-        std::string inner = om[1].str();
-        std::regex kvRe("\"([^\"]+)\"\\s*:");
-        auto begin = std::sregex_iterator(inner.begin(), inner.end(), kvRe);
-        auto end = std::sregex_iterator();
-        for (auto it = begin; it != end; ++it) {
-            bins.push_back(Utf8ToWide((*it)[1].str()));
+    try {
+        // Object form: "bin": { "codex": "bin/codex.js" }
+        std::regex objRe("\"bin\"\\s*:\\s*\\{([^}]*)\\}");
+        std::smatch om;
+        if (std::regex_search(json, om, objRe) && om.size() >= 2) {
+            std::string inner = om[1].str();
+            std::regex kvRe("\"([^\"]+)\"\\s*:");
+            auto begin = std::sregex_iterator(inner.begin(), inner.end(), kvRe);
+            auto end = std::sregex_iterator();
+            for (auto it = begin; it != end; ++it) {
+                std::wstring candidate = Utf8ToWide((*it)[1].str());
+                if (IsValidNpmBinName(candidate)) bins.push_back(std::move(candidate));
+            }
+        } else {
+            std::string single = ExtractJsonStringField(json, "bin");
+            if (!single.empty() && !fallbackName.empty()) {
+                size_t slash = fallbackName.rfind(L'/');
+                std::wstring candidate = (slash == std::wstring::npos) ? fallbackName : fallbackName.substr(slash + 1);
+                if (IsValidNpmBinName(candidate)) bins.push_back(std::move(candidate));
+            }
         }
-    } else {
-        std::string single = ExtractJsonStringField(json, "bin");
-        if (!single.empty() && !fallbackName.empty()) {
-            size_t slash = fallbackName.rfind(L'/');
-            bins.push_back(slash == std::wstring::npos ? fallbackName : fallbackName.substr(slash + 1));
-        }
+    } catch (...) {
+        bins.clear();
     }
     return bins;
 }
@@ -1145,33 +1224,58 @@ std::vector<std::wstring> ExtractNpmBinNames(const std::string& json, const std:
 void CollectNpmAndCodexCli(const std::atomic<bool>& cancelFlag, std::vector<InstalledAppInfo>& out) {
     std::wstring roaming = GetKnownFolder(FOLDERID_RoamingAppData);
     std::wstring npmRoot = JoinPath(roaming, L"npm");
+    std::wstring npmRootCanon = CanonicalKey(npmRoot);
     std::wstring nodeMods = JoinPath(npmRoot, L"node_modules");
 
     auto addNpmPackageDir = [&](const std::wstring& pkgDir) {
         std::wstring pjPath = JoinPath(pkgDir, L"package.json");
-        if (!PathExistsRaw(pjPath)) return;
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        if (!GetFileAttributesExW(ToLongPath(pjPath).c_str(), GetFileExInfoStandard, &fad)) return;
+        if ((fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || IsReparsePoint(fad.dwFileAttributes)) return;
+        uint64_t pjSize = CombineFileSize(fad.nFileSizeHigh, fad.nFileSizeLow);
+        if (pjSize == 0 || pjSize > 2ULL * 1024 * 1024) return;
+
         std::ifstream ifs(pjPath.c_str(), std::ios::binary);
         if (!ifs) return;
-        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-        std::string nameUtf8 = ExtractJsonStringField(content, "name");
-        std::string verUtf8 = ExtractJsonStringField(content, "version");
+        std::string content(static_cast<size_t>(pjSize), '\0');
+        ifs.read(content.data(), static_cast<std::streamsize>(pjSize));
+        content.resize(static_cast<size_t>(ifs.gcount()));
+
+        std::string nameUtf8;
+        std::string verUtf8;
+        try {
+            nameUtf8 = ExtractJsonStringField(content, "name");
+            verUtf8 = ExtractJsonStringField(content, "version");
+        } catch (...) {
+            return;
+        }
         if (nameUtf8.empty() || nameUtf8 == "npm") return;
+
+        std::wstring pkgName = Utf8ToWide(nameUtf8);
+        if (!NpmPackageDirectoryMatches(npmRoot, pkgName, pkgDir)) return;
 
         InstalledAppInfo info;
         info.source = AppSourceKind::CliPackage;
-        info.displayName = Utf8ToWide(nameUtf8);
-        info.packageId = info.displayName;
+        info.displayName = pkgName;
+        info.packageId = pkgName;
         info.displayVersion = Utf8ToWide(verUtf8);
         info.publisher = L"npm global";
         info.installLocation = pkgDir;
         info.uniqueId = L"NPM:" + ToLower(info.displayName);
-        info.uninstallCommand = L"cmd.exe /c npm uninstall -g \"" + info.displayName + L"\"";
+        info.uninstallCommand = L"npm uninstall -g " + info.packageId;
 
         auto bins = ExtractNpmBinNames(content, info.displayName);
         for (const auto& b : bins) {
+            if (!IsValidNpmBinName(b)) continue;
             for (const wchar_t* ext : {L"", L".cmd", L".ps1", L".exe"}) {
                 std::wstring shim = JoinPath(npmRoot, b + ext);
-                if (PathExistsRaw(shim)) info.extraPaths.push_back(shim);
+                if (!PathExistsRaw(shim) || IsDirectoryRaw(shim)) continue;
+                std::wstring reparseAt;
+                if (HasReparsePointOnSelfOrAncestor(shim, reparseAt)) continue;
+                if (!EqualsI(CanonicalKey(GetParentDir(shim)), npmRootCanon)) continue;
+                std::wstring resolvedShim = ResolveFinalPathCanonical(shim);
+                if (resolvedShim.empty() || !EqualsI(CanonicalKey(GetParentDir(resolvedShim)), npmRootCanon)) continue;
+                info.extraPaths.push_back(shim);
             }
         }
         TreeStats st = MeasureDirectoryTree(pkgDir, cancelFlag, 4, 2500);
@@ -1243,15 +1347,52 @@ void CollectNpmAndCodexCli(const std::atomic<bool>& cancelFlag, std::vector<Inst
 
 // ---------- Public API ----------
 
-bool HasParseableVersion(const std::wstring& version) {
-    std::wstring t = Trim(version);
-    if (t.empty()) return false;
-    if (StartsWithI(t, L"app-")) t = t.substr(4);
-    else if ((t[0] == L'v' || t[0] == L'V') && t.size() > 1) t = t.substr(1);
-    for (wchar_t c : t) {
-        if (c >= L'0' && c <= L'9') return true;
+struct ParsedVersionTokens {
+    std::vector<unsigned long long> nums;
+    bool preRelease = false;
+    bool valid = false;
+};
+
+ParsedVersionTokens ParseVersionTokens(std::wstring_view raw) {
+    ParsedVersionTokens out;
+    std::wstring t = Trim(raw);
+    if (t.empty()) return out;
+    if (StartsWithI(t, L"app-")) {
+        t = t.substr(4);
+    } else if ((t[0] == L'v' || t[0] == L'V') && t.size() > 1 && std::iswdigit(t[1])) {
+        t = t.substr(1);
     }
-    return false;
+
+    size_t i = 0;
+    while (i < t.size()) {
+        if (t[i] == L'-' || t[i] == L'+') {
+            if (out.nums.empty()) return out; // Unparseable if no numeric component before '-' / '+'
+            out.preRelease = (t[i] == L'-');
+            break;
+        }
+        if (std::iswdigit(t[i])) {
+            unsigned long long n = 0;
+            while (i < t.size() && std::iswdigit(t[i])) {
+                unsigned digit = static_cast<unsigned>(t[i] - L'0');
+                if (n > (std::numeric_limits<unsigned long long>::max() - digit) / 10ULL) {
+                    out.nums.clear();
+                    out.valid = false;
+                    return out;
+                }
+                n = n * 10ULL + digit;
+                ++i;
+            }
+            out.nums.push_back(n);
+        } else {
+            ++i;
+        }
+    }
+    out.valid = !out.nums.empty();
+    return out;
+}
+
+bool HasParseableVersion(const std::wstring& version) {
+    return ParseVersionTokens(version).valid;
 }
 
 std::wstring FormatExplicitRegistryPath(const std::wstring& regPath, bool isWow32) {
@@ -1281,37 +1422,32 @@ std::wstring FormatExplicitRegistryPath(const std::wstring& regPath, bool isWow3
 }
 
 int CompareVersionStrings(const std::wstring& a, const std::wstring& b) {
-    auto parse = [](const std::wstring& v, std::vector<unsigned long long>& nums, bool& pre) {
-        pre = false;
-        size_t i = 0;
-        while (i < v.size()) {
-            if (v[i] == L'-' || v[i] == L'+') { pre = (v[i] == L'-'); break; }
-            if (std::iswdigit(v[i])) {
-                unsigned long long n = 0;
-                while (i < v.size() && std::iswdigit(v[i])) { n = n * 10 + static_cast<unsigned>(v[i] - L'0'); ++i; }
-                nums.push_back(n);
-            } else {
-                ++i;
-            }
-        }
-    };
-    std::vector<unsigned long long> na, nb;
-    bool pa = false, pb = false;
-    parse(a, na, pa);
-    parse(b, nb, pb);
-    size_t n = std::max(na.size(), nb.size());
+    ParsedVersionTokens pa = ParseVersionTokens(a);
+    ParsedVersionTokens pb = ParseVersionTokens(b);
+    size_t n = std::max(pa.nums.size(), pb.nums.size());
     for (size_t i = 0; i < n; ++i) {
-        unsigned long long x = i < na.size() ? na[i] : 0;
-        unsigned long long y = i < nb.size() ? nb[i] : 0;
+        unsigned long long x = i < pa.nums.size() ? pa.nums[i] : 0;
+        unsigned long long y = i < pb.nums.size() ? pb.nums[i] : 0;
         if (x != y) return x > y ? 1 : -1;
     }
-    if (pa != pb) return pa ? -1 : 1;
+    if (pa.preRelease != pb.preRelease) return pa.preRelease ? -1 : 1;
     return 0;
 }
 
 bool IsSafeDedicatedAppDir(const std::wstring& path) {
     std::wstring clean = TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(path))));
     if (clean.empty() || !IsFixedLocalPath(clean)) return false;
+    // Reject traversal segments before canonicalization
+    if (clean.find(L"\\..\\") != std::wstring::npos || EndsWithI(clean, L"\\..")) return false;
+    DWORD fullLen = GetFullPathNameW(clean.c_str(), 0, nullptr, nullptr);
+    if (fullLen > 0 && fullLen < 32768) {
+        std::wstring full(fullLen, L'\0');
+        DWORD written = GetFullPathNameW(clean.c_str(), fullLen, full.data(), nullptr);
+        if (written > 0 && written < fullLen) {
+            full.resize(written);
+            clean = TrimTrailingSlash(NormalizeSlashes(full));
+        }
+    }
 
     std::wstring reparseAt;
     if (HasReparsePointOnSelfOrAncestor(clean, reparseAt)) return false;
@@ -1326,34 +1462,46 @@ bool IsSafeDedicatedAppDir(const std::wstring& path) {
         if (canon == winCanon || StartsWithI(canon, winCanon + L"\\")) return false;
     }
 
+    std::wstring sysRoot = GetSystemDriveRoot();
     std::wstring pf = GetEnvVar(L"ProgramFiles");
     std::wstring pf86 = GetEnvVar(L"ProgramFiles(x86)");
     std::wstring pd = GetKnownFolder(FOLDERID_ProgramData);
     std::wstring userProf = GetEnvVar(L"USERPROFILE");
+    std::wstring usersRoot = userProf.empty() ? JoinPath(sysRoot, L"Users") : GetParentDir(userProf);
     std::wstring localApp = GetKnownFolder(FOLDERID_LocalAppData);
     std::wstring roaming = GetKnownFolder(FOLDERID_RoamingAppData);
     std::wstring npmRoot = roaming.empty() ? L"" : JoinPath(roaming, L"npm");
     std::wstring nodeMods = npmRoot.empty() ? L"" : JoinPath(npmRoot, L"node_modules");
 
     std::vector<std::wstring> forbidden = {
-        L"C:\\Users",
+        JoinPath(sysRoot, L"Users"),
+        usersRoot,
+        usersRoot.empty() ? L"" : JoinPath(usersRoot, L"Public"),
+        usersRoot.empty() ? L"" : JoinPath(usersRoot, L"Default"),
         pf,
         pf86,
         pf.empty() ? L"" : JoinPath(pf, L"Common Files"),
         pf86.empty() ? L"" : JoinPath(pf86, L"Common Files"),
         pf.empty() ? L"" : JoinPath(pf, L"WindowsApps"),
         pd,
+        pd.empty() ? L"" : JoinPath(pd, L"Microsoft"),
         pd.empty() ? L"" : JoinPath(pd, L"Package Cache"),
         userProf,
         GetKnownFolder(FOLDERID_Desktop),
         GetKnownFolder(FOLDERID_Documents),
         GetKnownFolder(FOLDERID_Downloads),
+        GetKnownFolder(FOLDERID_Pictures),
+        GetKnownFolder(FOLDERID_Videos),
+        GetKnownFolder(FOLDERID_Music),
+        GetEnvVar(L"OneDrive"),
         userProf.empty() ? L"" : JoinPath(userProf, L"AppData"),
         localApp,
+        localApp.empty() ? L"" : JoinPath(localApp, L"Microsoft"),
         localApp.empty() ? L"" : JoinPath(localApp, L"Package Cache"),
         localApp.empty() ? L"" : JoinPath(localApp, L"Programs"),
         localApp.empty() ? L"" : JoinPath(localApp, L"Packages"),
         roaming,
+        roaming.empty() ? L"" : JoinPath(roaming, L"Microsoft"),
         npmRoot,
         nodeMods,
         userProf.empty() ? L"" : JoinPath(userProf, L".codex"),
@@ -1391,7 +1539,7 @@ AppInventoryReport ScanAllInstalledApps(std::atomic<bool>& cancelFlag) {
     if (!cancelFlag.load()) CollectWin32AppsFromHive(HKEY_LOCAL_MACHINE, true, true, cancelFlag, claimedLocations, report.apps);
     if (!cancelFlag.load()) CollectWin32AppsFromHive(HKEY_CURRENT_USER, false, false, cancelFlag, claimedLocations, report.apps);
     if (!cancelFlag.load()) {
-        CollectWin32AppsFromHive(HKEY_CURRENT_USER, false, false, cancelFlag, claimedLocations, report.apps,
+        CollectWin32AppsFromHive(HKEY_CURRENT_USER, false, true, cancelFlag, claimedLocations, report.apps,
                                  L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
     }
 
@@ -1904,7 +2052,73 @@ OfficialUninstallResult RunOfficialUninstall(
     }
 
     std::wstring cmd = ExpandEnv(Trim(app.uninstallCommand));
-    if (cmd.empty()) {
+    std::wstring appNameForCreate;
+    if (app.source == AppSourceKind::CliPackage) {
+        if (!IsValidNpmPackageName(app.packageId)) {
+            res.launched = false;
+            res.stillPresent = CheckAppStillPresent(app);
+            res.message = sysclean::i18n::Text(L"npm 包名称包含非法字符，已拒绝执行官方卸载");
+            return res;
+        }
+        std::wstring roaming = GetKnownFolder(FOLDERID_RoamingAppData);
+        std::wstring npmRoot = roaming.empty() ? L"" : JoinPath(roaming, L"npm");
+        std::wstring reparseAt;
+        if (!NpmPackageDirectoryMatches(npmRoot, app.packageId, app.installLocation) ||
+            !IsDirectoryRaw(app.installLocation) ||
+            HasReparsePointOnSelfOrAncestor(app.installLocation, reparseAt)) {
+            res.stillPresent = true;
+            res.message = sysclean::i18n::Text(L"npm 包目录与包名不匹配或路径不安全，已拒绝执行官方卸载");
+            return res;
+        }
+        std::wstring manifest = JoinPath(app.installLocation, L"package.json");
+        WIN32_FILE_ATTRIBUTE_DATA manifestData = {};
+        if (!GetFileAttributesExW(ToLongPath(manifest).c_str(), GetFileExInfoStandard, &manifestData) ||
+            (manifestData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || IsReparsePoint(manifestData.dwFileAttributes) ||
+            CombineFileSize(manifestData.nFileSizeHigh, manifestData.nFileSizeLow) > 2ULL * 1024 * 1024) {
+            res.stillPresent = true;
+            res.message = sysclean::i18n::Text(L"npm 包清单不可用，已拒绝执行官方卸载");
+            return res;
+        }
+        std::ifstream manifestStream(manifest.c_str(), std::ios::binary);
+        std::string manifestContent(static_cast<size_t>(CombineFileSize(manifestData.nFileSizeHigh, manifestData.nFileSizeLow)), '\0');
+        if (manifestStream) manifestStream.read(manifestContent.data(), static_cast<std::streamsize>(manifestContent.size()));
+        bool manifestMatches = false;
+        try {
+            manifestMatches = manifestStream && EqualsI(Utf8ToWide(ExtractJsonStringField(manifestContent, "name")), app.packageId);
+        } catch (...) {}
+        if (!manifestMatches) {
+            res.stillPresent = true;
+            res.message = sysclean::i18n::Text(L"npm 包清单与包名不匹配，已拒绝执行官方卸载");
+            return res;
+        }
+        std::wstring cmdExe = ResolveSystemBinaryPath(L"cmd.exe");
+        // npm.cmd may be user-controlled. Launch only with the limited token below.
+        std::wstring npmCmd;
+        std::vector<std::wstring> npmDirs = {
+            JoinPath(GetKnownFolder(FOLDERID_ProgramFiles), L"nodejs"),
+            JoinPath(GetKnownFolder(FOLDERID_ProgramFilesX86), L"nodejs"),
+            npmRoot
+        };
+        for (const auto& dir : npmDirs) {
+            if (!IsFixedLocalPath(dir) || HasReparsePointOnSelfOrAncestor(dir, reparseAt)) continue;
+            std::wstring candidate = JoinPath(dir, L"npm.cmd");
+            DWORD attrs = GetFileAttributesW(ToLongPath(candidate).c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY) && !IsReparsePoint(attrs)) {
+                npmCmd = candidate;
+                break;
+            }
+        }
+        if (cmdExe.empty() || npmCmd.empty() || npmCmd.find_first_of(L"%!") != std::wstring::npos ||
+            npmRoot.find_first_of(L"%!") != std::wstring::npos) {
+            res.launched = false;
+            res.stillPresent = CheckAppStillPresent(app);
+            res.message = sysclean::i18n::Text(L"未在受信任目录找到系统 cmd.exe 或 npm.cmd，建议使用“强力删除”");
+            return res;
+        }
+        appNameForCreate = cmdExe;
+        cmd = L"\"" + cmdExe + L"\" /d /v:off /c \"\"" + npmCmd + L"\" --prefix \"" + npmRoot +
+              L"\" uninstall --global -- " + app.packageId + L"\"";
+    } else if (cmd.empty()) {
         res.launched = false;
         res.stillPresent = CheckAppStillPresent(app);
         res.message = sysclean::i18n::Text(L"该条目缺少官方卸载程序，建议直接使用“强力删除”");
@@ -1914,8 +2128,50 @@ OfficialUninstallResult RunOfficialUninstall(
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-        DWORD err = GetLastError();
+    LPCWSTR appNamePtr = appNameForCreate.empty() ? nullptr : appNameForCreate.c_str();
+    BOOL created = FALSE;
+    DWORD launchError = ERROR_SUCCESS;
+    if (app.source == AppSourceKind::CliPackage) {
+        HANDLE currentToken = nullptr;
+        HANDLE linkedToken = nullptr;
+        TOKEN_ELEVATION elevation = {};
+        DWORD bytes = 0;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &currentToken) &&
+            GetTokenInformation(currentToken, TokenElevation, &elevation, sizeof(elevation), &bytes)) {
+            if (!elevation.TokenIsElevated) {
+                created = CreateProcessW(appNamePtr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
+                if (!created) launchError = GetLastError();
+            } else {
+                TOKEN_LINKED_TOKEN linked = {};
+                if (GetTokenInformation(currentToken, TokenLinkedToken, &linked, sizeof(linked), &bytes)) {
+                    linkedToken = linked.LinkedToken;
+                    TOKEN_ELEVATION limited = {};
+                    DWORD currentSize = 0, linkedSize = 0;
+                    GetTokenInformation(currentToken, TokenUser, nullptr, 0, &currentSize);
+                    GetTokenInformation(linkedToken, TokenUser, nullptr, 0, &linkedSize);
+                    std::vector<BYTE> currentUser(currentSize), linkedUser(linkedSize);
+                    if (currentSize && linkedSize &&
+                        GetTokenInformation(currentToken, TokenUser, currentUser.data(), currentSize, &bytes) &&
+                        GetTokenInformation(linkedToken, TokenUser, linkedUser.data(), linkedSize, &bytes) &&
+                        EqualSid(reinterpret_cast<TOKEN_USER*>(currentUser.data())->User.Sid,
+                                 reinterpret_cast<TOKEN_USER*>(linkedUser.data())->User.Sid) &&
+                        GetTokenInformation(linkedToken, TokenElevation, &limited, sizeof(limited), &bytes) &&
+                        !limited.TokenIsElevated) {
+                        created = CreateProcessWithTokenW(linkedToken, 0, appNamePtr, cmd.data(), 0, nullptr, nullptr, &si, &pi);
+                        if (!created) launchError = GetLastError();
+                    }
+                }
+            }
+        }
+        if (linkedToken) CloseHandle(linkedToken);
+        if (currentToken) CloseHandle(currentToken);
+        if (!created && launchError == ERROR_SUCCESS) launchError = ERROR_ACCESS_DENIED;
+    } else {
+        created = CreateProcessW(appNamePtr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
+        if (!created) launchError = GetLastError();
+    }
+    if (!created) {
+        DWORD err = launchError;
         res.launched = false;
         res.stillPresent = CheckAppStillPresent(app);
         res.message = sysclean::i18n::Text(L"无法启动官方卸载程序，错误码 ") + std::to_wstring(err);
@@ -2262,7 +2518,14 @@ ScanReport ScanPostUninstallResidue(const InstalledAppInfo& app, std::atomic<boo
     if (app.source == AppSourceKind::MsixAppx) {
         return rep;
     }
-    std::wstring token = NormalizeAppToken(app.familyKey.empty() ? app.displayName : app.familyKey);
+    std::wstring familyRaw = app.familyKey.empty() ? app.displayName : app.familyKey;
+    for (const wchar_t* prefix : {L"win32:", L"cli:", L"runner:", L"msix:"}) {
+        if (StartsWithI(familyRaw, prefix)) {
+            familyRaw = familyRaw.substr(wcslen(prefix));
+            break;
+        }
+    }
+    std::wstring token = NormalizeAppToken(familyRaw);
     if (token.size() < 4) return rep;
 
     RuleResult rule;

@@ -164,7 +164,6 @@ private:
         DoctorToggleItem,
         DoctorToggleCtxMenu,
         DoctorFixSelected,
-        AppUninstallRun,
         LockInspectPick,
         LockKillPid,
         // Tab 4: Security Audit
@@ -316,7 +315,16 @@ private:
     float DipWidth() const;
     float DipHeight() const;
     int HitTest(float x, float y) const;
+    int PushClippedHit(D2D1_RECT_F r, const D2D1_RECT_F& view, HitKind kind, int indexA = -1, int indexB = -1);
     void ClampScroll();
+    void SetWslStatus(const std::wstring& status) {
+        std::lock_guard<std::mutex> lk(wslStatusMutex_);
+        wslStatus_ = status;
+    }
+    std::wstring GetWslStatus() const {
+        std::lock_guard<std::mutex> lk(wslStatusMutex_);
+        return wslStatus_;
+    }
 
     HWND hwnd_ = nullptr;
     HINSTANCE hInstance_ = nullptr;
@@ -374,6 +382,7 @@ private:
     std::mutex progressMutex_;
     ProgressEvent progress_;
     ScanReport pendingScan_;
+    ScanReport pendingCleanedReport_;
     CleanReport pendingClean_;
 
     // Tab 2: Space Snapshot & Diff + Duplicate Hunter state
@@ -476,7 +485,10 @@ private:
     float wslScroll_ = 0.0f;
     float wslContentH_ = 0.0f;
     bool wslSectionCollapsed_[3] = {false, false, false};
+    mutable std::mutex wslStatusMutex_;
     std::wstring wslStatus_ = sysclean::i18n::Text(L"点击“刷新 WSL 状态”读取发行版、虚拟盘虚胖空间、启动项与 Linux 垃圾");
+    std::wstring pendingWslActionMessage_;
+    bool hasPendingWslActionMessage_ = false;
 };
 
 } // namespace sysclean::ui

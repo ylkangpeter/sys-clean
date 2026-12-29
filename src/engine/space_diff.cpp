@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -24,6 +25,17 @@ namespace {
 
 constexpr uint32_t kSnapMagic = 0x504E5343u; // "CSNP"
 constexpr uint32_t kSnapVersion = 1u;
+constexpr uint32_t kMaxTreeTraversalDepth = 512u;
+
+int64_t SafeDelta(uint64_t oldVal, uint64_t newVal) {
+    constexpr uint64_t kMaxI64 = static_cast<uint64_t>((std::numeric_limits<int64_t>::max)());
+    if (newVal >= oldVal) {
+        uint64_t diff = newVal - oldVal;
+        return diff > kMaxI64 ? (std::numeric_limits<int64_t>::max)() : static_cast<int64_t>(diff);
+    }
+    uint64_t diff = oldVal - newVal;
+    return diff > kMaxI64 ? (std::numeric_limits<int64_t>::min)() : -static_cast<int64_t>(diff);
+}
 
 #pragma pack(push, 1)
 struct SnapshotFileHeader {
@@ -109,7 +121,11 @@ DiffStatus ComputeStatus(uint64_t oldB, uint64_t newB) {
     return DiffStatus::Same;
 }
 
-void AddSingleSubtree(const SpaceSnapshot& snap, uint32_t srcIdx, uint32_t dstParent, DiffTree& dst, bool asAdded, bool asRemoved) {
+void AddSingleSubtree(const SpaceSnapshot& snap, uint32_t srcIdx, uint32_t dstParent, DiffTree& dst,
+                      bool asAdded, bool asRemoved, std::vector<uint8_t>& visited, uint32_t depth = 0) {
+    if (srcIdx >= snap.nodes.size() || visited[srcIdx] || depth > kMaxTreeTraversalDepth) return;
+    visited[srcIdx] = 1;
+
     const SnapNode& sn = snap.nodes[srcIdx];
     DiffNode dn;
     dn.name = snap.NodeNameWide(srcIdx);
@@ -119,18 +135,18 @@ void AddSingleSubtree(const SpaceSnapshot& snap, uint32_t srcIdx, uint32_t dstPa
         dn.status = DiffStatus::Added;
         dn.oldBytes = 0;
         dn.newBytes = sn.totalBytes;
-        dn.deltaBytes = static_cast<int64_t>(sn.totalBytes);
+        dn.deltaBytes = SafeDelta(0, sn.totalBytes);
         dn.oldFiles = 0;
         dn.newFiles = sn.totalFiles;
-        dn.deltaFiles = static_cast<int64_t>(sn.totalFiles);
+        dn.deltaFiles = SafeDelta(0, sn.totalFiles);
     } else if (asRemoved) {
         dn.status = DiffStatus::Removed;
         dn.oldBytes = sn.totalBytes;
         dn.newBytes = 0;
-        dn.deltaBytes = -static_cast<int64_t>(sn.totalBytes);
+        dn.deltaBytes = SafeDelta(sn.totalBytes, 0);
         dn.oldFiles = sn.totalFiles;
         dn.newFiles = 0;
-        dn.deltaFiles = -static_cast<int64_t>(sn.totalFiles);
+        dn.deltaFiles = SafeDelta(sn.totalFiles, 0);
     } else {
         dn.status = DiffStatus::Same;
         dn.oldBytes = sn.totalBytes;
@@ -157,15 +173,15 @@ void AddSingleSubtree(const SpaceSnapshot& snap, uint32_t srcIdx, uint32_t dstPa
             if (asAdded) {
                 agg.status = DiffStatus::Added;
                 agg.newBytes = sn.smallFilesBytes;
-                agg.deltaBytes = static_cast<int64_t>(sn.smallFilesBytes);
+                agg.deltaBytes = SafeDelta(0, sn.smallFilesBytes);
                 agg.newFiles = sn.smallFilesCount;
-                agg.deltaFiles = static_cast<int64_t>(sn.smallFilesCount);
+                agg.deltaFiles = SafeDelta(0, sn.smallFilesCount);
             } else if (asRemoved) {
                 agg.status = DiffStatus::Removed;
                 agg.oldBytes = sn.smallFilesBytes;
-                agg.deltaBytes = -static_cast<int64_t>(sn.smallFilesBytes);
+                agg.deltaBytes = SafeDelta(sn.smallFilesBytes, 0);
                 agg.oldFiles = sn.smallFilesCount;
-                agg.deltaFiles = -static_cast<int64_t>(sn.smallFilesCount);
+                agg.deltaFiles = SafeDelta(sn.smallFilesCount, 0);
             } else {
                 agg.oldBytes = sn.smallFilesBytes;
                 agg.newBytes = sn.smallFilesBytes;
@@ -177,15 +193,28 @@ void AddSingleSubtree(const SpaceSnapshot& snap, uint32_t srcIdx, uint32_t dstPa
             dst.nodes[dstIdx].children.push_back(aggIdx);
         }
 
-        for (uint32_t c = sn.firstChildIdx; c != kInvalidNode; c = snap.nodes[c].nextSiblingIdx) {
-            AddSingleSubtree(snap, c, dstIdx, dst, asAdded, asRemoved);
+        size_t guard = 0;
+        for (uint32_t c = sn.firstChildIdx;
+             c != kInvalidNode && c < snap.nodes.size() && guard++ < snap.nodes.size();
+             c = snap.nodes[c].nextSiblingIdx) {
+            if (visited[c]) break;
+            AddSingleSubtree(snap, c, dstIdx, dst, asAdded, asRemoved, visited, depth + 1);
         }
     }
 }
 
 void DiffSubtree(const SpaceSnapshot& oldSnap, uint32_t oldIdx,
                  const SpaceSnapshot& newSnap, uint32_t newIdx,
-                 uint32_t dstParent, DiffTree& dst) {
+                 uint32_t dstParent, DiffTree& dst,
+                 std::vector<uint8_t>& oldVisited, std::vector<uint8_t>& newVisited,
+                 uint32_t depth = 0) {
+    if (oldIdx >= oldSnap.nodes.size() || newIdx >= newSnap.nodes.size() ||
+        oldVisited[oldIdx] || newVisited[newIdx] || depth > kMaxTreeTraversalDepth) {
+        return;
+    }
+    oldVisited[oldIdx] = 1;
+    newVisited[newIdx] = 1;
+
     const SnapNode& o = oldSnap.nodes[oldIdx];
     const SnapNode& n = newSnap.nodes[newIdx];
 
@@ -195,10 +224,10 @@ void DiffSubtree(const SpaceSnapshot& oldSnap, uint32_t oldIdx,
     dn.isFile = n.IsFile();
     dn.oldBytes = o.totalBytes;
     dn.newBytes = n.totalBytes;
-    dn.deltaBytes = static_cast<int64_t>(n.totalBytes) - static_cast<int64_t>(o.totalBytes);
+    dn.deltaBytes = SafeDelta(o.totalBytes, n.totalBytes);
     dn.oldFiles = o.totalFiles;
     dn.newFiles = n.totalFiles;
-    dn.deltaFiles = static_cast<int64_t>(n.totalFiles) - static_cast<int64_t>(o.totalFiles);
+    dn.deltaFiles = SafeDelta(o.totalFiles, n.totalFiles);
     dn.status = ComputeStatus(dn.oldBytes, dn.newBytes);
 
     uint32_t dstIdx = static_cast<uint32_t>(dst.nodes.size());
@@ -212,42 +241,50 @@ void DiffSubtree(const SpaceSnapshot& oldSnap, uint32_t oldIdx,
     // Separate maps for directories and large files to prevent type collisions
     std::unordered_map<std::wstring, uint32_t> oldDirs;
     std::unordered_map<std::wstring, uint32_t> oldFiles;
-    for (uint32_t c = o.firstChildIdx; c != kInvalidNode; c = oldSnap.nodes[c].nextSiblingIdx) {
+    size_t oldGuard = 0;
+    for (uint32_t c = o.firstChildIdx;
+         c != kInvalidNode && c < oldSnap.nodes.size() && oldGuard++ < oldSnap.nodes.size();
+         c = oldSnap.nodes[c].nextSiblingIdx) {
+        if (oldVisited[c]) break;
         std::wstring key = ToLower(oldSnap.NodeNameWide(c));
         if (oldSnap.nodes[c].IsFile()) oldFiles[key] = c;
         else oldDirs[key] = c;
     }
 
     bool hasAnyDirectChild = false;
-    for (uint32_t c = n.firstChildIdx; c != kInvalidNode; c = newSnap.nodes[c].nextSiblingIdx) {
+    size_t newGuard = 0;
+    for (uint32_t c = n.firstChildIdx;
+         c != kInvalidNode && c < newSnap.nodes.size() && newGuard++ < newSnap.nodes.size();
+         c = newSnap.nodes[c].nextSiblingIdx) {
+        if (newVisited[c]) break;
         hasAnyDirectChild = true;
         std::wstring key = ToLower(newSnap.NodeNameWide(c));
         if (newSnap.nodes[c].IsFile()) {
             auto it = oldFiles.find(key);
             if (it != oldFiles.end()) {
-                DiffSubtree(oldSnap, it->second, newSnap, c, dstIdx, dst);
+                DiffSubtree(oldSnap, it->second, newSnap, c, dstIdx, dst, oldVisited, newVisited, depth + 1);
                 oldFiles.erase(it);
             } else {
-                AddSingleSubtree(newSnap, c, dstIdx, dst, true, false);
+                AddSingleSubtree(newSnap, c, dstIdx, dst, true, false, newVisited, depth + 1);
             }
         } else {
             auto it = oldDirs.find(key);
             if (it != oldDirs.end()) {
-                DiffSubtree(oldSnap, it->second, newSnap, c, dstIdx, dst);
+                DiffSubtree(oldSnap, it->second, newSnap, c, dstIdx, dst, oldVisited, newVisited, depth + 1);
                 oldDirs.erase(it);
             } else {
-                AddSingleSubtree(newSnap, c, dstIdx, dst, true, false);
+                AddSingleSubtree(newSnap, c, dstIdx, dst, true, false, newVisited, depth + 1);
             }
         }
     }
 
     for (const auto& kv : oldDirs) {
         hasAnyDirectChild = true;
-        AddSingleSubtree(oldSnap, kv.second, dstIdx, dst, false, true);
+        AddSingleSubtree(oldSnap, kv.second, dstIdx, dst, false, true, oldVisited, depth + 1);
     }
     for (const auto& kv : oldFiles) {
         hasAnyDirectChild = true;
-        AddSingleSubtree(oldSnap, kv.second, dstIdx, dst, false, true);
+        AddSingleSubtree(oldSnap, kv.second, dstIdx, dst, false, true, oldVisited, depth + 1);
     }
 
     if (hasAnyDirectChild && (o.smallFilesBytes > 0 || n.smallFilesBytes > 0)) {
@@ -257,10 +294,10 @@ void DiffSubtree(const SpaceSnapshot& oldSnap, uint32_t oldIdx,
         agg.isSmallFilesAggregate = true;
         agg.oldBytes = o.smallFilesBytes;
         agg.newBytes = n.smallFilesBytes;
-        agg.deltaBytes = static_cast<int64_t>(n.smallFilesBytes) - static_cast<int64_t>(o.smallFilesBytes);
+        agg.deltaBytes = SafeDelta(o.smallFilesBytes, n.smallFilesBytes);
         agg.oldFiles = o.smallFilesCount;
         agg.newFiles = n.smallFilesCount;
-        agg.deltaFiles = static_cast<int64_t>(n.smallFilesCount) - static_cast<int64_t>(o.smallFilesCount);
+        agg.deltaFiles = SafeDelta(o.smallFilesCount, n.smallFilesCount);
         agg.status = ComputeStatus(agg.oldBytes, agg.newBytes);
         uint32_t aggIdx = static_cast<uint32_t>(dst.nodes.size());
         dst.nodes.push_back(std::move(agg));
@@ -363,10 +400,26 @@ std::wstring SpaceSnapshot::BuildNodeFullPath(uint32_t idx) const {
     if (idx >= nodes.size()) return rootPath;
     if (idx == 0) return rootPath;
     std::vector<std::wstring> parts;
+    std::vector<uint8_t> visited;
     uint32_t cur = idx;
-    while (cur != kInvalidNode && cur != 0) {
+    size_t steps = 0;
+    while (cur != kInvalidNode && cur != 0 && cur < nodes.size() && steps < nodes.size()) {
+        if (!visited.empty() && visited[cur]) break;
+        if (steps >= 64) {
+            if (visited.empty()) {
+                visited.assign(nodes.size(), 0);
+                uint32_t r = idx;
+                for (size_t k = 0; k < steps && r < nodes.size(); ++k) {
+                    visited[r] = 1;
+                    r = nodes[r].parentIdx;
+                }
+            }
+            if (visited[cur]) break;
+            visited[cur] = 1;
+        }
         parts.push_back(NodeNameWide(cur));
         cur = nodes[cur].parentIdx;
+        ++steps;
     }
     std::wstring path = rootPath;
     for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
@@ -463,7 +516,14 @@ std::wstring FormatUnixTimestampShort(uint64_t unixSec) {
 
 std::wstring FormatSignedBytes(int64_t deltaBytes) {
     if (deltaBytes == 0) return L"0 B";
-    uint64_t mag = static_cast<uint64_t>(deltaBytes < 0 ? -deltaBytes : deltaBytes);
+    uint64_t mag = 0;
+    if (deltaBytes > 0) {
+        mag = static_cast<uint64_t>(deltaBytes);
+    } else if (deltaBytes == (std::numeric_limits<int64_t>::min)()) {
+        mag = static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()) + 1ULL;
+    } else {
+        mag = static_cast<uint64_t>(-deltaBytes);
+    }
     return (deltaBytes > 0 ? L"+" : L"-") + FormatBytes(mag);
 }
 
@@ -478,6 +538,13 @@ SpaceSnapshot CaptureSpaceSnapshot(
         std::wstring rest = Trim(rootPath).substr(6);
         size_t slash = rest.find_first_of(L"/\\");
         std::wstring distro = (slash == std::wstring::npos) ? rest : rest.substr(0, slash);
+        if (!util::IsSafeWslDistroName(distro)) {
+            SpaceSnapshot invalid;
+            invalid.rootPath = NormalizeSnapshotRootPath(rootPath);
+            invalid.timestampUnix = NowUnixSeconds();
+            invalid.largeFileThresholdBytes = opts.largeFileThresholdBytes;
+            return invalid;
+        }
         return CaptureWslSpaceSnapshot(distro, opts, cancelFlag, onProgress);
     }
     SpaceSnapshot snap;
@@ -513,7 +580,7 @@ SpaceSnapshot CaptureSpaceSnapshot(
     std::atomic<uint64_t> filesScanned{0};
     std::atomic<uint64_t> bytesScanned{0};
     std::mutex progressMutex;
-    ULONGLONG lastEmitMs = 0;
+    std::atomic<ULONGLONG> lastEmitMs{0};
 
     unsigned int hw = std::thread::hardware_concurrency();
     uint32_t workerCount = opts.threadCount > 0 ? opts.threadCount : std::clamp(hw == 0 ? 4u : hw, 4u, 12u);
@@ -644,10 +711,10 @@ SpaceSnapshot CaptureSpaceSnapshot(
 
             if (onProgress) {
                 ULONGLONG nowMs = GetTickCount64();
-                if (nowMs - lastEmitMs >= 50) {
+                if (nowMs - lastEmitMs.load(std::memory_order_relaxed) >= 50) {
                     std::lock_guard<std::mutex> plk(progressMutex);
-                    if (nowMs - lastEmitMs >= 50) {
-                        lastEmitMs = nowMs;
+                    if (nowMs - lastEmitMs.load(std::memory_order_relaxed) >= 50) {
+                        lastEmitMs.store(nowMs, std::memory_order_relaxed);
                         SpaceScanProgress sp;
                         sp.dirsScanned = dirsScanned.load(std::memory_order_relaxed);
                         sp.filesScanned = filesScanned.load(std::memory_order_relaxed);
@@ -717,11 +784,19 @@ bool SaveSpaceSnapshot(SpaceSnapshot& snap, const std::wstring& snapshotDir, std
         return false;
     }
 
-    std::wstring fileName = MakeRootSlug(snap.rootPath) + L"_" + FormatTimestampCompact() + L".scsnap";
-    std::wstring fullPath = JoinPath(snapshotDir, fileName);
-
-    HANDLE hFile = CreateFileW(
-        ToLongPath(fullPath).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    std::wstring baseName = MakeRootSlug(snap.rootPath) + L"_" + FormatTimestampCompact();
+    std::wstring fullPath;
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    for (int seq = 0; seq < 1000; ++seq) {
+        std::wstring fileName = (seq == 0)
+            ? (baseName + L".scsnap")
+            : (baseName + L"_" + std::to_wstring(seq) + L".scsnap");
+        fullPath = JoinPath(snapshotDir, fileName);
+        hFile = CreateFileW(
+            ToLongPath(fullPath).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_FILE_EXISTS) break;
+    }
     if (hFile == INVALID_HANDLE_VALUE) {
         outError = sysclean::i18n::Text(L"无法写入快照文件: ") + fullPath;
         return false;
@@ -765,18 +840,48 @@ bool LoadSpaceSnapshot(const std::wstring& filePath, SpaceSnapshot& outSnap, std
         return false;
     }
 
+    LARGE_INTEGER fileSizeLi = {};
+    if (!GetFileSizeEx(hFile, &fileSizeLi) || fileSizeLi.QuadPart < static_cast<LONGLONG>(sizeof(SnapshotFileHeader))) {
+        CloseHandle(hFile);
+        outError = sysclean::i18n::Text(L"快照文件格式无效或版本不兼容");
+        return false;
+    }
+    const uint64_t fileBytes = static_cast<uint64_t>(fileSizeLi.QuadPart);
+
     SnapshotFileHeader hdr;
     if (!ReadAll(hFile, &hdr, sizeof(hdr)) || hdr.magic != kSnapMagic || hdr.version != kSnapVersion ||
-        hdr.nodeCount == 0 || hdr.nodeCount > 5000000 || hdr.stringPoolBytes > 256ULL * 1024 * 1024) {
+        hdr.nodeCount == 0 || hdr.nodeCount > 5000000 || hdr.stringPoolBytes > 256ULL * 1024 * 1024 ||
+        hdr.rootPathUtf8Len == 0 || hdr.rootPathUtf8Len > 32768) {
         CloseHandle(hFile);
         outError = sysclean::i18n::Text(L"快照文件格式无效或版本不兼容");
         return false;
     }
 
+    auto checkedAdd = [](uint64_t a, uint64_t b, uint64_t& out) {
+        if (b > (std::numeric_limits<uint64_t>::max)() - a) return false;
+        out = a + b;
+        return true;
+    };
+    uint64_t expectedBytes = sizeof(SnapshotFileHeader);
+    if (static_cast<uint64_t>(hdr.nodeCount) > (std::numeric_limits<uint64_t>::max)() / sizeof(SnapNode)) {
+        CloseHandle(hFile);
+        outError = sysclean::i18n::Text(L"快照文件格式无效或版本不兼容");
+        return false;
+    }
+    uint64_t nodesBytes = static_cast<uint64_t>(hdr.nodeCount) * sizeof(SnapNode);
+    if (!checkedAdd(expectedBytes, hdr.rootPathUtf8Len, expectedBytes) ||
+        !checkedAdd(expectedBytes, nodesBytes, expectedBytes) ||
+        !checkedAdd(expectedBytes, hdr.stringPoolBytes, expectedBytes) ||
+        expectedBytes > fileBytes) {
+        CloseHandle(hFile);
+        outError = sysclean::i18n::Text(L"读取快照数据损坏");
+        return false;
+    }
+
     std::string rootUtf8(hdr.rootPathUtf8Len, '\0');
-    bool ok = (hdr.rootPathUtf8Len == 0) || ReadAll(hFile, rootUtf8.data(), rootUtf8.size());
+    bool ok = ReadAll(hFile, rootUtf8.data(), rootUtf8.size());
     outSnap.nodes.resize(hdr.nodeCount);
-    ok = ok && ReadAll(hFile, outSnap.nodes.data(), static_cast<size_t>(hdr.nodeCount) * sizeof(SnapNode));
+    ok = ok && ReadAll(hFile, outSnap.nodes.data(), static_cast<size_t>(nodesBytes));
     outSnap.stringPool.resize(static_cast<size_t>(hdr.stringPoolBytes));
     ok = ok && ((hdr.stringPoolBytes == 0) || ReadAll(hFile, outSnap.stringPool.data(), static_cast<size_t>(hdr.stringPoolBytes)));
     CloseHandle(hFile);
@@ -784,6 +889,56 @@ bool LoadSpaceSnapshot(const std::wstring& filePath, SpaceSnapshot& outSnap, std
     if (!ok) {
         outSnap = {};
         outError = sysclean::i18n::Text(L"读取快照数据损坏");
+        return false;
+    }
+
+    // Validate all node indices, string pool bounds, and tree acyclicity / parent-child consistency.
+    const uint32_t nodeCount = static_cast<uint32_t>(outSnap.nodes.size());
+    const size_t poolSize = outSnap.stringPool.size();
+    bool validGraph = true;
+    for (uint32_t i = 0; i < nodeCount; ++i) {
+        const SnapNode& n = outSnap.nodes[i];
+        if (i == 0) {
+            if (n.parentIdx != kInvalidNode) { validGraph = false; break; }
+        } else {
+            if (n.parentIdx >= nodeCount) { validGraph = false; break; }
+        }
+        if (n.firstChildIdx != kInvalidNode && n.firstChildIdx >= nodeCount) { validGraph = false; break; }
+        if (n.nextSiblingIdx != kInvalidNode && n.nextSiblingIdx >= nodeCount) { validGraph = false; break; }
+        if (n.IsFile() && n.firstChildIdx != kInvalidNode) { validGraph = false; break; }
+        if (n.nameOffset > poolSize || n.nameLen > poolSize - n.nameOffset) { validGraph = false; break; }
+    }
+    if (validGraph) {
+        std::vector<uint8_t> visited(nodeCount, 0);
+        std::vector<uint32_t> stack;
+        stack.push_back(0);
+        visited[0] = 1;
+        while (!stack.empty() && validGraph) {
+            uint32_t cur = stack.back();
+            stack.pop_back();
+            uint32_t child = outSnap.nodes[cur].firstChildIdx;
+            while (child != kInvalidNode) {
+                if (child >= nodeCount || visited[child] || outSnap.nodes[child].parentIdx != cur) {
+                    validGraph = false;
+                    break;
+                }
+                visited[child] = 1;
+                stack.push_back(child);
+                child = outSnap.nodes[child].nextSiblingIdx;
+            }
+        }
+        if (validGraph) {
+            for (uint8_t v : visited) {
+                if (!v) {
+                    validGraph = false;
+                    break;
+                }
+            }
+        }
+    }
+    if (!validGraph) {
+        outSnap = {};
+        outError = sysclean::i18n::Text(L"快照树结构损坏或存在无效索引");
         return false;
     }
 
@@ -799,7 +954,7 @@ std::vector<SnapshotMeta> ListSpaceSnapshots(const std::wstring& snapshotDir, co
     if (snapshotDir.empty() || !IsDirectoryRaw(snapshotDir)) return list;
 
     std::wstring filterKey = filterRootPath.empty() ? L"" : CanonicalKey(NormalizeSnapshotRootPath(filterRootPath));
-    std::wstring search = JoinPath(snapshotDir, L"*.scsnap");
+    std::wstring search = JoinPath(ToLongPath(snapshotDir), L"*.scsnap");
     WIN32_FIND_DATAW wfd = {};
     FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
     if (!fg.valid()) return list;
@@ -814,9 +969,13 @@ std::vector<SnapshotMeta> ListSpaceSnapshots(const std::wstring& snapshotDir, co
         SnapshotFileHeader hdr;
         bool ok = ReadAll(hFile, &hdr, sizeof(hdr)) && hdr.magic == kSnapMagic && hdr.version == kSnapVersion;
         std::string rootUtf8;
-        if (ok && hdr.rootPathUtf8Len > 0 && hdr.rootPathUtf8Len < 4096) {
-            rootUtf8.resize(hdr.rootPathUtf8Len);
-            ok = ReadAll(hFile, rootUtf8.data(), rootUtf8.size());
+        if (ok) {
+            if (hdr.rootPathUtf8Len > 0 && hdr.rootPathUtf8Len < 4096) {
+                rootUtf8.resize(hdr.rootPathUtf8Len);
+                ok = ReadAll(hFile, rootUtf8.data(), rootUtf8.size());
+            } else {
+                ok = false;
+            }
         }
         CloseHandle(hFile);
         if (!ok) continue;
@@ -849,7 +1008,8 @@ DiffTree BuildSingleSnapshotView(const SpaceSnapshot& currentSnap) {
     tree.hasBaseline = false;
     if (currentSnap.nodes.empty()) return tree;
     tree.nodes.reserve(currentSnap.nodes.size());
-    AddSingleSubtree(currentSnap, 0, kInvalidNode, tree, false, false);
+    std::vector<uint8_t> visited(currentSnap.nodes.size(), 0);
+    AddSingleSubtree(currentSnap, 0, kInvalidNode, tree, false, false, visited);
     if (!tree.nodes.empty()) tree.nodes[0].name = currentSnap.rootPath;
     return tree;
 }
@@ -863,7 +1023,9 @@ DiffTree DiffSpaceSnapshots(const SpaceSnapshot& oldSnap, const SpaceSnapshot& n
     if (oldSnap.nodes.empty() || newSnap.nodes.empty()) return tree;
 
     tree.nodes.reserve(std::max(oldSnap.nodes.size(), newSnap.nodes.size()));
-    DiffSubtree(oldSnap, 0, newSnap, 0, kInvalidNode, tree);
+    std::vector<uint8_t> oldVisited(oldSnap.nodes.size(), 0);
+    std::vector<uint8_t> newVisited(newSnap.nodes.size(), 0);
+    DiffSubtree(oldSnap, 0, newSnap, 0, kInvalidNode, tree, oldVisited, newVisited);
 
     // Use adaptive hotspot threshold: 1 MB normally, or 32 KB for tiny sandbox directories
     int64_t minHotspot = (tree.nodes[0].newBytes < 20ULL * 1024 * 1024 && tree.nodes[0].oldBytes < 20ULL * 1024 * 1024)

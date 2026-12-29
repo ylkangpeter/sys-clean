@@ -32,6 +32,7 @@ struct StartupItem {
     bool fileMissing = false;
     bool isPplProtected = false;
     bool hasDenyConfigDacl = false;
+    bool daclRestoreFailed = false;
 };
 
 enum class DoctorItemKind : int {
@@ -53,24 +54,10 @@ struct RegistryDoctorItem {
     bool selected = false;
 };
 
-struct InstalledAppEntry {
-    std::wstring displayName;
-    std::wstring publisher;
-    std::wstring displayVersion;
-    std::wstring installDate;
-    std::wstring installLocation;
-    std::wstring uninstallString;
-    std::wstring regPath;
-    uint64_t estimatedBytes = 0;
-    bool isMachineScope = false;
-    bool isWow32 = false;
-};
-
 struct StartupMgrReport {
     double durationSeconds = 0.0;
     std::vector<StartupItem> startupItems;
     std::vector<RegistryDoctorItem> doctorItems;
-    std::vector<InstalledAppEntry> installedApps;
 };
 
 struct PathSanitizeResult {
@@ -100,10 +87,6 @@ bool FixRegistryDoctorItems(
 PathSanitizeResult AnalyzePathString(
     const std::wstring& rawPathValue,
     const std::function<bool(const std::wstring&)>& dirExistsFn = nullptr);
-
-std::vector<InstalledAppEntry> ListInstalledApps();
-ScanReport ScanLeftoversForApp(const InstalledAppEntry& app, std::atomic<bool>& cancelFlag);
-bool LaunchAppUninstallerAndWait(const InstalledAppEntry& app, const std::atomic<bool>& cancelFlag, std::wstring& outError);
 
 std::string StartupMgrReportToJson(const StartupMgrReport& report);
 

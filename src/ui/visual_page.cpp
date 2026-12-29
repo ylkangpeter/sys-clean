@@ -664,8 +664,11 @@ private:
         if (!d2dFactory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2dFactory_))) return false;
         if (!dwFactory_) {
             if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwFactory_)))) return false;
+            const wchar_t* uiFont = sysclean::i18n::CurrentLanguage() == sysclean::i18n::Language::English
+                                        ? L"Segoe UI"
+                                        : L"Microsoft YaHei UI";
             auto mk = [&](float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT ha, IDWriteTextFormat** out) {
-                dwFactory_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, sysclean::i18n::LocaleName(), out);
+                dwFactory_->CreateTextFormat(uiFont, nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, sysclean::i18n::LocaleName(), out);
                 if (!*out) return;
                 (*out)->SetTextAlignment(ha); (*out)->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); (*out)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0}; IDWriteInlineObject* ell = nullptr;
@@ -680,10 +683,17 @@ private:
             D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties();
             props.dpiX = props.dpiY = static_cast<float>(dpi);
             auto sz = D2D1::SizeU(std::max(1L, rc.right - rc.left), std::max(1L, rc.bottom - rc.top));
-            if (FAILED(d2dFactory_->CreateHwndRenderTarget(props, D2D1::HwndRenderTargetProperties(canvasHwnd_, sz), &rt_))) return false;
-            rt_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), &brush_);
+            if (FAILED(d2dFactory_->CreateHwndRenderTarget(props, D2D1::HwndRenderTargetProperties(canvasHwnd_, sz), &rt_)) || !rt_) {
+                SafeRelease(brush_); SafeRelease(rt_); return false;
+            }
+            if (FAILED(rt_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), &brush_)) || !brush_) {
+                SafeRelease(brush_); SafeRelease(rt_); return false;
+            }
         }
-        return rt_ && brush_ && fmtSmall_ && fmtBold_ && fmtCenter_;
+        if (!rt_ || !brush_ || !fmtSmall_ || !fmtBold_ || !fmtCenter_) {
+            SafeRelease(brush_); SafeRelease(rt_); return false;
+        }
+        return true;
     }
 
     void ReleaseD2D() { SafeRelease(brush_); SafeRelease(rt_); SafeRelease(fmtBold_); SafeRelease(fmtSmall_); SafeRelease(fmtCenter_); SafeRelease(dwFactory_); SafeRelease(d2dFactory_); }
@@ -701,7 +711,7 @@ private:
         if (!EnsureD2D()) return;
         rt_->BeginDraw(); rt_->Clear(pal_.cardBg.ToD2D());
         if (growthView_) PaintTrend(); else PaintTreemap();
-        if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) { SafeRelease(brush_); SafeRelease(rt_); }
+        if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) { SafeRelease(brush_); SafeRelease(rt_); InvalidateRect(canvasHwnd_, nullptr, FALSE); }
     }
 
     void PaintTreemap() {
@@ -849,6 +859,13 @@ void ShowVisual(HWND parent, bool dark, bool smoke, const std::wstring& root, bo
     VisualDialog dlg(root, growth, smoke); dlg.show(parent, dark, sysclean::i18n::Text(L"空间可视化与异常增长"), 1180, 740, smoke);
 }
 bool TestVisualUI(std::string& error) {
+    struct LangGuard {
+        sysclean::i18n::Language prev;
+        LangGuard() : prev(sysclean::i18n::CurrentLanguage()) {
+            sysclean::i18n::SetForTest(sysclean::i18n::Language::Chinese);
+        }
+        ~LangGuard() { sysclean::i18n::SetForTest(prev); }
+    } langGuard;
     auto fail = [&](const std::string& m) { error = m; return false; };
     if (EmptySnapshotHint(L"C:\\Demo").find(L"快照") == std::wstring::npos) return fail("EmptySnapshotHint missing Chinese snapshot guidance.");
     GrowthThresholds thr{}; std::wstring ew;

@@ -18,18 +18,29 @@ inline void FilterProtected(RuleResult& rule, const ProtectionPolicy& policy,
         if((selectedOnly&&!item.selected)||(!tree&&kind!=ItemActionKind::RemoveFile)){
             keep.push_back(std::move(item));return;
         }
-        if(cancel.load()||depth>128||policy.Blocks(item.path,false)){++skipped;return;}
-        if(selectedOnly && depth==0 && IsFixedLocalPath(item.path)){
-            // Reject redirected ancestors even when the selected leaf is a regular file.
-            auto parent=GetParentDir(item.path);
-            while(parent.size()>3){
-                auto attrs=GetFileAttributesW(ToLongPath(parent).c_str());
-                if(attrs==INVALID_FILE_ATTRIBUTES || IsReparsePoint(attrs) || IsCloudPlaceholder(attrs)){
-                    ++skipped;return;
+        if(cancel.load()){keep.push_back(std::move(item));return;}
+        if(depth>128||policy.Blocks(item.path,false)){++skipped;return;}
+        if(selectedOnly && depth==0){
+            std::wstring checkPath=item.path;
+            if(StartsWithI(checkPath,L"\\\\?\\")) checkPath=checkPath.substr(4);
+            if(IsFixedLocalPath(checkPath)){
+                if(!tree){
+                    auto leafAttrs=GetFileAttributesW(ToLongPath(checkPath).c_str());
+                    if(leafAttrs!=INVALID_FILE_ATTRIBUTES && (IsReparsePoint(leafAttrs) || IsCloudPlaceholder(leafAttrs))){
+                        ++skipped;return;
+                    }
                 }
-                auto next=GetParentDir(parent);
-                if(next.size()>=parent.size()){++skipped;return;}
-                parent=std::move(next);
+                // Reject redirected ancestors even when the selected leaf is a regular file.
+                std::wstring cur=GetParentDir(checkPath);
+                while(cur.size()>3){
+                    auto attrs=GetFileAttributesW(ToLongPath(cur).c_str());
+                    if(attrs==INVALID_FILE_ATTRIBUTES || IsReparsePoint(attrs) || IsCloudPlaceholder(attrs)){
+                        ++skipped;return;
+                    }
+                    auto next=GetParentDir(cur);
+                    if(next.size()>=cur.size()){++skipped;return;}
+                    cur=std::move(next);
+                }
             }
         }
         if(!tree||!policy.Blocks(item.path,true)){
@@ -43,8 +54,9 @@ inline void FilterProtected(RuleResult& rule, const ProtectionPolicy& policy,
         FindGuard find(FindFirstFileW(JoinPath(ToLongPath(item.path),L"*").c_str(),&fd));
         if(!find.valid()){++skipped;return;}
         const auto before=skipped;
+        bool hitCancel=false;
         do{
-            if(cancel.load())break;
+            if(cancel.load()){hitCancel=true;break;}
             std::wstring name=fd.cFileName;
             if(name==L"."||name==L"..")continue;
             if(IsReparsePoint(fd.dwFileAttributes)||IsCloudPlaceholder(fd.dwFileAttributes)){++skipped;continue;}
@@ -58,9 +70,15 @@ inline void FilterProtected(RuleResult& rule, const ProtectionPolicy& policy,
             child.lastModifiedUnix=FileTimeToUnixSeconds(fd.ftLastWriteTime);
             self(self,std::move(child),depth+1);
         }while(FindNextFileW(find,&fd));
-        if(before==skipped)++skipped;
+        if(!hitCancel&&before==skipped)++skipped;
     };
-    for(auto& item:rule.items)visit(visit,std::move(item),0);
+    for(size_t i=0;i<rule.items.size();++i){
+        if(cancel.load()){
+            for(;i<rule.items.size();++i) keep.push_back(std::move(rule.items[i]));
+            break;
+        }
+        visit(visit,std::move(rule.items[i]),0);
+    }
     rule.items.swap(keep);
 }
 }

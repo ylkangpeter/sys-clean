@@ -782,46 +782,66 @@ TreemapLayout BuildTreemapLayout(
     }
 
     std::vector<LayoutCandidate> candidates;
-    candidates.reserve(parent.children.size());
-
-    for (uint32_t c : parent.children) {
-        if (c >= diff.nodes.size()) continue;
-        const DiffNode& cn = diff.nodes[c];
-        if (cn.newBytes == 0) continue; // Removed nodes occupy 0 current space
-
+    if (parent.children.empty() && (parent.newBytes > 0 || parent.oldBytes > 0)) {
         LayoutCandidate lc;
-        lc.nodeIdx = cn.isSmallFilesAggregate ? kInvalidNode : c;
-        lc.diffStatus = cn.status;
-        lc.bytes = cn.newBytes;
-        lc.oldBytes = cn.oldBytes;
-        lc.deltaBytes = cn.deltaBytes;
-        lc.fileCount = cn.newFiles;
-
-        if (cn.isSmallFilesAggregate) {
-            lc.kind = VisualItemKind::SmallFilesGroup;
-            lc.isGrouped = true;
-            lc.groupedMemberCount = cn.newFiles;
-            lc.navigable = false;
-            lc.label = sysclean::i18n::Text(L"零散小文件");
-            lc.sortKey = L"~small";
-            lc.fullPath = layout.parentPath;
-            layout.smallFilesBytes = SaturatingAddU64(layout.smallFilesBytes, cn.newBytes);
-            layout.smallFilesCount = SaturatingAddU32(layout.smallFilesCount, cn.newFiles);
-        } else if (cn.isFile) {
-            lc.kind = VisualItemKind::File;
-            lc.fileCategory = ClassifyFileExtension(cn.name);
-            lc.navigable = false;
-            lc.label = cn.name;
-            lc.sortKey = util::ToLower(cn.name);
-            lc.fullPath = util::JoinPath(layout.parentPath, cn.name);
-        } else {
-            lc.kind = VisualItemKind::Directory;
-            lc.navigable = true;
-            lc.label = cn.name;
-            lc.sortKey = util::ToLower(cn.name);
-            lc.fullPath = util::JoinPath(layout.parentPath, cn.name);
-        }
+        lc.nodeIdx = kInvalidNode;
+        lc.kind = VisualItemKind::SmallFilesGroup;
+        lc.diffStatus = parent.status;
+        lc.isGrouped = true;
+        lc.groupedMemberCount = parent.newFiles;
+        lc.navigable = false;
+        lc.bytes = parent.newBytes;
+        lc.oldBytes = parent.oldBytes;
+        lc.deltaBytes = parent.deltaBytes;
+        lc.fileCount = parent.newFiles;
+        lc.label = sysclean::i18n::Text(L"零散小文件");
+        lc.sortKey = L"~small";
+        lc.fullPath = layout.parentPath;
+        layout.smallFilesBytes = SaturatingAddU64(layout.smallFilesBytes, parent.newBytes);
+        layout.smallFilesCount = SaturatingAddU32(layout.smallFilesCount, parent.newFiles);
         candidates.push_back(std::move(lc));
+    } else {
+        candidates.reserve(parent.children.size());
+
+        for (uint32_t c : parent.children) {
+            if (c >= diff.nodes.size()) continue;
+            const DiffNode& cn = diff.nodes[c];
+            if (cn.newBytes == 0) continue; // Removed nodes occupy 0 current space
+
+            LayoutCandidate lc;
+            lc.nodeIdx = cn.isSmallFilesAggregate ? kInvalidNode : c;
+            lc.diffStatus = cn.status;
+            lc.bytes = cn.newBytes;
+            lc.oldBytes = cn.oldBytes;
+            lc.deltaBytes = cn.deltaBytes;
+            lc.fileCount = cn.newFiles;
+
+            if (cn.isSmallFilesAggregate) {
+                lc.kind = VisualItemKind::SmallFilesGroup;
+                lc.isGrouped = true;
+                lc.groupedMemberCount = cn.newFiles;
+                lc.navigable = false;
+                lc.label = sysclean::i18n::Text(L"零散小文件");
+                lc.sortKey = L"~small";
+                lc.fullPath = layout.parentPath;
+                layout.smallFilesBytes = SaturatingAddU64(layout.smallFilesBytes, cn.newBytes);
+                layout.smallFilesCount = SaturatingAddU32(layout.smallFilesCount, cn.newFiles);
+            } else if (cn.isFile) {
+                lc.kind = VisualItemKind::File;
+                lc.fileCategory = ClassifyFileExtension(cn.name);
+                lc.navigable = false;
+                lc.label = cn.name;
+                lc.sortKey = util::ToLower(cn.name);
+                lc.fullPath = util::JoinPath(layout.parentPath, cn.name);
+            } else {
+                lc.kind = VisualItemKind::Directory;
+                lc.navigable = true;
+                lc.label = cn.name;
+                lc.sortKey = util::ToLower(cn.name);
+                lc.fullPath = util::JoinPath(layout.parentPath, cn.name);
+            }
+            candidates.push_back(std::move(lc));
+        }
     }
 
     return FinalizeTreemapLayout(std::move(layout), candidates, opts, diff.hasBaseline);

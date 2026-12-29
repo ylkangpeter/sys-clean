@@ -88,7 +88,13 @@ void AuditInjectedDlls(SecurityAuditReport& rep) {
     GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
     std::wstring winDir = ToLower(GetWindowsDir()) + L"\\";
 
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    HANDLE snap = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+        if (snap != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_BAD_LENGTH) break;
+        Sleep(5);
+    }
     if (snap != INVALID_HANDLE_VALUE) {
         MODULEENTRY32W me = {};
         me.dwSize = sizeof(me);
@@ -117,21 +123,30 @@ void AuditInjectedDlls(SecurityAuditReport& rep) {
         CloseHandle(snap);
     }
 
-    // AppInit_DLLs check
-    std::wstring appInit;
-    if (ReadRegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows", L"AppInit_DLLs", 0, appInit) &&
-        !Trim(appInit).empty()) {
-        SecurityFinding f;
-        f.dimension = AuditDimension::InputAndHooks;
-        f.risk = AuditRisk::High;
-        f.categoryLabel = L"AppInit_DLLs";
-        f.title = sysclean::i18n::Text(L"检测到全局注入配置 AppInit_DLLs");
-        f.detail = sysclean::i18n::Text(L"所有加载 user32.dll 的桌面程序都会被动注入: ") + appInit;
-        f.targetPath = L"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows";
-        f.valueName = L"AppInit_DLLs";
-        f.canRemediate = !rep.governance.PolicyMutationBlocked();
-        f.remediationKind = AuditRemediationKind::DeleteRegValue;
-        rep.findings.push_back(std::move(f));
+    // AppInit_DLLs check (64-bit & WOW6432Node)
+    std::unordered_set<std::wstring> seenAppInit;
+    for (const REGSAM wowFlag : {REGSAM(KEY_WOW64_64KEY), REGSAM(KEY_WOW64_32KEY)}) {
+        const std::wstring subKey = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows";
+        std::wstring appInit;
+        if (ReadRegString(HKEY_LOCAL_MACHINE, subKey, L"AppInit_DLLs", wowFlag, appInit) &&
+            !Trim(appInit).empty()) {
+            std::wstring trimmedAppInit = Trim(appInit);
+            if (!seenAppInit.insert(ToLower(trimmedAppInit)).second) continue;
+            SecurityFinding f;
+            f.dimension = AuditDimension::InputAndHooks;
+            f.risk = AuditRisk::High;
+            f.categoryLabel = L"AppInit_DLLs";
+            f.title = std::wstring(sysclean::i18n::Text(L"检测到全局注入配置 AppInit_DLLs")) +
+                      (wowFlag == KEY_WOW64_32KEY ? L" (WOW6432Node)" : L"");
+            f.detail = sysclean::i18n::Text(L"所有加载 user32.dll 的桌面程序都会被动注入: ") + appInit;
+            f.targetPath = (wowFlag == KEY_WOW64_32KEY)
+                               ? L"HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Windows"
+                               : L"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows";
+            f.valueName = L"AppInit_DLLs";
+            f.canRemediate = !rep.governance.PolicyMutationBlocked();
+            f.remediationKind = AuditRemediationKind::DeleteRegValue;
+            rep.findings.push_back(std::move(f));
+        }
     }
 }
 
@@ -203,7 +218,7 @@ void AuditGlobalHotkeysAndInput(SecurityAuditReport& rep) {
                             f.title = std::wstring(wfd.cFileName) + sysclean::i18n::Text(L" 绑定了热键 ") + FormatHotkeyCode(hk);
                             f.detail = sysclean::i18n::Text(L"Explorer 会全局拦截此快捷方式热键，可能导致对应按键延迟或失灵");
                             f.targetPath = lnkPath;
-                            f.canRemediate = true;
+                            f.canRemediate = !rep.governance.PolicyMutationBlocked();
                             f.remediationKind = AuditRemediationKind::ClearShortcutHotkey;
                             rep.findings.push_back(std::move(f));
                         }
@@ -249,8 +264,8 @@ void AuditGlobalHotkeysAndInput(SecurityAuditReport& rep) {
     }
 
     // Clipboard locker / owner
-    HWND clipWnd = GetOpenClipboardWindow();
-    if (!clipWnd) clipWnd = GetClipboardOwner();
+    HWND clipOwner = GetOpenClipboardWindow();
+    HWND clipWnd = clipOwner ? clipOwner : GetClipboardOwner();
     if (clipWnd) {
         DWORD pid = 0;
         GetWindowThreadProcessId(clipWnd, &pid);
@@ -258,9 +273,9 @@ void AuditGlobalHotkeysAndInput(SecurityAuditReport& rep) {
         if (!img.empty() && pid != GetCurrentProcessId()) {
             SecurityFinding f;
             f.dimension = AuditDimension::InputAndHooks;
-            f.risk = GetOpenClipboardWindow() ? AuditRisk::Notice : AuditRisk::Info;
+            f.risk = clipOwner ? AuditRisk::Notice : AuditRisk::Info;
             f.categoryLabel = sysclean::i18n::Text(L"剪贴板占用");
-            f.title = (GetOpenClipboardWindow() ? sysclean::i18n::Text(L"剪贴板正被独占锁定: ") : sysclean::i18n::Text(L"当前剪贴板数据持有者: ")) + GetFileName(img);
+            f.title = (clipOwner ? sysclean::i18n::Text(L"剪贴板正被独占锁定: ") : sysclean::i18n::Text(L"当前剪贴板数据持有者: ")) + GetFileName(img);
             f.detail = L"PID " + std::to_wstring(pid) + sysclean::i18n::Text(L" · 若截图粘贴失败可排查此进程");
             f.targetPath = img;
             f.canRemediate = false;
@@ -281,28 +296,57 @@ std::wstring ExplainBrowserPolicy(const std::wstring& valName) {
 }
 
 void ScanPolicyTree(HKEY root, const wchar_t* hiveLabel, const std::wstring& subKey, const wchar_t* browserLabel,
-                    bool isEntManaged, SecurityAuditReport& rep, int depth = 0) {
+                    bool isEntManaged, REGSAM wowFlag, std::unordered_set<std::wstring>& seen,
+                    SecurityAuditReport& rep, int depth = 0) {
     if (depth > 3) return;
     HKeyGuard hKey;
-    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS) return;
+    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ | wowFlag, &hKey) != ERROR_SUCCESS) return;
 
-    wchar_t valName[256] = {};
-    wchar_t strData[1024] = {};
+    std::vector<wchar_t> valNameBuf(512, L'\0');
+    std::vector<BYTE> dataBuf(2048, 0);
     for (DWORD i = 0; i < 200; ++i) {
-        DWORD vLen = 256, dLen = sizeof(strData), type = 0;
-        LSTATUS st = RegEnumValueW(hKey, i, valName, &vLen, nullptr, &type, reinterpret_cast<LPBYTE>(strData), &dLen);
-        if (st != ERROR_SUCCESS && st != ERROR_MORE_DATA) break;
+        DWORD vLen = static_cast<DWORD>(valNameBuf.size());
+        DWORD dLen = static_cast<DWORD>(dataBuf.size());
+        DWORD type = 0;
+        LSTATUS st = RegEnumValueW(hKey, i, valNameBuf.data(), &vLen, nullptr, &type, dataBuf.data(), &dLen);
+        int retries = 0;
+        while (st == ERROR_MORE_DATA && retries < 4) {
+            ++retries;
+            if (dLen > dataBuf.size()) {
+                if (dLen > 1024 * 1024) break;
+                dataBuf.assign(dLen + sizeof(wchar_t), 0);
+            } else if (valNameBuf.size() < 16384) {
+                valNameBuf.assign(valNameBuf.size() * 2, L'\0');
+            } else {
+                break;
+            }
+            vLen = static_cast<DWORD>(valNameBuf.size());
+            dLen = static_cast<DWORD>(dataBuf.size());
+            st = RegEnumValueW(hKey, i, valNameBuf.data(), &vLen, nullptr, &type, dataBuf.data(), &dLen);
+        }
+        if (st == ERROR_NO_MORE_ITEMS) break;
         if (st != ERROR_SUCCESS) continue;
 
-        std::wstring vn(valName, vLen);
+        std::wstring vn(valNameBuf.data(), vLen);
+        std::wstring valStr;
+        if ((type == REG_SZ || type == REG_EXPAND_SZ) && dLen >= sizeof(wchar_t)) {
+            size_t wcharCount = dLen / sizeof(wchar_t);
+            const wchar_t* wData = reinterpret_cast<const wchar_t*>(dataBuf.data());
+            while (wcharCount > 0 && wData[wcharCount - 1] == L'\0') --wcharCount;
+            valStr.assign(wData, wcharCount);
+        }
+
         std::wstring fullReg = std::wstring(hiveLabel) + L"\\" + subKey;
+        std::wstring dedupKey = ToLower(fullReg) + L"|" + ToLower(vn) + L"|" + ToLower(valStr);
+        if (!seen.insert(dedupKey).second) continue;
+
         SecurityFinding f;
         f.dimension = AuditDimension::BrowserAndOsPolicies;
         f.risk = isEntManaged ? AuditRisk::Info : AuditRisk::High;
         f.categoryLabel = browserLabel;
         f.title = std::wstring(browserLabel) + sysclean::i18n::Text(L" 策略: ") + (vn.empty() ? sysclean::i18n::Text(L"(默认)") : vn);
         f.detail = isEntManaged ? sysclean::i18n::Text(L"发现浏览器策略值；来源未核验，受管或状态未知时仅只读展示") : ExplainBrowserPolicy(subKey + L"\\" + vn);
-        if (type == REG_SZ && dLen >= 2) f.detail += L" = " + std::wstring(strData);
+        if (!valStr.empty()) f.detail += L" = " + valStr;
         f.targetPath = fullReg;
         f.valueName = vn;
         f.canRemediate = !isEntManaged;
@@ -315,7 +359,7 @@ void ScanPolicyTree(HKEY root, const wchar_t* hiveLabel, const std::wstring& sub
     for (DWORD i = 0; i < 64; ++i) {
         DWORD len = 256;
         if (RegEnumKeyExW(hKey, i, childName, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
-        ScanPolicyTree(root, hiveLabel, subKey + L"\\" + std::wstring(childName, len), browserLabel, isEntManaged, rep, depth + 1);
+        ScanPolicyTree(root, hiveLabel, subKey + L"\\" + std::wstring(childName, len), browserLabel, isEntManaged, wowFlag, seen, rep, depth + 1);
     }
 }
 
@@ -331,9 +375,12 @@ void AuditBrowserAndOsPolicies(SecurityAuditReport& rep) {
         {L"SOFTWARE\\Policies\\BraveSoftware\\Brave", L"Brave"},
         {L"SOFTWARE\\Policies\\Mozilla\\Firefox", L"Firefox"}
     };
+    std::unordered_set<std::wstring> seenPolicies;
     for (const auto& t : kTargets) {
-        ScanPolicyTree(HKEY_LOCAL_MACHINE, L"HKLM", t.sub, t.label, isEnt, rep);
-        ScanPolicyTree(HKEY_CURRENT_USER, L"HKCU", t.sub, t.label, isEnt, rep);
+        for (const REGSAM wowFlag : {REGSAM(KEY_WOW64_64KEY), REGSAM(KEY_WOW64_32KEY)}) {
+            ScanPolicyTree(HKEY_LOCAL_MACHINE, L"HKLM", t.sub, t.label, isEnt, wowFlag, seenPolicies, rep);
+            ScanPolicyTree(HKEY_CURRENT_USER, L"HKCU", t.sub, t.label, isEnt, wowFlag, seenPolicies, rep);
+        }
     }
 
     // OS Restrictions
@@ -597,28 +644,36 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
         }
     }
 
-    // 6. IFEO Debugger hijack check
+    // 6. IFEO Debugger hijack check (64-bit & WOW6432Node)
     const std::wstring ifeoBase = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options";
-    HKeyGuard hIfeo;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ifeoBase.c_str(), 0, KEY_READ, &hIfeo) == ERROR_SUCCESS) {
-        wchar_t subName[256] = {};
-        for (DWORD i = 0; i < 1024; ++i) {
-            DWORD len = 256;
-            if (RegEnumKeyExW(hIfeo, i, subName, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
-            std::wstring dbg;
-            std::wstring childSub = ifeoBase + L"\\" + std::wstring(subName, len);
-            if (ReadRegString(HKEY_LOCAL_MACHINE, childSub, L"Debugger", 0, dbg) && !dbg.empty()) {
-                SecurityFinding f;
-                f.dimension = AuditDimension::RemoteCertsAndPersistence;
-                f.risk = AuditRisk::High;
-                f.categoryLabel = sysclean::i18n::Text(L"IFEO 映像劫持");
-                f.title = std::wstring(subName, len) + sysclean::i18n::Text(L" 存在 Debugger 劫持");
-                f.detail = sysclean::i18n::Text(L"启动该程序时将被重定向到: ") + dbg;
-                f.targetPath = L"HKLM\\" + childSub;
-                f.valueName = L"Debugger";
-                f.canRemediate = !rep.governance.PolicyMutationBlocked();
-                f.remediationKind = AuditRemediationKind::DeleteRegValue;
-                rep.findings.push_back(std::move(f));
+    std::unordered_set<std::wstring> seenIfeo;
+    for (const REGSAM wowFlag : {REGSAM(KEY_WOW64_64KEY), REGSAM(KEY_WOW64_32KEY)}) {
+        HKeyGuard hIfeo;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ifeoBase.c_str(), 0, KEY_READ | wowFlag, &hIfeo) == ERROR_SUCCESS) {
+            wchar_t subName[256] = {};
+            for (DWORD i = 0; i < 1024; ++i) {
+                DWORD len = 256;
+                if (RegEnumKeyExW(hIfeo, i, subName, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+                std::wstring dbg;
+                std::wstring name(subName, len);
+                std::wstring childSub = ifeoBase + L"\\" + name;
+                if (ReadRegString(HKEY_LOCAL_MACHINE, childSub, L"Debugger", wowFlag, dbg) && !dbg.empty()) {
+                    if (!seenIfeo.insert(ToLower(name) + L"|" + ToLower(dbg)).second) continue;
+                    SecurityFinding f;
+                    f.dimension = AuditDimension::RemoteCertsAndPersistence;
+                    f.risk = AuditRisk::High;
+                    f.categoryLabel = sysclean::i18n::Text(L"IFEO 映像劫持");
+                    f.title = name + sysclean::i18n::Text(L" 存在 Debugger 劫持") +
+                              (wowFlag == KEY_WOW64_32KEY ? L" (WOW6432Node)" : L"");
+                    f.detail = sysclean::i18n::Text(L"启动该程序时将被重定向到: ") + dbg;
+                    f.targetPath = (wowFlag == KEY_WOW64_32KEY)
+                                       ? (L"HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\" + name)
+                                       : (L"HKLM\\" + childSub);
+                    f.valueName = L"Debugger";
+                    f.canRemediate = !rep.governance.PolicyMutationBlocked();
+                    f.remediationKind = AuditRemediationKind::DeleteRegValue;
+                    rep.findings.push_back(std::move(f));
+                }
             }
         }
     }
@@ -676,10 +731,23 @@ void AuditRemoteTcpAndPersistence(SecurityAuditReport& rep) {
         }
     }
 
-    // 8. Local Administrators group members (read-only)
+    // 8. Local Administrators group members (read-only, resolved by SID for localized Windows)
+    std::wstring adminGroupName = L"Administrators";
+    BYTE adminSidBuf[SECURITY_MAX_SID_SIZE] = {};
+    DWORD adminSidSize = sizeof(adminSidBuf);
+    if (CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adminSidBuf, &adminSidSize)) {
+        wchar_t nameBuf[256] = {};
+        DWORD nameLen = static_cast<DWORD>(std::size(nameBuf));
+        wchar_t domainBuf[256] = {};
+        DWORD domainLen = static_cast<DWORD>(std::size(domainBuf));
+        SID_NAME_USE use = SidTypeUnknown;
+        if (LookupAccountSidW(nullptr, adminSidBuf, nameBuf, &nameLen, domainBuf, &domainLen, &use) && nameLen > 0) {
+            adminGroupName.assign(nameBuf, nameLen);
+        }
+    }
     LPBYTE pBuf = nullptr;
     DWORD read = 0, total = 0;
-    if (NetLocalGroupGetMembers(nullptr, L"Administrators", 1, &pBuf, MAX_PREFERRED_LENGTH, &read, &total, nullptr) == NERR_Success && pBuf) {
+    if (NetLocalGroupGetMembers(nullptr, adminGroupName.c_str(), 1, &pBuf, MAX_PREFERRED_LENGTH, &read, &total, nullptr) == NERR_Success && pBuf) {
         auto* members = reinterpret_cast<LOCALGROUP_MEMBERS_INFO_1*>(pBuf);
         std::wstring names;
         for (DWORD i = 0; i < read; ++i) {

@@ -77,6 +77,8 @@ public:
     virtual void command(int id,int code)=0;
     virtual void notify(NMHDR*){}
     virtual bool message(UINT,WPARAM,LPARAM,LRESULT&){return false;}
+    virtual void onAsyncFailed(){}
+    bool isClosing() const {return closing.load();}
     bool busy() const {return worker.joinable();}
     // Only work() runs on background thread. done() runs on UI thread.
     void async(std::function<void()> work,std::function<void()> done){
@@ -95,7 +97,7 @@ private:
     static LRESULT CALLBACK proc(HWND,UINT,WPARAM,LPARAM);
     std::thread worker;
     std::function<void()> finish;
-    bool closing=false,failed=false;
+    std::atomic<bool> closing{false},failed{false};
     HFONT font{};
     HBRUSH bg{};
 };

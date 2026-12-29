@@ -144,7 +144,12 @@ void ScanAutorunHive(
         if (st != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) continue;
 
         std::wstring name(valName, valLen);
-        std::wstring cmd(reinterpret_cast<const wchar_t*>(dataBuf));
+        size_t wcCount = dataLen / sizeof(wchar_t);
+        std::wstring_view cmdView(reinterpret_cast<const wchar_t*>(dataBuf), wcCount);
+        while (!cmdView.empty() && cmdView.back() == L'\0') {
+            cmdView.remove_suffix(1);
+        }
+        std::wstring cmd(cmdView);
         std::wstring exe = ExtractExecutableFromCommand(cmd);
         if (exe.empty() || !IsFixedLocalPath(exe) || IsSystemHostBinary(exe)) continue;
         if (PathExistsWithWow64Check(exe)) continue;

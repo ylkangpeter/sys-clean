@@ -230,6 +230,51 @@ bool NormalizePosixSegments(
     return true;
 }
 
+std::wstring ExpandShortPathPrefix(std::wstring_view disp) {
+    if (disp.size() < 4 || disp.find(L'~') == std::wstring_view::npos) {
+        return std::wstring(disp);
+    }
+    if (!iswalpha(disp[0]) || disp[1] != L':' || disp[2] != L'\\') {
+        return std::wstring(disp);
+    }
+
+    size_t lastTilde = disp.rfind(L'~');
+    size_t prefixEnd = disp.find(L'\\', lastTilde);
+    if (prefixEnd == std::wstring_view::npos) {
+        prefixEnd = disp.size();
+    }
+
+    while (prefixEnd > 3) {
+        std::wstring_view prefixView = disp.substr(0, prefixEnd);
+        if (prefixView.find(L'~') == std::wstring_view::npos) {
+            break;
+        }
+        std::wstring longInput = ToLongPath(std::wstring(prefixView));
+        DWORD needed = GetLongPathNameW(longInput.c_str(), nullptr, 0);
+        if (needed > 0) {
+            std::wstring buf(static_cast<size_t>(needed), L'\0');
+            DWORD written = GetLongPathNameW(longInput.c_str(), buf.data(), needed);
+            if (written > 0 && written < needed) {
+                buf.resize(static_cast<size_t>(written));
+                if (StartsWithI(buf, L"\\\\?\\")) {
+                    buf = buf.substr(4);
+                }
+                if (buf.size() >= 3 && iswalpha(buf[0]) && buf[1] == L':' && buf[2] == L'\\') {
+                    buf[0] = static_cast<wchar_t>(towupper(buf[0]));
+                }
+                buf += disp.substr(prefixEnd);
+                return buf;
+            }
+        }
+        size_t prevSlash = prefixView.rfind(L'\\');
+        if (prevSlash == std::wstring_view::npos || prevSlash <= 2) {
+            break;
+        }
+        prefixEnd = prevSlash;
+    }
+    return std::wstring(disp);
+}
+
 bool TryParseWslUnc(
     std::wstring_view slashesNormalized,
     bool rejectDotDot,
@@ -456,11 +501,23 @@ NormalizedPath ParseAndNormalizePath(
         disp += parts[k];
     }
 
+    if (disp.find(L'~') != std::wstring::npos) {
+        disp = ExpandShortPathPrefix(disp);
+    }
+
+    std::wstring leaf;
+    if (disp.size() > 3) {
+        size_t lastSlash = disp.rfind(L'\\');
+        if (lastSlash != std::wstring::npos && lastSlash + 1 < disp.size()) {
+            leaf = disp.substr(lastSlash + 1);
+        }
+    }
+
     out.domain = PathDomain::Windows;
     out.isUnc = false;
     out.display = std::move(disp);
     out.key = FoldLowerInvariant(out.display);
-    out.leafName = parts.empty() ? std::wstring() : parts.back();
+    out.leafName = std::move(leaf);
     return out;
 }
 
@@ -936,10 +993,14 @@ bool WideToUtf8Strict(std::wstring_view wide, std::string& out) {
     return true;
 }
 
-std::string JsonQuoteWide(std::wstring_view w) {
+bool JsonQuoteWide(std::wstring_view w, std::string& out, std::wstring& err) {
     std::string u8;
-    WideToUtf8Strict(w, u8);
-    return "\"" + JsonEscape(u8) + "\"";
+    if (!WideToUtf8Strict(w, u8)) {
+        err = sysclean::i18n::Text(L"策略序列化 UTF-8 编码校验失败");
+        return false;
+    }
+    out = "\"" + JsonEscape(u8) + "\"";
+    return true;
 }
 
 const char* KindToJson(ProtectKind kind) {
@@ -1395,6 +1456,7 @@ bool SerializePolicyJson(const ProtectionPolicy& policy, std::string& outUtf8, s
     }
 
     std::string out;
+    std::string quoted;
     out += "{\n";
     out += "  \"version\": " + std::to_string(kPolicySchemaVersion) + ",\n";
     out += "  \"entries\": [";
@@ -1403,8 +1465,10 @@ bool SerializePolicyJson(const ProtectionPolicy& policy, std::string& outUtf8, s
         out += (i == 0) ? "\n" : ",\n";
         out += "    {\n";
         out += "      \"kind\": \"" + std::string(KindToJson(e.kind)) + "\",\n";
-        out += "      \"path\": " + JsonQuoteWide(e.path) + ",\n";
-        out += "      \"distro\": " + JsonQuoteWide(e.distro) + ",\n";
+        if (!JsonQuoteWide(e.path, quoted, err)) return false;
+        out += "      \"path\": " + quoted + ",\n";
+        if (!JsonQuoteWide(e.distro, quoted, err)) return false;
+        out += "      \"distro\": " + quoted + ",\n";
         out += "      \"enabled\": " + std::string(e.enabled ? "true" : "false") + "\n";
         out += "    }";
     }
@@ -1415,10 +1479,14 @@ bool SerializePolicyJson(const ProtectionPolicy& policy, std::string& outUtf8, s
         const auto& rule = policy.rules[i];
         out += (i == 0) ? "\n" : ",\n";
         out += "    {\n";
-        out += "      \"name\": " + JsonQuoteWide(rule.name) + ",\n";
-        out += "      \"root\": " + JsonQuoteWide(rule.root) + ",\n";
-        out += "      \"include\": " + JsonQuoteWide(rule.include) + ",\n";
-        out += "      \"exclude\": " + JsonQuoteWide(rule.exclude) + ",\n";
+        if (!JsonQuoteWide(rule.name, quoted, err)) return false;
+        out += "      \"name\": " + quoted + ",\n";
+        if (!JsonQuoteWide(rule.root, quoted, err)) return false;
+        out += "      \"root\": " + quoted + ",\n";
+        if (!JsonQuoteWide(rule.include, quoted, err)) return false;
+        out += "      \"include\": " + quoted + ",\n";
+        if (!JsonQuoteWide(rule.exclude, quoted, err)) return false;
+        out += "      \"exclude\": " + quoted + ",\n";
         out += "      \"days\": " + std::to_string(rule.days) + ",\n";
         out += "      \"minBytes\": " + std::to_string(rule.minBytes) + ",\n";
         out += "      \"recursive\": " + std::string(rule.recursive ? "true" : "false") + ",\n";
@@ -2099,9 +2167,12 @@ size_t CountTmpFilesInDir(const std::wstring& dir) {
 }
 
 bool ContainsItemPath(const std::vector<CleanItem>& items, const std::wstring& path) {
-    std::wstring targetKey = FoldLowerInvariant(TrimTrailingSlash(NormalizeSlashes(path)));
+    NormalizedPath targetNp = ParseAndNormalizePath(path, L"", false, true);
+    std::wstring targetKey = !targetNp.key.empty() ? targetNp.key : FoldLowerInvariant(TrimTrailingSlash(NormalizeSlashes(path)));
     for (const auto& it : items) {
-        if (FoldLowerInvariant(TrimTrailingSlash(NormalizeSlashes(it.path))) == targetKey) return true;
+        NormalizedPath itNp = ParseAndNormalizePath(it.path, L"", false, true);
+        std::wstring itKey = !itNp.key.empty() ? itNp.key : FoldLowerInvariant(TrimTrailingSlash(NormalizeSlashes(it.path)));
+        if (itKey == targetKey) return true;
     }
     return false;
 }

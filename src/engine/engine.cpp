@@ -56,20 +56,70 @@ std::wstring FormatElapsedZh(uint64_t seconds) {
     return std::to_wstring(seconds / 60) + sysclean::i18n::Text(L" 分 ") + std::to_wstring(seconds % 60) + sysclean::i18n::Text(L" 秒");
 }
 
+bool ResolveAllowedSystemCommand(
+    const std::wstring& cmdLine,
+    std::wstring& outExePath,
+    std::wstring& outFullCmdLine) {
+    outExePath.clear();
+    outFullCmdLine.clear();
+    std::wstring trimmed = util::Trim(cmdLine);
+    if (trimmed.empty()) return false;
+
+    std::wstring exeToken;
+    std::wstring args;
+    if (trimmed.front() == L'"') {
+        size_t closeQ = trimmed.find(L'"', 1);
+        if (closeQ == std::wstring::npos) return false;
+        exeToken = trimmed.substr(1, closeQ - 1);
+        args = util::Trim(trimmed.substr(closeQ + 1));
+    } else {
+        size_t sp = trimmed.find_first_of(L" \t");
+        if (sp == std::wstring::npos) {
+            exeToken = trimmed;
+        } else {
+            exeToken = trimmed.substr(0, sp);
+            args = util::Trim(trimmed.substr(sp + 1));
+        }
+    }
+
+    std::wstring leaf = util::ToLower(util::GetFileName(exeToken));
+    const wchar_t* allowedExe = nullptr;
+    if (leaf == L"dism.exe" && util::EqualsI(args, L"/Online /Cleanup-Image /StartComponentCleanup")) {
+        allowedExe = L"dism.exe";
+    } else if (leaf == L"powercfg.exe" && util::EqualsI(args, L"/h off")) {
+        allowedExe = L"powercfg.exe";
+    } else if (leaf == L"ping.exe" && util::StartsWithI(args, L"-n ") &&
+               args.find(L"127.0.0.1") != std::wstring::npos &&
+               args.find_first_of(L"&|;><^`$") == std::wstring::npos) {
+        allowedExe = L"ping.exe";
+    } else {
+        return false;
+    }
+
+    outExePath = util::ResolveSystemBinaryPath(allowedExe);
+    if (outExePath.empty()) return false;
+    outFullCmdLine = L"\"" + outExePath + L"\"" + (args.empty() ? L"" : (L" " + args));
+    return true;
+}
+
 bool RunHiddenCommand(
     const std::wstring& cmdLine,
     const std::atomic<bool>& cancelFlag,
     DWORD& outExitCode,
     const std::function<void(uint64_t elapsedSeconds)>& onTick = nullptr) {
     outExitCode = static_cast<DWORD>(-1);
-    std::wstring mutableCmd = cmdLine;
+    std::wstring exePath;
+    std::wstring mutableCmd;
+    if (!ResolveAllowedSystemCommand(cmdLine, exePath, mutableCmd)) {
+        return false;
+    }
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi = {};
 
-    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(exePath.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         return false;
     }
 
@@ -271,8 +321,16 @@ CleanReport Engine::Clean(
     if (options.dryRun) {
         bool notedBinReject = false;
         for (const auto& rule : targets.rules) {
+            if (cancelFlag.load(std::memory_order_relaxed)) {
+                out.cancelled = true;
+                break;
+            }
             if (rule.lockedByPrivilege) continue;
             for (const auto& item : rule.items) {
+                if (cancelFlag.load(std::memory_order_relaxed)) {
+                    out.cancelled = true;
+                    break;
+                }
                 if (!item.selected) continue;
                 if (options.useRecycleBin) {
                     switch (item.actionKind) {
@@ -300,6 +358,10 @@ CleanReport Engine::Clean(
                                 FindGuard fg(FindFirstFileExW(search.c_str(), FindExInfoBasic, &wfd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
                                 if (fg.valid()) {
                                     do {
+                                        if (cancelFlag.load(std::memory_order_relaxed)) {
+                                            out.cancelled = true;
+                                            break;
+                                        }
                                         const wchar_t* name = wfd.cFileName;
                                         if (name[0] == L'.' && (name[1] == L'\0' || (name[1] == L'.' && name[2] == L'\0'))) {
                                             continue;
@@ -526,7 +588,9 @@ CleanReport Engine::Clean(
                         } else {
                             out.itemsSkippedLocked += st.skippedLocked;
                             out.errorsCount += st.errors;
-                            if (!PathExistsRaw(item.path)) item.cleaned = true;
+                            if (st.skippedLocked == 0 && st.errors == 0 && !PathExistsRaw(item.path)) {
+                                item.cleaned = true;
+                            }
                         }
                         item.selected = false;
                     }
@@ -662,7 +726,9 @@ CleanReport Engine::Clean(
                     if (!allowRegDelete) continue;
                     HKEY root = nullptr;
                     std::wstring subKey;
-                    if (ParseRegistryPath(item.path, root, subKey)) {
+                    if (!ParseRegistryPath(item.path, root, subKey) || subKey.empty()) {
+                        ++out.errorsCount;
+                    } else {
                         LSTATUS st = RegDeleteTreeW(root, subKey.c_str());
                         if (st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND) {
                             ++out.itemsCleaned;
@@ -680,7 +746,9 @@ CleanReport Engine::Clean(
                     if (!allowRegDelete) continue;
                     HKEY root = nullptr;
                     std::wstring subKey;
-                    if (ParseRegistryPath(item.path, root, subKey)) {
+                    if (!ParseRegistryPath(item.path, root, subKey) || subKey.empty()) {
+                        ++out.errorsCount;
+                    } else {
                         HKeyGuard hKey;
                         LSTATUS st = RegOpenKeyExW(root, subKey.c_str(), 0, KEY_SET_VALUE, &hKey);
                         if (st == ERROR_SUCCESS) {
@@ -870,7 +938,7 @@ std::string Engine::ToJson(const CleanReport& report) {
 // ---------- C-ABI exports ----------
 extern "C" {
 
-char* sysclean_scan_json(const char* categoryFilterCsv) {
+SYSCLEAN_API char* sysclean_scan_json(const char* categoryFilterCsv) {
     auto parsed = sysclean::ParseCategoryCsv(categoryFilterCsv);
     if (!parsed.ok) {
         return sysclean::DuplicateUtf8CString(
@@ -880,10 +948,14 @@ char* sysclean_scan_json(const char* categoryFilterCsv) {
     sysclean::Engine engine;
     std::atomic<bool> cancel{false};
     auto report = engine.Scan(cancel, nullptr, parsed.categories);
+    if (!report.protectionError.empty()) {
+        return sysclean::DuplicateUtf8CString(
+            sysclean::BuildCliOrApiErrorJson("policy_error", sysclean::util::WideToUtf8(report.protectionError)));
+    }
     return sysclean::DuplicateUtf8CString(sysclean::Engine::ToJson(report));
 }
 
-char* sysclean_clean_json(const char* categoryFilterCsv, int flags) {
+SYSCLEAN_API char* sysclean_clean_json(const char* categoryFilterCsv, int flags) {
     auto parsed = sysclean::ParseCategoryCsv(categoryFilterCsv);
     if (!parsed.ok) {
         return sysclean::DuplicateUtf8CString(
@@ -919,7 +991,7 @@ char* sysclean_clean_json(const char* categoryFilterCsv, int flags) {
     return sysclean::DuplicateUtf8CString(sysclean::Engine::ToJson(cleanRep));
 }
 
-void sysclean_free_string(char* ptr) {
+SYSCLEAN_API void sysclean_free_string(char* ptr) {
     std::free(ptr);
 }
 

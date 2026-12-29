@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <utility>
@@ -22,6 +23,22 @@ namespace {
 
 constexpr UINT kMsgImportConfirm = WM_APP + 520;
 constexpr size_t kMaxDisplayedKeys = 200;
+
+struct ImportConfirmPacket {
+    std::mutex mu;
+    const BackupImportConfirmRequest* req = nullptr;
+    std::atomic<bool> started{false};
+    std::atomic<bool> cancelled{false};
+    std::atomic<bool> done{false};
+    std::atomic<bool> accepted{false};
+    HANDLE ev = nullptr;
+
+    explicit ImportConfirmPacket(const BackupImportConfirmRequest* r)
+        : req(r), ev(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+    ~ImportConfirmPacket() {
+        if (ev) CloseHandle(ev);
+    }
+};
 
 enum CtlId : int {
     ID_TAB_HISTORY = 1001,
@@ -548,10 +565,42 @@ public:
         }
     }
 
+    void onAsyncFailed() override {
+        SetActionsEnabled(true);
+        set(ID_STATUS, sysclean::i18n::Text(L"后台操作失败，请检查文件和可用资源。"));
+    }
+
     bool message(UINT msg, WPARAM wp, LPARAM lp, LRESULT& res) override {
         if (msg == kMsgImportConfirm) {
-            const auto* req = reinterpret_cast<const BackupImportConfirmRequest*>(lp);
-            res = ShowImportConfirmOnUiThread(req) ? 1 : 0;
+            std::shared_ptr<ImportConfirmPacket> pkt;
+            {
+                std::lock_guard<std::mutex> lk(importConfirmMu_);
+                pkt = activeImportConfirm_;
+            }
+            if (!pkt || pkt->cancelled.load()) {
+                res = 0;
+                return true;
+            }
+            std::wstring title;
+            std::wstring body;
+            UINT flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2;
+            {
+                std::lock_guard<std::mutex> lk(pkt->mu);
+                if (pkt->cancelled.load() || !pkt->req || !pkt->req->info) {
+                    pkt->accepted.store(false);
+                    pkt->done.store(true);
+                    if (pkt->ev) SetEvent(pkt->ev);
+                    res = 0;
+                    return true;
+                }
+                pkt->started.store(true);
+                BuildImportConfirmDialog(pkt->req, body, title, flags);
+            }
+            const bool accepted = sysclean::i18n::LocalizedMessageBox(hwnd, body.c_str(), title.c_str(), flags) == IDYES;
+            pkt->accepted.store(accepted);
+            pkt->done.store(true);
+            if (pkt->ev) SetEvent(pkt->ev);
+            res = accepted ? 1 : 0;
             return true;
         }
         if (msg == WM_CLOSE && busy()) {
@@ -583,6 +632,8 @@ private:
     std::wstring backupDir_;
     HistoryViewModel vm_;
     HBRUSH darkEditBg_ = nullptr;
+    std::mutex importConfirmMu_;
+    std::shared_ptr<ImportConfirmPacket> activeImportConfirm_;
 
     void SetGroupVisible(const std::initializer_list<int>& ids, bool visible) {
         int cmd = visible ? SW_SHOW : SW_HIDE;
@@ -882,8 +933,10 @@ private:
         set(ID_STATUS, sysclean::i18n::Text(L"已打开备份目录"));
     }
 
-    bool ShowImportConfirmOnUiThread(const BackupImportConfirmRequest* req) {
-        if (!req || !req->info) return false;
+    static void BuildImportConfirmDialog(const BackupImportConfirmRequest* req,
+                                         std::wstring& outBody,
+                                         std::wstring& outTitle,
+                                         UINT& outFlags) {
         const auto& b = *req->info;
         if (req->requiresUnknownOriginConfirm) {
             std::wstring msg = sysclean::i18n::Text(L"【二次安全确认 — 未知来源备份】\n\n");
@@ -892,8 +945,10 @@ private:
             if (!req->warning.empty()) msg += req->warning + L"\n\n";
             msg += sysclean::i18n::Text(L"此文件的 SHA-256 摘要未出现在 SysClean 操作历史中，无法确认来源可靠性。\n");
             msg += sysclean::i18n::Text(L"仍要继续导入（并先创建新的回滚备份）吗？");
-            return sysclean::i18n::LocalizedMessageBox(hwnd, msg.c_str(), sysclean::i18n::Text(L"SysClean — 未知来源备份二次确认"),
-                               MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+            outBody = std::move(msg);
+            outTitle = sysclean::i18n::Text(L"SysClean — 未知来源备份二次确认");
+            outFlags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2;
+            return;
         }
         std::wstring msg = sysclean::i18n::Text(L"【确认安全导入注册表备份】\n\n");
         msg += sysclean::i18n::Text(L"文件: ") + b.fileName + L"\n";
@@ -902,8 +957,9 @@ private:
         if (!req->summary.empty()) msg += req->summary + L"\n\n";
         if (!req->warning.empty()) msg += sysclean::i18n::Text(L"警告: ") + req->warning + L"\n\n";
         msg += sysclean::i18n::Text(L"导入前 SysClean 会强制生成当前注册表状态的回滚备份。\n是否继续？");
-        return sysclean::i18n::LocalizedMessageBox(hwnd, msg.c_str(), sysclean::i18n::Text(L"SysClean — 确认导入备份"),
-                           MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+        outBody = std::move(msg);
+        outTitle = sysclean::i18n::Text(L"SysClean — 确认导入备份");
+        outFlags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2;
     }
 
     void ImportSelectedBackupAction() {
@@ -924,8 +980,45 @@ private:
         set(ID_STATUS, sysclean::i18n::Text(L"正在校验并等待确认导入: ") + name);
         auto resOut = std::make_shared<BackupImportResult>();
         auto uiConfirm = [this](const BackupImportConfirmRequest& req) -> bool {
-            if (cancel.load() || !IsWindow(hwnd)) return false;
-            return SendMessageW(hwnd, kMsgImportConfirm, 0, reinterpret_cast<LPARAM>(&req)) == 1;
+            auto pkt = std::make_shared<ImportConfirmPacket>(&req);
+            {
+                std::lock_guard<std::mutex> lk(importConfirmMu_);
+                activeImportConfirm_ = pkt;
+            }
+            struct PacketGuard {
+                std::mutex& mu;
+                std::shared_ptr<ImportConfirmPacket>& active;
+                std::shared_ptr<ImportConfirmPacket> pkt;
+                ~PacketGuard() {
+                    {
+                        std::lock_guard<std::mutex> pktLk(pkt->mu);
+                        pkt->cancelled.store(true);
+                        pkt->req = nullptr;
+                    }
+                    std::lock_guard<std::mutex> lk(mu);
+                    if (active == pkt) active.reset();
+                }
+            } guard{importConfirmMu_, activeImportConfirm_, pkt};
+
+            while (!cancel.load() && !isClosing() && IsWindow(hwnd)) {
+                if (pkt->done.load()) return pkt->accepted.load();
+                if (pkt->started.load()) {
+                    if (pkt->ev) WaitForSingleObject(pkt->ev, 200);
+                    else Sleep(50);
+                    continue;
+                }
+                DWORD_PTR res = 0;
+                LRESULT sent = SendMessageTimeoutW(
+                    hwnd, kMsgImportConfirm, 0, reinterpret_cast<LPARAM>(&req),
+                    SMTO_ABORTIFHUNG | SMTO_NORMAL, 200, &res);
+                if (sent != 0) {
+                    return pkt->done.load() ? pkt->accepted.load() : (res == 1);
+                }
+                if (GetLastError() != ERROR_TIMEOUT) {
+                    return false;
+                }
+            }
+            return false;
         };
         async([path, resOut, uiConfirm] {
             BackupManager mgr;
@@ -1000,6 +1093,13 @@ void ShowHistory(HWND parent, bool dark, bool smoke) {
 }
 
 bool TestHistoryUI(std::string& error) {
+    struct LangGuard {
+        sysclean::i18n::Language prev;
+        LangGuard() : prev(sysclean::i18n::CurrentLanguage()) {
+            sysclean::i18n::SetForTest(sysclean::i18n::Language::Chinese);
+        }
+        ~LangGuard() { sysclean::i18n::SetForTest(prev); }
+    } langGuard;
     auto fail = [&](const char* msg) { error = msg; return false; };
 
     const uint64_t now = 1700000000ULL;

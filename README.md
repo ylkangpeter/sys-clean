@@ -1,4 +1,4 @@
-# SysClean v2.2 — Windows + WSL 原生深度系统维护套件
+# SysClean v2.3 — Windows + WSL 原生深度系统维护套件
 
 基于 **C++20 + Win32 + COM + MSI + CNG + VirtDisk + WMI + Direct2D + DirectWrite + DWM** 构建的纯原生、零第三方运行时依赖单文件维护工具。
 
@@ -86,11 +86,14 @@ SysClean.exe --startup [--json]
 SysClean.exe --security-audit [--json]
 SysClean.exe --wsl-info [--json]
 SysClean.exe --self-test
+SysClean.exe --self-test-integration
 SysClean.exe --self-test-i18n
 SysClean.exe --self-test-metadata
 SysClean.exe --smoke-ui
 SysClean.exe --help
 ```
+
+`--self-test` 使用临时测试数据。可选的 `--self-test-integration` 会执行只读安全审计，读取本机 MSI、已安装应用和 WSL 发行版信息，并探测运行中发行版的服务和清理候选项。默认 CI 不执行这些本机探测。
 
 > `--duplicates` 需要显式指定本地固定磁盘上的绝对目录。默认仅元数据；增加 `--verify-content` 明确表示同意对符合保护条件的候选文件读取字节并校验，不执行清理。未完整覆盖返回退出码 1，JSON 仍包含结果和覆盖统计；参数错误返回 2。
 

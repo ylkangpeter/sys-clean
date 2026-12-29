@@ -171,8 +171,8 @@ void MainWindow::DrawSecurityInspector(float w, float h) {
                 return sysclean::i18n::Text(!known?L"查询不完整／未知":observed?L"检测到":L"未检测到");
             };
             DrawTextLine(sysclean::i18n::Text(L"组织管理来源与观察结果"),D2D1::RectF(x,y+8,right,y+32),fmtBodyBold_,palette_.textPrimary);
-            line(34,std::wstring(L"AD domain: ")+state(g.domainQueryKnown,g.isDomainJoined));
-            line(54,std::wstring(L"Microsoft Entra ID / Azure AD: ")+state(g.cloudJoinQueryKnown,g.isCloudDeviceJoined));
+            line(34,std::wstring(sysclean::i18n::Text(L"AD 域: "))+state(g.domainQueryKnown,g.isDomainJoined));
+            line(54,std::wstring(sysclean::i18n::Text(L"Microsoft Entra ID / Azure AD: "))+state(g.cloudJoinQueryKnown,g.isCloudDeviceJoined));
             line(74,std::wstring(sysclean::i18n::Text(L"工作账户注册: "))+state(g.cloudJoinQueryKnown,g.hasWorkAccount));
             line(94,std::wstring(sysclean::i18n::Text(L"MDM 注册表证据: "))+state(g.mdmQueryKnown,g.isMdmEnrolled));
             line(114,sysclean::i18n::Text(L"可能管理：应用部署、浏览器/系统策略、网络、证书与安全配置；这不是实际限制清单。"));
@@ -208,9 +208,8 @@ void MainWindow::DrawSecurityInspector(float w, float h) {
 
             if (f.canRemediate && !securityReport_.governance.PolicyMutationBlocked()) {
                 D2D1_RECT_F rb = D2D1::RectF(row.right - 102, row.top + 16, row.right - 14, row.bottom - 16);
-                int ri = static_cast<int>(hits_.size());
-                hits_.push_back({rb, HitKind::SecurityRemediate, static_cast<int>(i), -1});
-                DrawButton(rb, sysclean::i18n::Text(L"备份并解除"), false, false, hoveredHit_ == ri, fmtBadge_);
+                int ri = PushClippedHit(rb, view, HitKind::SecurityRemediate, static_cast<int>(i), -1);
+                DrawButton(rb, sysclean::i18n::Text(L"备份并解除"), false, false, ri >= 0 && hoveredHit_ == ri, fmtBadge_);
             }
         }
         y += 82.0f;

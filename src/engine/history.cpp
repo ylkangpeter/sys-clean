@@ -846,13 +846,31 @@ bool ParseHistoryRecordJsonLine(std::string_view line, HistoryRecord& out) {
 
 // ---------- Safe CSV helper ----------
 
+bool ValidateExistingDirNoReparse(const std::wstring& dir, std::wstring& outError) {
+    if (dir.empty()) {
+        outError = sysclean::i18n::Text(L"目录路径不能为空");
+        return false;
+    }
+    DWORD dirAttrs = GetFileAttributesW(ToLongPath(dir).c_str());
+    if (dirAttrs == INVALID_FILE_ATTRIBUTES) {
+        outError = sysclean::i18n::Text(L"目录不存在或无法访问: ") + dir;
+        return false;
+    }
+    if (IsReparsePoint(dirAttrs) || (dirAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        outError = sysclean::i18n::Text(L"拒绝使用重解析点或非目录路径: ") + dir;
+        return false;
+    }
+    return true;
+}
+
 std::string EscapeCsvCell(std::wstring_view wideVal) {
     std::string utf8 = WideToUtf8(wideVal);
+    for (char& c : utf8) {
+        if (c == '\r' || c == '\n') c = ' ';
+    }
     bool danger = false;
     if (!utf8.empty()) {
-        char first = utf8[0];
-        if (first == '=' || first == '+' || first == '-' || first == '@' ||
-            first == '\t' || first == '\r' || first == '\n') {
+        if (utf8[0] == '\t') {
             danger = true;
         } else {
             for (char c : utf8) {
@@ -873,8 +891,6 @@ std::string EscapeCsvCell(std::wstring_view wideVal) {
         if (c == '"') {
             out.push_back('"');
             out.push_back('"');
-        } else if (c == '\r' || c == '\n') {
-            out.push_back(' ');
         } else {
             out.push_back(c);
         }
@@ -1035,7 +1051,8 @@ bool ParseHexByteList(std::wstring_view rhs, std::vector<BYTE>& outBytes, std::w
     return true;
 }
 
-bool ValidateHexTypeAndSize(DWORD type, size_t byteCount, std::wstring& outError) {
+bool ValidateHexTypeAndSize(DWORD type, const std::vector<BYTE>& bytes, std::wstring& outError) {
+    const size_t byteCount = bytes.size();
     switch (type) {
         case REG_NONE:
         case REG_BINARY:
@@ -1056,13 +1073,36 @@ bool ValidateHexTypeAndSize(DWORD type, size_t byteCount, std::wstring& outError
                 return false;
             }
             return true;
+        case REG_LINK:
+            outError = sysclean::i18n::Text(L"拒绝导入 REG_LINK 注册表链接值");
+            return false;
         case REG_SZ:
         case REG_EXPAND_SZ:
-        case REG_LINK:
-        case REG_MULTI_SZ:
-            if (byteCount % sizeof(wchar_t) != 0) {
-                outError = sysclean::i18n::Text(L"字符串类注册表值字节长度必须为偶数");
+            if (byteCount < sizeof(wchar_t) || (byteCount % sizeof(wchar_t)) != 0) {
+                outError = sysclean::i18n::Text(L"字符串类注册表值必须为非空且偶数长度的 UTF-16LE 数据");
                 return false;
+            }
+            if (bytes[byteCount - 2] != 0 || bytes[byteCount - 1] != 0) {
+                outError = sysclean::i18n::Text(L"字符串类注册表值缺少 UTF-16LE 结尾空字符");
+                return false;
+            }
+            return true;
+        case REG_MULTI_SZ:
+            if (byteCount < sizeof(wchar_t) || (byteCount % sizeof(wchar_t)) != 0) {
+                outError = sysclean::i18n::Text(L"REG_MULTI_SZ 值必须为非空且偶数长度的 UTF-16LE 数据");
+                return false;
+            }
+            if (byteCount == sizeof(wchar_t)) {
+                if (bytes[0] != 0 || bytes[1] != 0) {
+                    outError = sysclean::i18n::Text(L"空 REG_MULTI_SZ 值必须为单个 UTF-16LE 空字符");
+                    return false;
+                }
+            } else {
+                if (bytes[byteCount - 4] != 0 || bytes[byteCount - 3] != 0 ||
+                    bytes[byteCount - 2] != 0 || bytes[byteCount - 1] != 0) {
+                    outError = sysclean::i18n::Text(L"REG_MULTI_SZ 值缺少双 UTF-16LE 结尾空字符");
+                    return false;
+                }
             }
             return true;
         default:
@@ -1121,7 +1161,7 @@ bool FormatRegValueLine(
             if (!sv.empty() && sv.back() == L'\0') sv.remove_suffix(1);
             bool needsHex = false;
             for (wchar_t c : sv) {
-                if (c == L'\0' || c == L'\r' || c == L'\n') {
+                if (c < 0x20 && c != L'\t') {
                     needsHex = true;
                     break;
                 }
@@ -1444,7 +1484,7 @@ bool ParseRegBytes(
 
             std::wstring hexErr;
             if (!ParseHexByteList(combined, parsedVal.data, hexErr) ||
-                !ValidateHexTypeAndSize(regType, parsedVal.data.size(), hexErr)) {
+                !ValidateHexTypeAndSize(regType, parsedVal.data, hexErr)) {
                 outInfo.parseError = L"第 " + std::to_wstring(idx + 1) + L" 行十六进制值无效: " + hexErr;
                 return false;
             }
@@ -1539,6 +1579,7 @@ bool CaptureRollbackSnapshot(
 
     std::unordered_set<std::wstring> seenAbsentKeys;
     std::unordered_set<std::wstring> seenValues;
+    size_t existingSections = 0;
 
     for (const auto& sec : doc.sections) {
         std::wstring fullKey = sec.hiveName + L"\\" + sec.subKey;
@@ -1558,6 +1599,7 @@ bool CaptureRollbackSnapshot(
             return false;
         }
 
+        ++existingSections;
         text += L"[" + fullKey + L"]\r\n";
         for (const auto& val : sec.values) {
             std::wstring valKey = keyLower + L"|" + ToLower(val.name);
@@ -1599,6 +1641,11 @@ bool CaptureRollbackSnapshot(
             text += line;
         }
         text += L"\r\n";
+    }
+
+    if (existingSections == 0) {
+        outNotes.push_back(sysclean::i18n::Text(L"导入前所有目标键均不存在，未生成 .reg 回滚文件"));
+        return true;
     }
 
     return WriteUniqueUtf16RegFile(backupDir, L"reg_rollback", text, outRollbackPath, outError);
@@ -1706,7 +1753,17 @@ bool OperationHistory::Append(const HistoryRecord& record, std::wstring& outErro
     clean.target = SanitizeText(clean.target, 512);
     clean.status = SanitizeText(clean.status, 64);
     clean.detail = SanitizeText(clean.detail, 1024);
-    clean.backupFile = SanitizeText(clean.backupFile, 512);
+    // Preserve full backup path verbatim (only strip control chars) so digest trust matching never breaks.
+    {
+        std::wstring cleanBackup;
+        cleanBackup.reserve(clean.backupFile.size());
+        for (wchar_t c : clean.backupFile) {
+            if (c >= 0x20 && c != 0x7F) {
+                cleanBackup.push_back(c);
+            }
+        }
+        clean.backupFile = Trim(cleanBackup);
+    }
     clean.backupSha256 = ToLowerTrim(clean.backupSha256);
 
     if (clean.action.empty()) {
@@ -2074,6 +2131,11 @@ bool OperationHistory::PruneExpired(
     if (!PathExistsRaw(historyDir_)) {
         return true;
     }
+    DWORD dirAttrs = GetFileAttributesW(ToLongPath(historyDir_).c_str());
+    if (dirAttrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(dirAttrs) || !(dirAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        outError = sysclean::i18n::Text(L"历史记录目录无效或为重解析点: ") + historyDir_;
+        return false;
+    }
 
     MutexLockGuard lock(MakeHistoryLockName(historyDir_));
     if (!lock.locked) {
@@ -2240,6 +2302,9 @@ bool BackupManager::InspectFile(const std::wstring& filePath, BackupFileInfo& ou
     outInfo = {};
     outError.clear();
 
+    if (!ValidateExistingDirNoReparse(backupDir_, outError)) {
+        return false;
+    }
     std::wstring resolved;
     if (!IsPathStrictlyInsideDir(backupDir_, filePath, resolved, outError)) {
         return false;
@@ -2327,6 +2392,9 @@ BackupImportResult BackupManager::ImportBackup(
         return res;
     }
 
+    if (!ValidateExistingDirNoReparse(backupDir_, res.error)) {
+        return res;
+    }
     std::wstring resolved;
     if (!IsPathStrictlyInsideDir(backupDir_, filePath, resolved, res.error)) {
         return res;
@@ -2425,6 +2493,12 @@ BackupImportResult BackupManager::ImportBackup(
         ++res.keysProcessed;
 
         for (const auto& val : sec.values) {
+            if (val.type == REG_LINK) {
+                ++res.valuesSkipped;
+                std::wstring disp = val.name.empty() ? L"@" : val.name;
+                res.notes.push_back(std::wstring(sysclean::i18n::Text(L"拒绝导入 REG_LINK 注册表链接值")) + L": " + fullKey + L"\\" + disp);
+                continue;
+            }
             static const BYTE kEmptyByte[1] = {0};
             const BYTE* ptr = val.data.empty() ? kEmptyByte : val.data.data();
             LSTATUS vst = RegSetValueExW(
@@ -2446,7 +2520,11 @@ BackupImportResult BackupManager::ImportBackup(
 
     res.succeeded = (res.valuesSkipped == 0);
     if (!res.succeeded) {
-        res.error = sysclean::i18n::Text(L"部分注册表值写入失败，可使用回滚文件恢复: ") + res.rollbackBackupFile;
+        if (!res.rollbackBackupFile.empty()) {
+            res.error = sysclean::i18n::Text(L"部分注册表值写入失败，可使用回滚文件恢复: ") + res.rollbackBackupFile;
+        } else {
+            res.error = sysclean::i18n::Text(L"部分注册表值写入失败（导入前所有目标键均不存在，未生成 .reg 回滚文件）");
+        }
     }
 
     // Record rollback & import result in configured historyDir_ (stays isolated in tests).
@@ -2458,8 +2536,10 @@ BackupImportResult BackupManager::ImportBackup(
         rec.status = res.succeeded ? L"成功" : L"部分完成";
         rec.itemCount = res.valuesApplied;
         rec.detail = L"导入 " + std::to_wstring(res.keysProcessed) + L" 个键 / " +
-                     std::to_wstring(res.valuesApplied) + L" 个值，回滚快照: " +
-                     GetFileName(res.rollbackBackupFile);
+                     std::to_wstring(res.valuesApplied) + L" 个值" +
+                     (res.rollbackBackupFile.empty()
+                          ? std::wstring(L"，导入前目标键均不存在")
+                          : (L"，回滚快照: " + GetFileName(res.rollbackBackupFile)));
         rec.backupFile = res.rollbackBackupFile;
         std::wstring histErr;
         history.Append(rec, histErr);
@@ -2470,6 +2550,9 @@ BackupImportResult BackupManager::ImportBackup(
 
 bool BackupManager::DeleteBackup(const std::wstring& filePath, std::wstring& outError) const {
     outError.clear();
+    if (!ValidateExistingDirNoReparse(backupDir_, outError)) {
+        return false;
+    }
     std::wstring resolved;
     if (!IsPathStrictlyInsideDir(backupDir_, filePath, resolved, outError)) {
         return false;

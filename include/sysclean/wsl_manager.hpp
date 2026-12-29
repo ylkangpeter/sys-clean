@@ -108,6 +108,7 @@ struct WslCleanItem {
 };
 
 struct WslInfoReport {
+    std::wstring scannedDistro;
     std::vector<WslDistroInfo> distros;
     WslGlobalConfig globalConfig;
     WslDistroConf distroConf;
@@ -149,7 +150,8 @@ bool SetWslServiceEnabled(
     const std::wstring& distroName,
     const WslServiceInfo& svc,
     bool enable,
-    std::wstring& outError);
+    std::wstring& outError,
+    const std::atomic<bool>* cancelFlag = nullptr);
 
 std::vector<WslCleanItem> ScanWslGarbage(
     const std::wstring& distroName,

@@ -54,9 +54,11 @@ void DetectDeadProgramDir(
     std::wstring name = GetFileName(dirPath);
     if (IsProtectedDirectoryName(name)) return;
     if (installed.IsActiveServiceFolder(name)) return;
+    if (installed.MatchesInstalledAppOrVendor(name)) return;
 
     DWORD attrs = GetFileAttributesW(ToLongPath(dirPath).c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(attrs) || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+    if (attrs == INVALID_FILE_ATTRIBUTES || IsReparsePoint(attrs) || IsCloudPlaceholder(attrs) ||
+        !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
         return;
     }
 
@@ -66,8 +68,7 @@ void DetectDeadProgramDir(
     // If directory has files, ensure newest modification is older than threshold
     uint64_t now = NowUnixSeconds();
     if (st.fileCount > 0) {
-        if (st.newestWriteUnix > 0 && now > st.newestWriteUnix &&
-            static_cast<int64_t>(now - st.newestWriteUnix) < minAgeSeconds) {
+        if (!util::IsOlderThanMinAge(st.newestWriteUnix, now, minAgeSeconds)) {
             return;
         }
     } else {
@@ -109,11 +110,13 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
         rule.name = sysclean::i18n::Text(L"Program Files 卸载空壳残留目录");
         rule.description = sysclean::i18n::Text(L"扫描无任何 .exe/.dll/.sys/.msi 组件且超过 7 天未活动的程序安装目录");
         rule.risk = RiskLevel::Moderate;
+        rule.requiresAdmin = true;
 
         std::unordered_set<std::wstring> seenRoots;
-        std::vector<std::wstring> roots = {
-            pf64, pf86, JoinPath(localApp, L"Programs")
-        };
+        std::vector<std::wstring> roots;
+        if (!pf64.empty()) roots.push_back(pf64);
+        if (!pf86.empty()) roots.push_back(pf86);
+        if (!localApp.empty()) roots.push_back(JoinPath(localApp, L"Programs"));
         for (const auto& root : roots) {
             if (root.empty() || !IsDirectoryRaw(root)) continue;
             if (!seenRoots.insert(CanonicalKey(root)).second) continue;
@@ -128,12 +131,12 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                 const wchar_t* name = wfd.cFileName;
                 if (name[0] == L'.' && (name[1] == L'\0' || (name[1] == L'.' && name[2] == L'\0'))) continue;
                 if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-                if (IsReparsePoint(wfd.dwFileAttributes)) continue;
+                if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) continue;
                 if (wfd.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) continue;
                 DetectDeadProgramDir(JoinPath(root, name), 7LL * 86400, ctx.installed, ctx.cancelFlag, rule.items);
             } while (FindNextFileW(fg, &wfd));
         }
-        FinalizeRule(ctx, std::move(rule), true, out);
+        FinalizeRule(ctx, std::move(rule), false, out);
     }
 
     if (ctx.cancelFlag.load()) return;
@@ -176,7 +179,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                 const wchar_t* name = wfd.cFileName;
                 if (name[0] == L'.' && (name[1] == L'\0' || (name[1] == L'.' && name[2] == L'\0'))) continue;
                 if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-                if (IsReparsePoint(wfd.dwFileAttributes) || (wfd.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM)) continue;
+                if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes) || (wfd.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM)) continue;
 
                 std::wstring folderName(name);
                 if (IsProtectedDirectoryName(folderName)) continue;
@@ -188,7 +191,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                 if (st.hasStrongExecutable || st.hitLimit) continue;
 
                 uint64_t newest = st.newestWriteUnix > 0 ? st.newestWriteUnix : FileTimeToUnixSeconds(wfd.ftLastWriteTime);
-                if (newest > 0 && now > newest && static_cast<int64_t>(now - newest) < kMinInactiveSec) {
+                if (!util::IsOlderThanMinAge(newest, now, kMinInactiveSec)) {
                     continue;
                 }
                 int64_t days = (newest > 0 && now > newest) ? static_cast<int64_t>((now - newest) / 86400) : 30;
@@ -217,40 +220,57 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
         rule.name = sysclean::i18n::Text(L"InstallShield 与安装包解压残留");
         rule.description = sysclean::i18n::Text(L"清理已卸载程序的 InstallShield GUID 目录、SquirrelTemp 及过期解压包");
         rule.risk = RiskLevel::Moderate;
+        rule.requiresAdmin = true;
+
+        const uint64_t now = NowUnixSeconds();
+        constexpr int64_t kMinInstallAgeSec = 14LL * 86400;
 
         // InstallShield {GUID} folders
-        std::wstring isDir = JoinPath(pf86, L"InstallShield Installation Information");
-        if (IsDirectoryRaw(isDir)) {
-            std::wstring search = JoinPath(isDir, L"*");
-            WIN32_FIND_DATAW wfd = {};
-            FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
-            if (fg.valid()) {
-                do {
-                    if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-                    std::wstring name = wfd.cFileName;
-                    if (!IsGuidDirName(name)) continue;
-                    if (ctx.installed.IsRegisteredProductGuid(name)) continue;
-                    if (AgeSeconds(wfd.ftLastWriteTime) < 14LL * 86400) continue;
+        if (!pf86.empty()) {
+            std::wstring isDir = JoinPath(pf86, L"InstallShield Installation Information");
+            DWORD isAttrs = GetFileAttributesW(ToLongPath(isDir).c_str());
+            if (isAttrs != INVALID_FILE_ATTRIBUTES && (isAttrs & FILE_ATTRIBUTE_DIRECTORY) &&
+                !IsReparsePoint(isAttrs) && !IsCloudPlaceholder(isAttrs)) {
+                std::wstring search = JoinPath(isDir, L"*");
+                WIN32_FIND_DATAW wfd = {};
+                FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
+                if (fg.valid()) {
+                    do {
+                        if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                        if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) continue;
+                        std::wstring name = wfd.cFileName;
+                        if (!IsGuidDirName(name)) continue;
+                        if (ctx.installed.IsRegisteredProductGuid(name)) continue;
 
-                    std::wstring full = JoinPath(isDir, name);
-                    TreeStats st = MeasureDirectoryTree(full, ctx.cancelFlag, 5, 2000);
-                    CleanItem item;
-                    item.path = full;
-                    item.sizeBytes = st.totalBytes;
-                    item.lastModifiedUnix = st.newestWriteUnix;
-                    item.actionKind = ItemActionKind::DeleteDirectoryTree;
-                    item.detail = sysclean::i18n::Text(L"未在卸载列表中注册的孤立 InstallShield 安装缓存");
-                    rule.items.push_back(std::move(item));
-                } while (FindNextFileW(fg, &wfd));
+                        std::wstring full = JoinPath(isDir, name);
+                        TreeStats st = MeasureDirectoryTree(full, ctx.cancelFlag, 5, 2000);
+                        uint64_t newest = st.newestWriteUnix > 0 ? st.newestWriteUnix : FileTimeToUnixSeconds(wfd.ftLastWriteTime);
+                        if (!util::IsOlderThanMinAge(newest, now, kMinInstallAgeSec)) continue;
+
+                        CleanItem item;
+                        item.path = full;
+                        item.sizeBytes = st.totalBytes;
+                        item.lastModifiedUnix = newest;
+                        item.actionKind = ItemActionKind::DeleteDirectoryTree;
+                        item.detail = sysclean::i18n::Text(L"未在卸载列表中注册的孤立 InstallShield 安装缓存");
+                        rule.items.push_back(std::move(item));
+                    } while (FindNextFileW(fg, &wfd));
+                }
             }
         }
 
         // SquirrelTemp / Downloaded Installations / Config.Msi
-        for (const auto& candidate : {
-                 JoinPath(localApp, L"SquirrelTemp"),
-                 JoinPath(localApp, L"Downloaded Installations")
-             }) {
-            if (!IsDirectoryRaw(candidate)) continue;
+        std::vector<std::wstring> installTemps;
+        if (!localApp.empty()) {
+            installTemps.push_back(JoinPath(localApp, L"SquirrelTemp"));
+            installTemps.push_back(JoinPath(localApp, L"Downloaded Installations"));
+        }
+        for (const auto& candidate : installTemps) {
+            DWORD candAttrs = GetFileAttributesW(ToLongPath(candidate).c_str());
+            if (candAttrs == INVALID_FILE_ATTRIBUTES || !(candAttrs & FILE_ATTRIBUTE_DIRECTORY) ||
+                IsReparsePoint(candAttrs) || IsCloudPlaceholder(candAttrs)) {
+                continue;
+            }
             std::wstring search = JoinPath(candidate, L"*");
             WIN32_FIND_DATAW wfd = {};
             FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
@@ -258,18 +278,21 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
             do {
                 const wchar_t* name = wfd.cFileName;
                 if (name[0] == L'.' && (name[1] == L'\0' || (name[1] == L'.' && name[2] == L'\0'))) continue;
-                if (AgeSeconds(wfd.ftLastWriteTime) < 14LL * 86400) continue;
+                if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) continue;
                 std::wstring full = JoinPath(candidate, name);
                 if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                     TreeStats st = MeasureDirectoryTree(full, ctx.cancelFlag, 5, 3000);
+                    uint64_t newest = st.newestWriteUnix > 0 ? st.newestWriteUnix : FileTimeToUnixSeconds(wfd.ftLastWriteTime);
+                    if (!util::IsOlderThanMinAge(newest, now, kMinInstallAgeSec)) continue;
                     CleanItem item;
                     item.path = full;
                     item.sizeBytes = st.totalBytes;
-                    item.lastModifiedUnix = st.newestWriteUnix;
+                    item.lastModifiedUnix = newest;
                     item.actionKind = ItemActionKind::DeleteDirectoryTree;
                     item.detail = sysclean::i18n::Text(L"超过 14 天的软件更新/安装解压残留");
                     rule.items.push_back(std::move(item));
                 } else {
+                    if (AgeSeconds(wfd.ftLastWriteTime) < kMinInstallAgeSec) continue;
                     CleanItem item;
                     item.path = full;
                     item.sizeBytes = CombineFileSize(wfd.nFileSizeHigh, wfd.nFileSizeLow);
@@ -281,19 +304,21 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
             } while (FindNextFileW(fg, &wfd));
         }
 
-        std::wstring cfgMsi = JoinPath(sysRoot, L"Config.Msi");
-        if (IsDirectoryRaw(cfgMsi)) {
-            TreeStats st = MeasureDirectoryTree(cfgMsi, ctx.cancelFlag, 3, 2000);
-            uint64_t now = NowUnixSeconds();
-            if (st.totalBytes > 0 && st.newestWriteUnix > 0 && now > st.newestWriteUnix &&
-                (now - st.newestWriteUnix) >= 7ULL * 86400) {
-                CleanItem item;
-                item.path = cfgMsi;
-                item.sizeBytes = st.totalBytes;
-                item.lastModifiedUnix = st.newestWriteUnix;
-                item.actionKind = ItemActionKind::ClearDirectoryContents;
-                item.detail = sysclean::i18n::Text(L"Windows Installer 回滚临时目录（超过 7 天）");
-                rule.items.push_back(std::move(item));
+        if (!sysRoot.empty()) {
+            std::wstring cfgMsi = JoinPath(sysRoot, L"Config.Msi");
+            DWORD cfgAttrs = GetFileAttributesW(ToLongPath(cfgMsi).c_str());
+            if (cfgAttrs != INVALID_FILE_ATTRIBUTES && (cfgAttrs & FILE_ATTRIBUTE_DIRECTORY) &&
+                !IsReparsePoint(cfgAttrs) && !IsCloudPlaceholder(cfgAttrs)) {
+                TreeStats st = MeasureDirectoryTree(cfgMsi, ctx.cancelFlag, 3, 2000);
+                if (st.totalBytes > 0 && util::IsOlderThanMinAge(st.newestWriteUnix, now, 7LL * 86400)) {
+                    CleanItem item;
+                    item.path = cfgMsi;
+                    item.sizeBytes = st.totalBytes;
+                    item.lastModifiedUnix = st.newestWriteUnix;
+                    item.actionKind = ItemActionKind::ClearDirectoryContents;
+                    item.detail = sysclean::i18n::Text(L"Windows Installer 回滚临时目录（超过 7 天）");
+                    rule.items.push_back(std::move(item));
+                }
             }
         }
         FinalizeRule(ctx, std::move(rule), true, out);

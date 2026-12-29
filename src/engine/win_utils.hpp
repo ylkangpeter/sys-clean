@@ -53,6 +53,9 @@ std::wstring ExpandEnv(const std::wstring& s);
 std::wstring GetEnvVar(const wchar_t* name);
 std::wstring GetWindowsDir();
 std::wstring GetSystemDriveRoot();
+std::wstring ResolveSystemBinaryPath(const wchar_t* relativePath);
+bool IsSafeWslDistroName(std::wstring_view distro);
+bool IsOlderThanMinAge(uint64_t newestUnix, uint64_t nowUnix, int64_t minAgeSeconds);
 
 std::wstring FormatBytes(uint64_t bytes);
 std::wstring FormatCount(size_t count);

@@ -14,13 +14,22 @@ using namespace util;
 
 namespace {
 
+bool IsSafeDir(const std::wstring& path) {
+    if (path.empty()) return false;
+    DWORD attrs = GetFileAttributesW(ToLongPath(path).c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+           !IsReparsePoint(attrs) &&
+           !IsCloudPlaceholder(attrs);
+}
+
 void AddCacheDirItem(
     const std::wstring& dirPath,
     const std::wstring& detail,
     const std::atomic<bool>& cancelFlag,
     std::unordered_set<std::wstring>& seen,
     std::vector<CleanItem>& outItems) {
-    if (dirPath.empty() || !IsDirectoryRaw(dirPath)) return;
+    if (!IsSafeDir(dirPath)) return;
     std::wstring key = CanonicalKey(dirPath);
     if (!seen.insert(key).second) return;
 
@@ -54,7 +63,7 @@ void ScanChromiumUserData(
     const std::atomic<bool>& cancelFlag,
     std::unordered_set<std::wstring>& seen,
     std::vector<CleanItem>& outItems) {
-    if (userDataDir.empty() || !IsDirectoryRaw(userDataDir)) return;
+    if (!IsSafeDir(userDataDir)) return;
 
     // Top-level pure caches
     for (const auto& sub : {L"ShaderCache", L"GrShaderCache", L"Crashpad\\reports"}) {
@@ -80,6 +89,7 @@ void ScanChromiumUserData(
     do {
         if (cancelFlag.load(std::memory_order_relaxed)) break;
         if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) continue;
         std::wstring name = wfd.cFileName;
         if (!EqualsI(name, L"Default") && !StartsWithI(name, L"Profile ")) continue;
         std::wstring profDir = JoinPath(userDataDir, name);
@@ -106,9 +116,11 @@ void ScanAppCaches(ScanContext& ctx, std::vector<RuleResult>& out) {
         rule.risk = RiskLevel::Safe;
 
         std::unordered_set<std::wstring> seen;
-        ScanChromiumUserData(JoinPath(localApp, L"Microsoft\\Edge\\User Data"), L"Edge", ctx.cancelFlag, seen, rule.items);
-        ScanChromiumUserData(JoinPath(localApp, L"Google\\Chrome\\User Data"), L"Chrome", ctx.cancelFlag, seen, rule.items);
-        ScanChromiumUserData(JoinPath(localApp, L"BraveSoftware\\Brave-Browser\\User Data"), L"Brave", ctx.cancelFlag, seen, rule.items);
+        if (!localApp.empty()) {
+            ScanChromiumUserData(JoinPath(localApp, L"Microsoft\\Edge\\User Data"), L"Edge", ctx.cancelFlag, seen, rule.items);
+            ScanChromiumUserData(JoinPath(localApp, L"Google\\Chrome\\User Data"), L"Chrome", ctx.cancelFlag, seen, rule.items);
+            ScanChromiumUserData(JoinPath(localApp, L"BraveSoftware\\Brave-Browser\\User Data"), L"Brave", ctx.cancelFlag, seen, rule.items);
+        }
         FinalizeRule(ctx, std::move(rule), true, out);
     }
 
@@ -125,21 +137,24 @@ void ScanAppCaches(ScanContext& ctx, std::vector<RuleResult>& out) {
         rule.risk = RiskLevel::Safe;
 
         std::unordered_set<std::wstring> seen;
-        std::wstring profilesDir = JoinPath(localApp, L"Mozilla\\Firefox\\Profiles");
-        if (IsDirectoryRaw(profilesDir)) {
-            std::wstring search = JoinPath(profilesDir, L"*");
-            WIN32_FIND_DATAW wfd = {};
-            FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
-            if (fg.valid()) {
-                do {
-                    if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-                    std::wstring name = wfd.cFileName;
-                    if (name == L"." || name == L"..") continue;
-                    std::wstring prof = JoinPath(profilesDir, name);
-                    for (const auto& sub : {L"cache2", L"startupCache", L"shader-cache", L"jumpListCache"}) {
-                        AddCacheDirItem(JoinPath(prof, sub), L"Firefox (" + name + sysclean::i18n::Text(L") 缓存"), ctx.cancelFlag, seen, rule.items);
-                    }
-                } while (FindNextFileW(fg, &wfd));
+        if (!localApp.empty()) {
+            std::wstring profilesDir = JoinPath(localApp, L"Mozilla\\Firefox\\Profiles");
+            if (IsSafeDir(profilesDir)) {
+                std::wstring search = JoinPath(profilesDir, L"*");
+                WIN32_FIND_DATAW wfd = {};
+                FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
+                if (fg.valid()) {
+                    do {
+                        if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                        if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) continue;
+                        std::wstring name = wfd.cFileName;
+                        if (name == L"." || name == L"..") continue;
+                        std::wstring prof = JoinPath(profilesDir, name);
+                        for (const auto& sub : {L"cache2", L"startupCache", L"shader-cache", L"jumpListCache"}) {
+                            AddCacheDirItem(JoinPath(prof, sub), L"Firefox (" + name + sysclean::i18n::Text(L") 缓存"), ctx.cancelFlag, seen, rule.items);
+                        }
+                    } while (FindNextFileW(fg, &wfd));
+                }
             }
         }
         FinalizeRule(ctx, std::move(rule), true, out);
@@ -158,39 +173,46 @@ void ScanAppCaches(ScanContext& ctx, std::vector<RuleResult>& out) {
         rule.risk = RiskLevel::Safe;
 
         std::unordered_set<std::wstring> seen;
-        for (const auto& sub : {L"Code\\Cache", L"Code\\CachedData", L"Code\\CachedExtensionVSIXs",
-                                L"Code\\GPUCache", L"Code\\Crashpad\\reports", L"Code\\logs"}) {
-            AddCacheDirItem(JoinPath(roaming, sub), sysclean::i18n::Text(L"VS Code 缓存/日志"), ctx.cancelFlag, seen, rule.items);
-        }
-
-        // Teams WebView cache
-        std::wstring teamsBase = JoinPath(localApp, L"Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\EBWebView\\Default");
-        AddCacheDirItem(JoinPath(teamsBase, L"Cache\\Cache_Data"), sysclean::i18n::Text(L"Microsoft Teams 网页缓存"), ctx.cancelFlag, seen, rule.items);
-        AddCacheDirItem(JoinPath(teamsBase, L"Code Cache"), sysclean::i18n::Text(L"Microsoft Teams 代码缓存"), ctx.cancelFlag, seen, rule.items);
-
-        // Common Electron apps
-        for (const auto& app : {L"discord", L"Slack", L"Notion", L"obsidian"}) {
-            std::wstring base = JoinPath(roaming, app);
-            if (!IsDirectoryRaw(base)) continue;
-            for (const auto& sub : {L"Cache", L"Code Cache", L"GPUCache", L"Crashpad\\reports"}) {
-                AddCacheDirItem(JoinPath(base, sub), std::wstring(app) + sysclean::i18n::Text(L" 应用纯缓存"), ctx.cancelFlag, seen, rule.items);
+        if (!roaming.empty()) {
+            for (const auto& sub : {L"Code\\Cache", L"Code\\CachedData", L"Code\\CachedExtensionVSIXs",
+                                    L"Code\\GPUCache", L"Code\\Crashpad\\reports", L"Code\\logs"}) {
+                AddCacheDirItem(JoinPath(roaming, sub), sysclean::i18n::Text(L"VS Code 缓存/日志"), ctx.cancelFlag, seen, rule.items);
             }
         }
 
-        // WeChat plugin temp & Tencent logs (never touches Msg/FileStorage!)
-        AddCacheDirItem(JoinPath(roaming, L"Tencent\\Logs"), sysclean::i18n::Text(L"腾讯客户端运行日志"), ctx.cancelFlag, seen, rule.items);
-        std::wstring wxPlugins = JoinPath(roaming, L"Tencent\\WeChat\\XPlugin\\Plugins");
-        if (IsDirectoryRaw(wxPlugins)) {
-            std::wstring search = JoinPath(wxPlugins, L"*");
-            WIN32_FIND_DATAW wfd = {};
-            FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
-            if (fg.valid()) {
-                do {
-                    if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-                    std::wstring name = wfd.cFileName;
-                    if (name == L"." || name == L"..") continue;
-                    AddCacheDirItem(JoinPath(JoinPath(wxPlugins, name), L"Temp"), sysclean::i18n::Text(L"微信插件临时文件"), ctx.cancelFlag, seen, rule.items);
-                } while (FindNextFileW(fg, &wfd));
+        // Teams WebView cache
+        if (!localApp.empty()) {
+            std::wstring teamsBase = JoinPath(localApp, L"Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\EBWebView\\Default");
+            AddCacheDirItem(JoinPath(teamsBase, L"Cache\\Cache_Data"), sysclean::i18n::Text(L"Microsoft Teams 网页缓存"), ctx.cancelFlag, seen, rule.items);
+            AddCacheDirItem(JoinPath(teamsBase, L"Code Cache"), sysclean::i18n::Text(L"Microsoft Teams 代码缓存"), ctx.cancelFlag, seen, rule.items);
+        }
+
+        // Common Electron apps
+        if (!roaming.empty()) {
+            for (const auto& app : {L"discord", L"Slack", L"Notion", L"obsidian"}) {
+                std::wstring base = JoinPath(roaming, app);
+                if (!IsSafeDir(base)) continue;
+                for (const auto& sub : {L"Cache", L"Code Cache", L"GPUCache", L"Crashpad\\reports"}) {
+                    AddCacheDirItem(JoinPath(base, sub), std::wstring(app) + sysclean::i18n::Text(L" 应用纯缓存"), ctx.cancelFlag, seen, rule.items);
+                }
+            }
+
+            // WeChat plugin temp & Tencent logs (never touches Msg/FileStorage!)
+            AddCacheDirItem(JoinPath(roaming, L"Tencent\\Logs"), sysclean::i18n::Text(L"腾讯客户端运行日志"), ctx.cancelFlag, seen, rule.items);
+            std::wstring wxPlugins = JoinPath(roaming, L"Tencent\\WeChat\\XPlugin\\Plugins");
+            if (IsSafeDir(wxPlugins)) {
+                std::wstring search = JoinPath(wxPlugins, L"*");
+                WIN32_FIND_DATAW wfd = {};
+                FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
+                if (fg.valid()) {
+                    do {
+                        if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                        if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) continue;
+                        std::wstring name = wfd.cFileName;
+                        if (name == L"." || name == L"..") continue;
+                        AddCacheDirItem(JoinPath(JoinPath(wxPlugins, name), L"Temp"), sysclean::i18n::Text(L"微信插件临时文件"), ctx.cancelFlag, seen, rule.items);
+                    } while (FindNextFileW(fg, &wfd));
+                }
             }
         }
         FinalizeRule(ctx, std::move(rule), true, out);
@@ -213,12 +235,16 @@ void ScanDevCaches(ScanContext& ctx, std::vector<RuleResult>& out) {
         rule.risk = RiskLevel::Safe;
 
         std::unordered_set<std::wstring> seen;
-        AddCacheDirItem(JoinPath(localApp, L"pip\\Cache"), sysclean::i18n::Text(L"pip 下载缓存"), ctx.cancelFlag, seen, rule.items);
-        AddCacheDirItem(JoinPath(localApp, L"npm-cache\\_cacache"), sysclean::i18n::Text(L"npm 包缓存"), ctx.cancelFlag, seen, rule.items);
-        AddCacheDirItem(JoinPath(roaming, L"npm-cache\\_cacache"), sysclean::i18n::Text(L"npm (Roaming) 包缓存"), ctx.cancelFlag, seen, rule.items);
-        AddCacheDirItem(JoinPath(localApp, L"NuGet\\v3-cache"), sysclean::i18n::Text(L"NuGet v3 包缓存"), ctx.cancelFlag, seen, rule.items);
-        AddCacheDirItem(JoinPath(localApp, L"Yarn\\Cache"), sysclean::i18n::Text(L"Yarn 包缓存"), ctx.cancelFlag, seen, rule.items);
-        AddCacheDirItem(JoinPath(localApp, L"Temp\\WinGet"), sysclean::i18n::Text(L"WinGet 安装包下载缓存"), ctx.cancelFlag, seen, rule.items);
+        if (!localApp.empty()) {
+            AddCacheDirItem(JoinPath(localApp, L"pip\\Cache"), sysclean::i18n::Text(L"pip 下载缓存"), ctx.cancelFlag, seen, rule.items);
+            AddCacheDirItem(JoinPath(localApp, L"npm-cache\\_cacache"), sysclean::i18n::Text(L"npm 包缓存"), ctx.cancelFlag, seen, rule.items);
+            AddCacheDirItem(JoinPath(localApp, L"NuGet\\v3-cache"), sysclean::i18n::Text(L"NuGet v3 包缓存"), ctx.cancelFlag, seen, rule.items);
+            AddCacheDirItem(JoinPath(localApp, L"Yarn\\Cache"), sysclean::i18n::Text(L"Yarn 包缓存"), ctx.cancelFlag, seen, rule.items);
+            AddCacheDirItem(JoinPath(localApp, L"Temp\\WinGet"), sysclean::i18n::Text(L"WinGet 安装包下载缓存"), ctx.cancelFlag, seen, rule.items);
+        }
+        if (!roaming.empty()) {
+            AddCacheDirItem(JoinPath(roaming, L"npm-cache\\_cacache"), sysclean::i18n::Text(L"npm (Roaming) 包缓存"), ctx.cancelFlag, seen, rule.items);
+        }
         FinalizeRule(ctx, std::move(rule), true, out);
     }
 
@@ -235,21 +261,26 @@ void ScanDevCaches(ScanContext& ctx, std::vector<RuleResult>& out) {
         rule.risk = RiskLevel::Moderate;
 
         std::unordered_set<std::wstring> seen;
-        AddCacheDirItem(JoinPath(profile, L".cargo\\registry\\cache"), sysclean::i18n::Text(L"Cargo .crate 压缩包缓存"), ctx.cancelFlag, seen, rule.items);
-        AddCacheDirItem(JoinPath(localApp, L"go-build"), sysclean::i18n::Text(L"Go 编译构建缓存"), ctx.cancelFlag, seen, rule.items);
+        if (!profile.empty()) {
+            AddCacheDirItem(JoinPath(profile, L".cargo\\registry\\cache"), sysclean::i18n::Text(L"Cargo .crate 压缩包缓存"), ctx.cancelFlag, seen, rule.items);
+        }
+        if (!localApp.empty()) {
+            AddCacheDirItem(JoinPath(localApp, L"go-build"), sysclean::i18n::Text(L"Go 编译构建缓存"), ctx.cancelFlag, seen, rule.items);
 
-        std::wstring jb = JoinPath(localApp, L"JetBrains");
-        if (IsDirectoryRaw(jb)) {
-            std::wstring search = JoinPath(jb, L"*");
-            WIN32_FIND_DATAW wfd = {};
-            FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
-            if (fg.valid()) {
-                do {
-                    if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-                    std::wstring name = wfd.cFileName;
-                    if (name == L"." || name == L"..") continue;
-                    AddCacheDirItem(JoinPath(JoinPath(jb, name), L"log"), sysclean::i18n::Text(L"JetBrains IDE 日志 (") + name + L")", ctx.cancelFlag, seen, rule.items);
-                } while (FindNextFileW(fg, &wfd));
+            std::wstring jb = JoinPath(localApp, L"JetBrains");
+            if (IsSafeDir(jb)) {
+                std::wstring search = JoinPath(jb, L"*");
+                WIN32_FIND_DATAW wfd = {};
+                FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
+                if (fg.valid()) {
+                    do {
+                        if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                        if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) continue;
+                        std::wstring name = wfd.cFileName;
+                        if (name == L"." || name == L"..") continue;
+                        AddCacheDirItem(JoinPath(JoinPath(jb, name), L"log"), sysclean::i18n::Text(L"JetBrains IDE 日志 (") + name + L")", ctx.cancelFlag, seen, rule.items);
+                    } while (FindNextFileW(fg, &wfd));
+                }
             }
         }
         FinalizeRule(ctx, std::move(rule), false, out);

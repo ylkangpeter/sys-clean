@@ -6,8 +6,10 @@
 #include <knownfolders.h>
 #include <objbase.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 
+#include <cwchar>
 #include <unordered_set>
 
 namespace sysclean::scanners {
@@ -15,6 +17,29 @@ namespace sysclean::scanners {
 using namespace util;
 
 namespace {
+
+bool TryResolveTargetFromIDList(IShellLinkW* psl, std::wstring& outPath) {
+    outPath.clear();
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (FAILED(psl->GetIDList(&pidl)) || !pidl) {
+        return false;
+    }
+    bool resolved = false;
+    IShellItem* psi = nullptr;
+    if (SUCCEEDED(SHCreateItemFromIDList(pidl, IID_IShellItem, reinterpret_cast<void**>(&psi))) && psi) {
+        PWSTR displayName = nullptr;
+        if (SUCCEEDED(psi->GetDisplayName(SIGDN_FILESYSPATH, &displayName)) && displayName) {
+            if (displayName[0] != L'\0') {
+                outPath = displayName;
+                resolved = true;
+            }
+            CoTaskMemFree(displayName);
+        }
+        psi->Release();
+    }
+    CoTaskMemFree(pidl);
+    return resolved;
+}
 
 bool IsLnkBroken(const std::wstring& lnkPath, std::wstring& outTarget) {
     outTarget.clear();
@@ -42,9 +67,24 @@ bool IsLnkBroken(const std::wstring& lnkPath, std::wstring& outTarget) {
             if (!isDarwin) {
                 wchar_t rawTarget[MAX_PATH] = {};
                 HRESULT hrPath = psl->GetPath(rawTarget, MAX_PATH, nullptr, SLGP_RAWPATH);
-                // Guard 2: Skip virtual Shell / UWP / Control Panel PIDL shortcuts
+                std::wstring candidate;
+                bool hasCandidate = false;
                 if (hrPath == S_OK && rawTarget[0] != L'\0') {
-                    std::wstring expanded = ExpandEnv(rawTarget);
+                    size_t rawLen = std::wcslen(rawTarget);
+                    if (rawLen >= MAX_PATH - 1) {
+                        // Avoid false positives from MAX_PATH truncation
+                        hasCandidate = TryResolveTargetFromIDList(psl, candidate);
+                    } else {
+                        candidate = rawTarget;
+                        hasCandidate = true;
+                    }
+                } else if (FAILED(hrPath)) {
+                    hasCandidate = TryResolveTargetFromIDList(psl, candidate);
+                }
+
+                // Guard 2: Skip virtual Shell / UWP / Control Panel PIDL shortcuts
+                if (hasCandidate && !candidate.empty()) {
+                    std::wstring expanded = ExpandEnv(candidate);
                     // Guard 3: Skip network shares and removable/optical drives
                     if (IsFixedLocalPath(expanded) && !PathExistsWithWow64Check(expanded)) {
                         outTarget = expanded;
@@ -67,7 +107,12 @@ bool IsLocalUrlBroken(const std::wstring& urlPath, std::wstring& outTarget) {
     std::wstring url(buf, len);
     if (!StartsWithI(url, L"file:///")) return false;
 
-    std::wstring path = url.substr(8);
+    wchar_t decoded[2048] = {};
+    DWORD decodedLen = 2048;
+    if (FAILED(PathCreateFromUrlW(url.c_str(), decoded, &decodedLen, 0)) || decodedLen == 0) {
+        return false;
+    }
+    std::wstring path(decoded, decodedLen);
     for (wchar_t& c : path) {
         if (c == L'/') c = L'\\';
     }
@@ -161,12 +206,13 @@ void ScanBrokenShortcuts(ScanContext& ctx, std::vector<RuleResult>& out) {
             bool recursive;
             bool needsAdmin;
         };
+        std::wstring roaming = GetKnownFolder(FOLDERID_RoamingAppData);
         std::vector<ScRoot> roots = {
             {GetKnownFolder(FOLDERID_Desktop), false, false},
             {GetKnownFolder(FOLDERID_Programs), true, false},
             {GetKnownFolder(FOLDERID_StartMenu), true, false},
             {GetKnownFolder(FOLDERID_SendTo), false, false},
-            {JoinPath(GetKnownFolder(FOLDERID_RoamingAppData), L"Microsoft\\Internet Explorer\\Quick Launch"), true, false},
+            {roaming.empty() ? std::wstring() : JoinPath(roaming, L"Microsoft\\Internet Explorer\\Quick Launch"), true, false},
             {GetKnownFolder(FOLDERID_PublicDesktop), false, true},
             {GetKnownFolder(FOLDERID_CommonPrograms), true, true}
         };

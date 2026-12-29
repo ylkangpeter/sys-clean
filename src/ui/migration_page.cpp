@@ -155,6 +155,13 @@ public:
         }
     }
 
+    void onAsyncFailed() override {
+        KillTimer(hwnd, kMigTimerId);
+        SendMessageW(ctl(kProgress), PBM_SETPOS, 0, 0);
+        set(kLblFooter, sysclean::i18n::Text(L"后台操作失败，请重试。"));
+        updateButtons();
+    }
+
     bool message(UINT msg, WPARAM wp, LPARAM lp, LRESULT& out) override {
         if (msg == WM_TIMER && wp == kMigTimerId) { flushProgress(); out = 0; return true; }
         if (msg == WM_DESTROY) { KillTimer(hwnd, kMigTimerId); return false; }

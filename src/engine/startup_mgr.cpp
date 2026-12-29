@@ -2,6 +2,7 @@
 #include "sysclean/startup_mgr.hpp"
 #include "sysclean/security_audit.hpp"
 #include "engine/scanners.hpp"
+#include "engine/history.hpp"
 #include "engine/win_utils.hpp"
 
 #include <windows.h>
@@ -46,7 +47,7 @@ std::wstring ApprovedSubKey(StartupChannel ch, bool isWow32) {
 
 bool ReadStartupApprovedEnabled(HKEY root, const std::wstring& approvedKey, const std::wstring& valueName) {
     HKeyGuard hKey;
-    if (RegOpenKeyExW(root, approvedKey.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+    if (RegOpenKeyExW(root, approvedKey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) {
         return true; // Default enabled if no StartupApproved entry
     }
     BYTE buf[32] = {};
@@ -61,7 +62,7 @@ bool ReadStartupApprovedEnabled(HKEY root, const std::wstring& approvedKey, cons
 
 bool WriteStartupApprovedEnabled(HKEY root, const std::wstring& approvedKey, const std::wstring& valueName, bool enable, std::wstring& outError) {
     HKeyGuard hKey;
-    LSTATUS st = RegCreateKeyExW(root, approvedKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr);
+    LSTATUS st = RegCreateKeyExW(root, approvedKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &hKey, nullptr);
     if (st != ERROR_SUCCESS) {
         outError = sysclean::i18n::Text(L"无法写入 StartupApproved 注册表键，错误码 ") + std::to_wstring(st);
         return false;
@@ -105,7 +106,10 @@ void ScanRunKey(HKEY root, bool isMachine, bool isWow32, std::vector<StartupItem
         it.channel = StartupChannel::RegistryRun;
         it.name.assign(valName, vLen);
         it.valueName = it.name;
-        it.command.assign(reinterpret_cast<const wchar_t*>(dataBuf));
+        size_t wcharCount = dLen / sizeof(wchar_t);
+        const wchar_t* wData = reinterpret_cast<const wchar_t*>(dataBuf);
+        while (wcharCount > 0 && wData[wcharCount - 1] == L'\0') --wcharCount;
+        it.command.assign(wData, wcharCount);
         it.location = (isMachine ? L"HKLM\\" : L"HKCU\\") + subKey + (isWow32 ? L" (32-bit)" : L"");
         it.isMachineScope = isMachine;
         it.isWow32 = isWow32;
@@ -284,9 +288,10 @@ void ScanScheduledTasks(const std::atomic<bool>& cancelFlag, std::vector<Startup
 #endif
 
 void InspectServiceProtection(SC_HANDLE scm, const std::wstring& svcName, bool& outPpl, bool& outDenyDacl) {
-    outPpl = false;
+    outPpl = true; // Fail closed until verified not PPL
     outDenyDacl = false;
     SC_HANDLE hSvc = OpenServiceW(scm, svcName.c_str(), SERVICE_QUERY_CONFIG | READ_CONTROL);
+    bool canReadSd = (hSvc != nullptr);
     if (!hSvc) {
         hSvc = OpenServiceW(scm, svcName.c_str(), SERVICE_QUERY_CONFIG);
     }
@@ -299,14 +304,23 @@ void InspectServiceProtection(SC_HANDLE scm, const std::wstring& svcName, bool& 
     if (QueryServiceConfig2W(hSvc, SERVICE_CONFIG_LAUNCH_PROTECTED,
                              reinterpret_cast<LPBYTE>(&lpInfo), sizeof(lpInfo), &need)) {
         outPpl = (lpInfo.dwLaunchProtected != SERVICE_LAUNCH_PROTECTED_NONE);
+    } else {
+        DWORD lpErr = GetLastError();
+        if (lpErr == ERROR_INVALID_LEVEL || lpErr == ERROR_INVALID_PARAMETER) {
+            outPpl = false; // OS does not support PPL query
+        } else {
+            outPpl = true; // Access denied or unexpected error -> fail closed
+        }
     }
 
-    DWORD sdNeed = 0;
-    QueryServiceObjectSecurity(hSvc, DACL_SECURITY_INFORMATION, nullptr, 0, &sdNeed);
-    if (sdNeed > 0 && sdNeed < 65536) {
-        std::vector<BYTE> sdBuf(sdNeed);
-        if (QueryServiceObjectSecurity(hSvc, DACL_SECURITY_INFORMATION, sdBuf.data(), sdNeed, &sdNeed)) {
-            outDenyDacl = DaclHasServiceConfigDenyAce(sdBuf.data());
+    if (canReadSd) {
+        DWORD sdNeed = 0;
+        QueryServiceObjectSecurity(hSvc, DACL_SECURITY_INFORMATION, nullptr, 0, &sdNeed);
+        if (sdNeed > 0 && sdNeed < 65536) {
+            std::vector<BYTE> sdBuf(sdNeed);
+            if (QueryServiceObjectSecurity(hSvc, DACL_SECURITY_INFORMATION, sdBuf.data(), sdNeed, &sdNeed)) {
+                outDenyDacl = DaclHasServiceConfigDenyAce(sdBuf.data());
+            }
         }
     }
     CloseServiceHandle(hSvc);
@@ -461,7 +475,9 @@ void ScanFirewallDeadRules(const std::atomic<bool>& cancelFlag, std::vector<Regi
         if (st != ERROR_SUCCESS && st != ERROR_MORE_DATA) break;
         if (st != ERROR_SUCCESS || type != REG_SZ) continue;
 
-        std::wstring ruleStr(dataBuf);
+        size_t wcharCount = dLen / sizeof(wchar_t);
+        while (wcharCount > 0 && dataBuf[wcharCount - 1] == L'\0') --wcharCount;
+        std::wstring ruleStr(dataBuf, wcharCount);
         size_t pos = ruleStr.find(L"|App=");
         if (pos == std::wstring::npos) continue;
         size_t start = pos + 5;
@@ -509,42 +525,6 @@ void ScanBrokenFileAssocs(std::vector<RegistryDoctorItem>& out) {
         it.isDead = true;
         it.selected = false;
         out.push_back(std::move(it));
-    }
-}
-
-void CollectAppsFromHive(HKEY root, bool isMachine, bool isWow32, std::unordered_set<std::wstring>& seen, std::vector<InstalledAppEntry>& out) {
-    const std::wstring baseKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
-    REGSAM wow = isWow32 ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
-    HKeyGuard hBase;
-    if (RegOpenKeyExW(root, baseKey.c_str(), 0, KEY_READ | wow, &hBase) != ERROR_SUCCESS) return;
-
-    wchar_t subName[256] = {};
-    for (DWORD i = 0; i < 4096; ++i) {
-        DWORD len = 256;
-        if (RegEnumKeyExW(hBase, i, subName, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
-        std::wstring keyName(subName, len);
-        std::wstring fullSub = baseKey + L"\\" + keyName;
-
-        DWORD sysComp = 0;
-        if (ReadRegDword(root, fullSub, L"SystemComponent", wow, sysComp) && sysComp == 1) continue;
-
-        InstalledAppEntry e;
-        if (!ReadRegString(root, fullSub, L"DisplayName", wow, e.displayName) || e.displayName.empty()) continue;
-        if (!ReadRegString(root, fullSub, L"UninstallString", wow, e.uninstallString) || e.uninstallString.empty()) continue;
-        if (!seen.insert(ToLower(e.displayName)).second) continue;
-
-        ReadRegString(root, fullSub, L"Publisher", wow, e.publisher);
-        ReadRegString(root, fullSub, L"DisplayVersion", wow, e.displayVersion);
-        ReadRegString(root, fullSub, L"InstallDate", wow, e.installDate);
-        ReadRegString(root, fullSub, L"InstallLocation", wow, e.installLocation);
-        DWORD estKb = 0;
-        if (ReadRegDword(root, fullSub, L"EstimatedSize", wow, estKb)) {
-            e.estimatedBytes = static_cast<uint64_t>(estKb) * 1024ULL;
-        }
-        e.regPath = (isMachine ? L"HKLM\\" : L"HKCU\\") + fullSub;
-        e.isMachineScope = isMachine;
-        e.isWow32 = isWow32;
-        out.push_back(std::move(e));
     }
 }
 
@@ -603,6 +583,12 @@ std::vector<StartupItem> ScanStartupItems(std::atomic<bool>& cancelFlag) {
     return out;
 }
 
+static bool IsServiceConfigDenyTarget(PSID sid) {
+    return IsWellKnownSid(sid, WinWorldSid) ||
+           IsWellKnownSid(sid, WinBuiltinAdministratorsSid) ||
+           IsWellKnownSid(sid, WinLocalSystemSid);
+}
+
 bool DaclHasServiceConfigDenyAce(PSECURITY_DESCRIPTOR pSd) {
     if (!pSd) return false;
     BOOL present = FALSE;
@@ -621,7 +607,9 @@ bool DaclHasServiceConfigDenyAce(PSECURITY_DESCRIPTOR pSd) {
         auto* hdr = reinterpret_cast<PACE_HEADER>(pAce);
         if (hdr->AceType == ACCESS_DENIED_ACE_TYPE) {
             auto* deny = reinterpret_cast<ACCESS_DENIED_ACE*>(pAce);
-            if ((deny->Mask & SERVICE_CHANGE_CONFIG) != 0) {
+            if (hdr->AceSize >= sizeof(ACCESS_DENIED_ACE) &&
+                (deny->Mask & SERVICE_CHANGE_CONFIG) != 0 &&
+                IsServiceConfigDenyTarget(reinterpret_cast<PSID>(&deny->SidStart))) {
                 return true;
             }
         }
@@ -651,14 +639,15 @@ bool BuildSdWithoutServiceConfigDenyAce(PSECURITY_DESCRIPTOR pInputSd, std::vect
         return false;
     }
 
-    constexpr ACCESS_MASK kDenyMaskToClear = SERVICE_CHANGE_CONFIG | SERVICE_STOP;
+    constexpr ACCESS_MASK kDenyMaskToClear = SERVICE_CHANGE_CONFIG;
     for (int i = static_cast<int>(asi.AceCount) - 1; i >= 0; --i) {
         LPVOID pAce = nullptr;
         if (!GetAce(pNewAcl, static_cast<DWORD>(i), &pAce) || !pAce) continue;
         auto* hdr = reinterpret_cast<PACE_HEADER>(pAce);
-        if (hdr->AceType == ACCESS_DENIED_ACE_TYPE) {
+        if (hdr->AceType == ACCESS_DENIED_ACE_TYPE && hdr->AceSize >= sizeof(ACCESS_DENIED_ACE)) {
             auto* deny = reinterpret_cast<ACCESS_DENIED_ACE*>(pAce);
-            if ((deny->Mask & kDenyMaskToClear) != 0) {
+            PSID pSid = reinterpret_cast<PSID>(&deny->SidStart);
+            if ((deny->Mask & kDenyMaskToClear) != 0 && IsServiceConfigDenyTarget(pSid)) {
                 deny->Mask &= ~kDenyMaskToClear;
                 outModified = true;
                 if (deny->Mask == 0) {
@@ -672,8 +661,15 @@ bool BuildSdWithoutServiceConfigDenyAce(PSECURITY_DESCRIPTOR pInputSd, std::vect
     if (!InitializeSecurityDescriptor(&absSd, SECURITY_DESCRIPTOR_REVISION)) {
         return false;
     }
-    if (!SetSecurityDescriptorDacl(&absSd, TRUE, pNewAcl, FALSE)) {
+    if (!SetSecurityDescriptorDacl(&absSd, TRUE, pNewAcl, defaulted)) {
         return false;
+    }
+    SECURITY_DESCRIPTOR_CONTROL ctrl = 0;
+    DWORD revision = 0;
+    if (GetSecurityDescriptorControl(pInputSd, &ctrl, &revision)) {
+        constexpr SECURITY_DESCRIPTOR_CONTROL kPreservedFlags =
+            SE_DACL_AUTO_INHERIT_REQ | SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED;
+        SetSecurityDescriptorControl(&absSd, kPreservedFlags, ctrl & kPreservedFlags);
     }
 
     DWORD needed = 0;
@@ -688,6 +684,7 @@ bool BuildSdWithoutServiceConfigDenyAce(PSECURITY_DESCRIPTOR pInputSd, std::vect
 }
 
 bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outError, bool allowClearSelfDefenseDacl) {
+    item.daclRestoreFailed = false;
     outError.clear();
     if (item.channel == StartupChannel::RegistryRun || item.channel == StartupChannel::StartupFolder) {
         HKEY root = item.isMachineScope ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
@@ -752,6 +749,64 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
             return true;
         };
 
+        auto isSystemProtectedService = [&](SC_HANDLE scmHandle, const std::wstring& svcName, std::wstring& outReason) -> bool {
+            SC_HANDLE hCfg = OpenServiceW(scmHandle, svcName.c_str(), SERVICE_QUERY_CONFIG);
+            if (!hCfg) {
+                outReason = sysclean::i18n::Text(L"无法查询服务二进制路径，已安全拒绝修改: ") + svcName;
+                return true; // fail closed
+            }
+            DWORD cfgNeed = 0;
+            QueryServiceConfigW(hCfg, nullptr, 0, &cfgNeed);
+            std::wstring binPath;
+            if (cfgNeed > 0 && cfgNeed < 65536) {
+                std::vector<BYTE> cfgBuf(cfgNeed);
+                auto* cfg = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(cfgBuf.data());
+                if (QueryServiceConfigW(hCfg, cfg, cfgNeed, &cfgNeed) && cfg->lpBinaryPathName) {
+                    binPath = cfg->lpBinaryPathName;
+                }
+            }
+            CloseServiceHandle(hCfg);
+
+            std::wstring trimmed = Trim(binPath);
+            if (trimmed.empty()) {
+                outReason = sysclean::i18n::Text(L"服务二进制路径为空，已安全拒绝修改: ") + svcName;
+                return true;
+            }
+            std::wstring lowTrimmed = ToLower(trimmed);
+            if (lowTrimmed.find(L"svchost.exe") != std::wstring::npos) {
+                outReason = sysclean::i18n::Text(L"拒绝修改 svchost.exe 托管的系统服务: ") + svcName;
+                return true;
+            }
+            std::wstring exe = ExpandEnv(ExtractExecutableFromCommand(trimmed));
+            if (exe.empty()) {
+                outReason = sysclean::i18n::Text(L"无法解析服务可执行文件路径，已安全拒绝修改: ") + svcName;
+                return true;
+            }
+            std::wstring normExe = NormalizeSlashes(exe);
+            if (StartsWithI(normExe, L"\\SystemRoot\\") ||
+                StartsWithI(normExe, L"System32\\") ||
+                StartsWithI(normExe, L"SysWOW64\\")) {
+                outReason = sysclean::i18n::Text(L"拒绝修改 Windows 系统目录服务的安全描述符: ") + svcName;
+                return true;
+            }
+            std::wstring sysRoot = GetWindowsDir();
+            if (!sysRoot.empty()) {
+                std::wstring normSysRoot = TrimTrailingSlash(NormalizeSlashes(sysRoot)) + L"\\";
+                if (StartsWithI(normExe, normSysRoot)) {
+                    outReason = sysclean::i18n::Text(L"拒绝修改 Windows 系统目录服务的安全描述符: ") + svcName;
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        std::wstring guardReason;
+        if (isSystemProtectedService(scm, item.valueName, guardReason)) {
+            CloseServiceHandle(scm);
+            outError = guardReason;
+            return false;
+        }
+
         SC_HANDLE hSvc = OpenServiceW(scm, item.valueName.c_str(), SERVICE_CHANGE_CONFIG);
         if (hSvc) {
             bool ok = applyStartType(hSvc);
@@ -767,7 +822,7 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
             return false;
         }
 
-        bool isPpl = false;
+        bool isPpl = true;
         bool hasDenyDacl = false;
         InspectServiceProtection(scm, item.valueName, isPpl, hasDenyDacl);
         item.isPplProtected = isPpl;
@@ -775,15 +830,7 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
 
         if (isPpl) {
             CloseServiceHandle(scm);
-            outError = sysclean::i18n::Text(L"该服务受 Windows PPL 内核保护（系统/反病毒核心服务），禁止修改启动类型");
-            return false;
-        }
-
-        std::wstring svcExe = ExtractExecutableFromCommand(item.command);
-        std::wstring winDir = GetWindowsDir() + L"\\";
-        if (!svcExe.empty() && StartsWithI(svcExe, winDir)) {
-            CloseServiceHandle(scm);
-            outError = sysclean::i18n::Text(L"拒绝修改 Windows 系统目录服务的安全描述符: ") + item.valueName;
+            outError = sysclean::i18n::Text(L"该服务受 Windows PPL 内核保护或无法验证保护状态，禁止修改启动类型");
             return false;
         }
 
@@ -816,8 +863,8 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
 
         DWORD sdNeed = 0;
         QueryServiceObjectSecurity(hDac, DACL_SECURITY_INFORMATION, nullptr, 0, &sdNeed);
-        std::vector<BYTE> sdBuf(sdNeed);
-        if (sdNeed == 0 || !QueryServiceObjectSecurity(hDac, DACL_SECURITY_INFORMATION, sdBuf.data(), sdNeed, &sdNeed)) {
+        std::vector<BYTE> originalSdBuf(sdNeed);
+        if (sdNeed == 0 || !QueryServiceObjectSecurity(hDac, DACL_SECURITY_INFORMATION, originalSdBuf.data(), sdNeed, &sdNeed)) {
             DWORD qErr = GetLastError();
             CloseServiceHandle(hDac);
             CloseServiceHandle(scm);
@@ -827,10 +874,31 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
 
         std::vector<BYTE> newSd;
         bool modified = false;
-        if (!BuildSdWithoutServiceConfigDenyAce(sdBuf.data(), newSd, modified) || !modified) {
+        if (!BuildSdWithoutServiceConfigDenyAce(originalSdBuf.data(), newSd, modified) || !modified) {
             CloseServiceHandle(hDac);
             CloseServiceHandle(scm);
             outError = sysclean::i18n::Text(L"未能解析或移除服务 DACL 中的拒绝配置项");
+            return false;
+        }
+
+        // Persist recovery information before changing access. History flushes on append
+        // and caps each detail at 1024 characters. Never save a truncated descriptor.
+        HistoryRecord recovery;
+        recovery.action = L"Service DACL";
+        recovery.target = item.valueName;
+        recovery.status = L"SDDL";
+        LPWSTR originalSddl = nullptr;
+        if (ConvertSecurityDescriptorToStringSecurityDescriptorW(originalSdBuf.data(), SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION, &originalSddl, nullptr)) {
+            recovery.detail = originalSddl;
+            LocalFree(originalSddl);
+        }
+        std::wstring historyError;
+        if (recovery.detail.empty() || recovery.detail.size() > 1024 ||
+            !OperationHistory().Append(recovery, historyError)) {
+            CloseServiceHandle(hDac);
+            CloseServiceHandle(scm);
+            outError = sysclean::i18n::Text(L"无法完整保存原始服务 DACL，已取消修改。") + historyError;
             return false;
         }
 
@@ -842,18 +910,29 @@ bool SetStartupItemEnabled(StartupItem& item, bool enable, std::wstring& outErro
                        sysclean::i18n::Text(L"（可能被厂商或安全软件驱动拦截）");
             return false;
         }
-        CloseServiceHandle(hDac);
-        item.hasDenyConfigDacl = false;
 
         SC_HANDLE hSvcRetry = OpenServiceW(scm, item.valueName.c_str(), SERVICE_CHANGE_CONFIG);
-        if (!hSvcRetry) {
-            DWORD rErr = GetLastError();
-            CloseServiceHandle(scm);
-            outError = sysclean::i18n::Text(L"已移除 DACL 拒绝项，但重新打开服务配置仍失败，错误码 ") + std::to_wstring(rErr);
-            return false;
+        DWORD retryErr = hSvcRetry ? ERROR_SUCCESS : GetLastError();
+
+        // An open service handle retains its granted access after the DACL is restored.
+        // Restore before changing the start type to minimize the permission change window.
+        bool restored = SetServiceObjectSecurity(hDac, DACL_SECURITY_INFORMATION,
+            reinterpret_cast<PSECURITY_DESCRIPTOR>(originalSdBuf.data())) != FALSE;
+        DWORD restoreErr = restored ? ERROR_SUCCESS : GetLastError();
+        if (!restored) {
+            item.daclRestoreFailed = true;
+            item.hasDenyConfigDacl = false;
+            outError = sysclean::i18n::Text(L"警告：恢复原始服务 DACL 失败，错误码 ") + std::to_wstring(restoreErr);
+            outError += sysclean::i18n::Text(L"；原始 DACL (SDDL): ") + recovery.detail;
+        } else {
+            item.hasDenyConfigDacl = true;
+            if (!hSvcRetry) {
+                outError = sysclean::i18n::Text(L"已临时移除 DACL 拒绝项，但重新打开服务配置仍失败，错误码 ") + std::to_wstring(retryErr);
+            }
         }
-        bool ok = applyStartType(hSvcRetry);
-        CloseServiceHandle(hSvcRetry);
+        bool ok = restored && hSvcRetry && applyStartType(hSvcRetry);
+        if (hSvcRetry) CloseServiceHandle(hSvcRetry);
+        CloseServiceHandle(hDac);
         CloseServiceHandle(scm);
         return ok;
     }
@@ -908,18 +987,45 @@ bool FixRegistryDoctorItems(
     outFixedCount = 0;
     outError.clear();
 
+    auto extractPathEntry = [](const RegistryDoctorItem& it) -> std::wstring {
+        const std::wstring deadPrefix = sysclean::i18n::Text(L"目录已不存在: ");
+        const std::wstring dupPrefix = sysclean::i18n::Text(L"重复条目: ");
+        if (it.isDead && StartsWithI(it.targetDetail, deadPrefix)) {
+            return Trim(it.targetDetail.substr(deadPrefix.size()));
+        }
+        if (it.isDuplicate && StartsWithI(it.targetDetail, dupPrefix)) {
+            return Trim(it.targetDetail.substr(dupPrefix.size()));
+        }
+        size_t colon = it.targetDetail.find(L": ");
+        if (colon != std::wstring::npos) {
+            return Trim(it.targetDetail.substr(colon + 2));
+        }
+        return Trim(it.targetDetail);
+    };
+
     std::vector<CleanItem> backupTargets;
-    bool fixUserPath = false, fixSysPath = false;
+    size_t selectedCount = 0;
+    std::unordered_set<std::wstring> userDeadKeys, userDupKeys;
+    std::unordered_set<std::wstring> sysDeadKeys, sysDupKeys;
     for (const auto& it : items) {
         if (!it.selected) continue;
+        ++selectedCount;
         CleanItem ci;
         ci.path = it.regPath;
         ci.valueName = it.valueName;
         if (it.kind == DoctorItemKind::FirewallDeadRule || it.kind == DoctorItemKind::PathDeadOrDuplicate) {
             ci.actionKind = ItemActionKind::DeleteRegistryValue;
             if (it.kind == DoctorItemKind::PathDeadOrDuplicate) {
-                if (StartsWithI(it.regPath, L"HKCU\\")) fixUserPath = true;
-                else fixSysPath = true;
+                std::wstring entry = extractPathEntry(it);
+                std::wstring key = CanonicalKey(ExpandEnv(StripQuotes(entry)));
+                if (!key.empty()) {
+                    bool isUser = StartsWithI(it.regPath, L"HKCU\\");
+                    if (it.isDuplicate && !it.isDead) {
+                        (isUser ? userDupKeys : sysDupKeys).insert(key);
+                    } else {
+                        (isUser ? userDeadKeys : sysDeadKeys).insert(key);
+                    }
+                }
             }
         } else {
             ci.actionKind = ItemActionKind::DeleteRegistryKey;
@@ -932,20 +1038,74 @@ bool FixRegistryDoctorItems(
         return false;
     }
 
-    // Apply PATH sanitizations atomically
-    auto cleanEnvPath = [&](HKEY root, const std::wstring& subKey) {
+    // Apply selective PATH sanitizations atomically (preserving unchecked entries)
+    auto cleanSelectedEnvPath = [&](HKEY root, const std::wstring& subKey,
+                                    const std::unordered_set<std::wstring>& deadToRemove,
+                                    const std::unordered_set<std::wstring>& dupToRemove,
+                                    std::unordered_set<std::wstring>& removedDead,
+                                    std::unordered_set<std::wstring>& removedDup) -> bool {
+        if (deadToRemove.empty() && dupToRemove.empty()) return false;
         std::wstring raw;
         if (!ReadRegString(root, subKey, L"Path", 0, raw)) return false;
-        auto res = AnalyzePathString(raw);
+
+        std::unordered_set<std::wstring> seen;
+        std::vector<std::wstring> kept;
+        bool changed = false;
+
+        size_t start = 0;
+        while (start <= raw.size()) {
+            size_t semi = raw.find(L';', start);
+            std::wstring entry = Trim(semi == std::wstring::npos ? raw.substr(start) : raw.substr(start, semi - start));
+            if (!entry.empty()) {
+                std::wstring key = CanonicalKey(ExpandEnv(StripQuotes(entry)));
+                if (deadToRemove.count(key) > 0) {
+                    removedDead.insert(key);
+                    changed = true;
+                } else if (!seen.insert(key).second) {
+                    if (dupToRemove.count(key) > 0) {
+                        removedDup.insert(key);
+                        changed = true;
+                    } else {
+                        kept.push_back(entry);
+                    }
+                } else {
+                    kept.push_back(entry);
+                }
+            }
+            if (semi == std::wstring::npos) break;
+            start = semi + 1;
+        }
+
+        if (!changed) return false;
+
+        std::wstring cleaned;
+        for (size_t i = 0; i < kept.size(); ++i) {
+            if (i > 0) cleaned.push_back(L';');
+            cleaned += kept[i];
+        }
         HKeyGuard hKey;
-        if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS) return false;
+        if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS) {
+            removedDead.clear();
+            removedDup.clear();
+            return false;
+        }
         LSTATUS st = RegSetValueExW(hKey, L"Path", 0, REG_EXPAND_SZ,
-                                    reinterpret_cast<const BYTE*>(res.cleanedPathValue.c_str()),
-                                    static_cast<DWORD>((res.cleanedPathValue.size() + 1) * sizeof(wchar_t)));
-        return st == ERROR_SUCCESS;
+                                    reinterpret_cast<const BYTE*>(cleaned.c_str()),
+                                    static_cast<DWORD>((cleaned.size() + 1) * sizeof(wchar_t)));
+        if (st != ERROR_SUCCESS) {
+            removedDead.clear();
+            removedDup.clear();
+            return false;
+        }
+        return true;
     };
-    bool userPathOk = fixUserPath && cleanEnvPath(HKEY_CURRENT_USER, L"Environment");
-    bool sysPathOk = fixSysPath && cleanEnvPath(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment");
+
+    std::unordered_set<std::wstring> userRemovedDead, userRemovedDup;
+    std::unordered_set<std::wstring> sysRemovedDead, sysRemovedDup;
+    bool userPathOk = cleanSelectedEnvPath(HKEY_CURRENT_USER, L"Environment",
+                                           userDeadKeys, userDupKeys, userRemovedDead, userRemovedDup);
+    bool sysPathOk = cleanSelectedEnvPath(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+                                          sysDeadKeys, sysDupKeys, sysRemovedDead, sysRemovedDup);
     if (userPathOk || sysPathOk) {
         DWORD_PTR resMsg = 0;
         SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"Environment"),
@@ -955,8 +1115,18 @@ bool FixRegistryDoctorItems(
     for (auto& it : items) {
         if (!it.selected) continue;
         if (it.kind == DoctorItemKind::PathDeadOrDuplicate) {
-            if ((StartsWithI(it.regPath, L"HKCU\\") && userPathOk) ||
-                (StartsWithI(it.regPath, L"HKLM\\") && sysPathOk)) {
+            std::wstring entry = extractPathEntry(it);
+            std::wstring key = CanonicalKey(ExpandEnv(StripQuotes(entry)));
+            bool isUser = StartsWithI(it.regPath, L"HKCU\\");
+            bool fixed = false;
+            if (it.isDuplicate && !it.isDead) {
+                fixed = isUser ? (userPathOk && userRemovedDup.count(key) > 0)
+                               : (sysPathOk && sysRemovedDup.count(key) > 0);
+            } else {
+                fixed = isUser ? (userPathOk && userRemovedDead.count(key) > 0)
+                               : (sysPathOk && sysRemovedDead.count(key) > 0);
+            }
+            if (fixed) {
                 ++outFixedCount;
                 it.selected = false;
             }
@@ -964,7 +1134,7 @@ bool FixRegistryDoctorItems(
         }
         HKEY root = nullptr;
         std::wstring sub;
-        if (!ParseRegistryPath(it.regPath, root, sub)) continue;
+        if (!ParseRegistryPath(it.regPath, root, sub) || sub.empty()) continue;
         if (it.kind == DoctorItemKind::FirewallDeadRule) {
             HKeyGuard hKey;
             if (RegOpenKeyExW(root, sub.c_str(), 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
@@ -980,96 +1150,10 @@ bool FixRegistryDoctorItems(
             }
         }
     }
-    return true;
-}
-
-std::vector<InstalledAppEntry> ListInstalledApps() {
-    std::vector<InstalledAppEntry> out;
-    std::unordered_set<std::wstring> seen;
-    CollectAppsFromHive(HKEY_LOCAL_MACHINE, true, false, seen, out);
-    CollectAppsFromHive(HKEY_LOCAL_MACHINE, true, true, seen, out);
-    CollectAppsFromHive(HKEY_CURRENT_USER, false, false, seen, out);
-    std::sort(out.begin(), out.end(), [](const InstalledAppEntry& a, const InstalledAppEntry& b) {
-        return a.estimatedBytes > b.estimatedBytes;
-    });
-    return out;
-}
-
-ScanReport ScanLeftoversForApp(const InstalledAppEntry& app, std::atomic<bool>& cancelFlag) {
-    ScanReport rep;
-    std::wstring token = NormalizeAppToken(app.displayName);
-    RuleResult rule;
-    rule.id = "app_uninstall_residue";
-    rule.category = CategoryId::InstallLeftovers;
-    rule.name = sysclean::i18n::Text(L"卸载残留: ") + app.displayName;
-    rule.description = sysclean::i18n::Text(L"卸载后定向追踪到的目录与注册表配置尾巴");
-    rule.risk = RiskLevel::Moderate;
-
-    // 1. InstallLocation if still on disk
-    std::wstring loc = TrimTrailingSlash(NormalizeSlashes(StripQuotes(ExpandEnv(app.installLocation))));
-    if (!loc.empty() && IsFixedLocalPath(loc) && IsDirectoryRaw(loc)) {
-        std::wstring leaf = GetFileName(loc);
-        if (!IsProtectedDirectoryName(leaf)) {
-            TreeStats st = MeasureDirectoryTree(loc, cancelFlag, 6, 4000);
-            CleanItem ci;
-            ci.path = loc;
-            ci.sizeBytes = st.totalBytes;
-            ci.actionKind = ItemActionKind::DeleteDirectoryTree;
-            ci.detail = sysclean::i18n::Text(L"原安装目录残留");
-            ci.selected = true;
-            rule.items.push_back(std::move(ci));
-        }
-    }
-
-    // 2. AppData / ProgramData direct name match
-    if (token.size() >= 4) {
-        for (const auto& root : {GetKnownFolder(FOLDERID_RoamingAppData), GetKnownFolder(FOLDERID_LocalAppData), GetKnownFolder(FOLDERID_ProgramData)}) {
-            if (root.empty() || !IsDirectoryRaw(root)) continue;
-            WIN32_FIND_DATAW wfd = {};
-            FindGuard fg(FindFirstFileW(JoinPath(root, L"*").c_str(), &wfd));
-            if (!fg.valid()) continue;
-            do {
-                if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-                std::wstring name = wfd.cFileName;
-                if (IsProtectedDirectoryName(name)) continue;
-                if (NormalizeAppToken(name) == token) {
-                    std::wstring full = JoinPath(root, name);
-                    TreeStats st = MeasureDirectoryTree(full, cancelFlag, 5, 3000);
-                    CleanItem ci;
-                    ci.path = full;
-                    ci.sizeBytes = st.totalBytes;
-                    ci.actionKind = ItemActionKind::DeleteDirectoryTree;
-                    ci.detail = sysclean::i18n::Text(L"匹配软件名的配置/缓存残留");
-                    ci.selected = false;
-                    rule.items.push_back(std::move(ci));
-                }
-            } while (FindNextFileW(fg, &wfd));
-        }
-    }
-
-    if (!rule.items.empty()) rep.rules.push_back(std::move(rule));
-    return rep;
-}
-
-bool LaunchAppUninstallerAndWait(const InstalledAppEntry& app, const std::atomic<bool>& cancelFlag, std::wstring& outError) {
-    outError.clear();
-    std::wstring cmd = ExpandEnv(app.uninstallString);
-    if (cmd.empty()) {
-        outError = sysclean::i18n::Text(L"卸载命令为空");
+    if (selectedCount > 0 && outFixedCount == 0) {
+        outError = sysclean::i18n::Text(L"所选注册表异常项均未能修复");
         return false;
     }
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-        outError = sysclean::i18n::Text(L"启动卸载程序失败，错误码 ") + std::to_wstring(GetLastError());
-        return false;
-    }
-    while (!cancelFlag.load()) {
-        if (WaitForSingleObject(pi.hProcess, 250) == WAIT_OBJECT_0) break;
-    }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
     return true;
 }
 
@@ -1078,7 +1162,6 @@ StartupMgrReport ScanStartupAndComponents(std::atomic<bool>& cancelFlag) {
     StartupMgrReport rep;
     rep.startupItems = ScanStartupItems(cancelFlag);
     if (!cancelFlag.load()) rep.doctorItems = ScanRegistryDoctor(cancelFlag);
-    if (!cancelFlag.load()) rep.installedApps = ListInstalledApps();
     rep.durationSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return rep;
 }
@@ -1089,7 +1172,6 @@ std::string StartupMgrReportToJson(const StartupMgrReport& report) {
     oss << "  \"durationSeconds\": " << report.durationSeconds << ",\n";
     oss << "  \"startupCount\": " << report.startupItems.size() << ",\n";
     oss << "  \"doctorItemCount\": " << report.doctorItems.size() << ",\n";
-    oss << "  \"installedAppCount\": " << report.installedApps.size() << ",\n";
     oss << "  \"sampleStartup\": [\n";
     size_t maxS = std::min<size_t>(report.startupItems.size(), 15);
     for (size_t i = 0; i < maxS; ++i) {

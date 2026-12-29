@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <unordered_set>
+#include <vector>
 
 namespace sysclean::scanners {
 
@@ -88,7 +89,7 @@ void CollectDirectoryChildren(
             TreeStats st = MeasureDirectoryTree(full, cancelFlag, 10, 12000);
             uint64_t newest = st.newestWriteUnix > 0 ? st.newestWriteUnix : FileTimeToUnixSeconds(wfd.ftLastWriteTime);
             uint64_t now = NowUnixSeconds();
-            if (minAgeSeconds > 0 && newest > 0 && now > newest && static_cast<int64_t>(now - newest) < minAgeSeconds) {
+            if (minAgeSeconds > 0 && !util::IsOlderThanMinAge(newest, now, minAgeSeconds)) {
                 continue;
             }
             if (st.totalBytes == 0 && st.fileCount == 0 && st.dirCount > 0) continue;
@@ -197,16 +198,21 @@ void CollectActiveMsiPackages(
 
     // 1. Native msi.dll products
     wchar_t prodCode[39] = {};
-    wchar_t sidBuf[128] = {};
+    std::vector<wchar_t> sidBuf(128, L'\0');
     MSIINSTALLCONTEXT ctx = MSIINSTALLCONTEXT_NONE;
     for (DWORD i = 0; i < 65536; ++i) {
         if (cancelFlag.load(std::memory_order_relaxed)) return;
-        DWORD sidLen = 128;
-        UINT rc = MsiEnumProductsExW(nullptr, targetSid, ctxMask, i, prodCode, &ctx, sidBuf, &sidLen);
-        if (rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA) break;
+        DWORD sidLen = static_cast<DWORD>(sidBuf.size());
+        UINT rc = MsiEnumProductsExW(nullptr, targetSid, ctxMask, i, prodCode, &ctx, sidBuf.data(), &sidLen);
+        if (rc == ERROR_MORE_DATA) {
+            sidBuf.assign(static_cast<size_t>(sidLen) + 1, L'\0');
+            sidLen = static_cast<DWORD>(sidBuf.size());
+            rc = MsiEnumProductsExW(nullptr, targetSid, ctxMask, i, prodCode, &ctx, sidBuf.data(), &sidLen);
+        }
+        if (rc != ERROR_SUCCESS) break;
         wchar_t lp[MAX_PATH] = {};
         DWORD lpLen = MAX_PATH;
-        if (MsiGetProductInfoExW(prodCode, sidLen > 0 ? sidBuf : nullptr, ctx, INSTALLPROPERTY_LOCALPACKAGE, lp, &lpLen) == ERROR_SUCCESS) {
+        if (MsiGetProductInfoExW(prodCode, sidLen > 0 ? sidBuf.data() : nullptr, ctx, INSTALLPROPERTY_LOCALPACKAGE, lp, &lpLen) == ERROR_SUCCESS) {
             RecordMsiFile(lp, activeSet);
         }
     }
@@ -226,13 +232,19 @@ void CollectActiveMsiPackages(
     wchar_t targetProd[39] = {};
     for (DWORD i = 0; i < 65536; ++i) {
         if (cancelFlag.load(std::memory_order_relaxed)) return;
-        DWORD sidLen = 128;
+        DWORD sidLen = static_cast<DWORD>(sidBuf.size());
         UINT rc = MsiEnumPatchesExW(nullptr, targetSid, ctxMask, MSIPATCHSTATE_ALL, i,
-                                    patchCode, targetProd, &ctx, sidBuf, &sidLen);
-        if (rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA) break;
+                                    patchCode, targetProd, &ctx, sidBuf.data(), &sidLen);
+        if (rc == ERROR_MORE_DATA) {
+            sidBuf.assign(static_cast<size_t>(sidLen) + 1, L'\0');
+            sidLen = static_cast<DWORD>(sidBuf.size());
+            rc = MsiEnumPatchesExW(nullptr, targetSid, ctxMask, MSIPATCHSTATE_ALL, i,
+                                   patchCode, targetProd, &ctx, sidBuf.data(), &sidLen);
+        }
+        if (rc != ERROR_SUCCESS) break;
         wchar_t lp[MAX_PATH] = {};
         DWORD lpLen = MAX_PATH;
-        if (MsiGetPatchInfoExW(patchCode, targetProd, sidLen > 0 ? sidBuf : nullptr, ctx, INSTALLPROPERTY_LOCALPACKAGE, lp, &lpLen) == ERROR_SUCCESS) {
+        if (MsiGetPatchInfoExW(patchCode, targetProd, sidLen > 0 ? sidBuf.data() : nullptr, ctx, INSTALLPROPERTY_LOCALPACKAGE, lp, &lpLen) == ERROR_SUCCESS) {
             RecordMsiFile(lp, activeSet);
         }
     }
@@ -280,7 +292,18 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
         };
         for (const auto& dir : tempRoots) {
             if (dir.empty() || !IsDirectoryRaw(dir)) continue;
-            std::wstring key = CanonicalKey(dir);
+            std::wstring canonical = dir;
+            std::wstring longInput = ToLongPath(dir);
+            DWORD needed = GetLongPathNameW(longInput.c_str(), nullptr, 0);
+            if (needed > 0) {
+                std::wstring expanded(static_cast<size_t>(needed), L'\0');
+                DWORD written = GetLongPathNameW(longInput.c_str(), expanded.data(), needed);
+                if (written > 0 && written < needed) {
+                    expanded.resize(static_cast<size_t>(written));
+                    canonical = std::move(expanded);
+                }
+            }
+            std::wstring key = CanonicalKey(canonical);
             if (!seenRoots.insert(key).second) continue;
             CollectFilesImpl(dir, 3600, ctx.cancelFlag, 0, 8, 4000, false, sysclean::i18n::Text(L"超过 1 小时的用户临时文件"), rule.items);
         }
@@ -317,12 +340,16 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
         rule.description = sysclean::i18n::Text(L"清理未被资源管理器占用的旧 thumbcache / iconcache 数据库文件");
         rule.risk = RiskLevel::Safe;
         std::wstring expDir = JoinPath(localApp, L"Microsoft\\Windows\\Explorer");
-        if (IsDirectoryRaw(expDir)) {
+        DWORD expAttrs = GetFileAttributesW(ToLongPath(expDir).c_str());
+        if (expAttrs != INVALID_FILE_ATTRIBUTES && (expAttrs & FILE_ATTRIBUTE_DIRECTORY) &&
+            !IsReparsePoint(expAttrs) && !IsCloudPlaceholder(expAttrs)) {
             std::wstring search = JoinPath(expDir, L"*.db");
             WIN32_FIND_DATAW wfd = {};
             FindGuard fg(FindFirstFileW(search.c_str(), &wfd));
             if (fg.valid()) {
                 do {
+                    if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                    if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) continue;
                     std::wstring name = ToLower(wfd.cFileName);
                     if (!StartsWithI(name, L"thumbcache_") && !StartsWithI(name, L"iconcache_")) continue;
                     std::wstring full = JoinPath(expDir, wfd.cFileName);
@@ -456,7 +483,10 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
         std::wstring memDmp = JoinPath(winDir, L"MEMORY.DMP");
         if (PathExistsRaw(memDmp)) {
             WIN32_FILE_ATTRIBUTE_DATA fad = {};
-            if (GetFileAttributesExW(memDmp.c_str(), GetFileExInfoStandard, &fad)) {
+            if (GetFileAttributesExW(memDmp.c_str(), GetFileExInfoStandard, &fad) &&
+                !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                !IsReparsePoint(fad.dwFileAttributes) &&
+                !IsCloudPlaceholder(fad.dwFileAttributes)) {
                 CleanItem item;
                 item.path = memDmp;
                 item.sizeBytes = CombineFileSize(fad.nFileSizeHigh, fad.nFileSizeLow);
@@ -497,7 +527,9 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
         // Safety gate: only scan C:\Windows\Installer when elevated and MSI DB enumeration looks complete
         if (ctx.isAdmin && activeMsi.size() >= 5) {
             std::wstring installerDir = JoinPath(winDir, L"Installer");
-            if (IsDirectoryRaw(installerDir)) {
+            DWORD instAttrs = GetFileAttributesW(ToLongPath(installerDir).c_str());
+            if (instAttrs != INVALID_FILE_ATTRIBUTES && (instAttrs & FILE_ATTRIBUTE_DIRECTORY) &&
+                !IsReparsePoint(instAttrs) && !IsCloudPlaceholder(instAttrs)) {
                 std::wstring search = JoinPath(installerDir, L"*");
                 WIN32_FIND_DATAW wfd = {};
                 FindGuard fg(FindFirstFileExW(search.c_str(), FindExInfoBasic, &wfd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
@@ -505,6 +537,7 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
                     do {
                         if (ctx.cancelFlag.load(std::memory_order_relaxed)) break;
                         if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                        if (IsReparsePoint(wfd.dwFileAttributes) || IsCloudPlaceholder(wfd.dwFileAttributes)) continue;
                         std::wstring name = wfd.cFileName;
                         std::wstring ext = GetExtensionLower(name);
                         if (ext != L".msi" && ext != L".msp") continue;

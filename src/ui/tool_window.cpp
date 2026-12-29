@@ -9,15 +9,19 @@ LRESULT CALLBACK ToolWindow::proc(HWND h,UINT m,WPARAM w,LPARAM l){
     }
     if(!p)return DefWindowProcW(h,m,w,l);
     switch(m){
-    case WM_CLOSE:
+    case WM_CLOSE:{
+        LRESULT r=0;
+        const bool handled=p->message(m,w,l,r);
         if(p->busy()){p->closing=true;p->cancel=true;return 0;}
+        if(handled)return r;
         DestroyWindow(h);return 0;
+    }
     case WM_APP+500:{
         if(!p->busy())return 0;
         p->worker.join();
         auto done=std::move(p->finish);
         if(p->closing){DestroyWindow(h);return 0;}
-        if(p->failed){p->failed=false;p->info(sysclean::i18n::Text(L"后台操作失败，请检查文件和可用资源。"));}
+        if(p->failed){p->failed=false;p->info(sysclean::i18n::Text(L"后台操作失败，请检查文件和可用资源。"));p->onAsyncFailed();}
         else if(done)done();
         return 0;
     }
@@ -25,9 +29,12 @@ LRESULT CALLBACK ToolWindow::proc(HWND h,UINT m,WPARAM w,LPARAM l){
     case WM_ERASEBKGND:{
         RECT r;GetClientRect(h,&r);FillRect((HDC)w,&r,p->bg);return 1;
     }
-    case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX:
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX:{
+        LRESULT r=0;
+        if(p->hwnd&&p->message(m,w,l,r))return r;
         SetTextColor((HDC)w,p->dark?RGB(235,240,248):RGB(25,38,55));
         SetBkColor((HDC)w,p->dark?RGB(24,30,40):RGB(246,248,252));return (LRESULT)p->bg;
+    }
     case WM_NCDESTROY:SetWindowLongPtrW(h,GWLP_USERDATA,0);p->hwnd=nullptr;break;
     }
     LRESULT r=0;
@@ -36,7 +43,8 @@ LRESULT CALLBACK ToolWindow::proc(HWND h,UINT m,WPARAM w,LPARAM l){
     return DefWindowProcW(h,m,w,l);
 }
 void ToolWindow::show(HWND parent,bool night,const wchar_t* title,int w,int h,bool smoke){
-    dark=night;dpi=GetDpiForWindow(parent);if(!dpi)dpi=96;
+    UINT parentDpi=GetDpiForWindow(parent);if(!parentDpi)parentDpi=96;
+    dark=night;dpi=static_cast<int>(parentDpi);
     MONITORINFO mon{};mon.cbSize=sizeof(mon);
     GetMonitorInfoW(MonitorFromWindow(parent,MONITOR_DEFAULTTONEAREST),&mon);
     auto a=mon.rcWork;
@@ -49,7 +57,7 @@ void ToolWindow::show(HWND parent,bool night,const wchar_t* title,int w,int h,bo
     font=CreateFontW(-px(15),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,sysclean::i18n::CurrentLanguage()==sysclean::i18n::Language::English?L"Segoe UI":L"Microsoft YaHei UI");
     bg=CreateSolidBrush(dark?RGB(24,30,40):RGB(246,248,252));
     RECT bounds{0,0,px(w),px(h)};DWORD style=WS_CAPTION|WS_SYSMENU|WS_CLIPCHILDREN;
-    AdjustWindowRectExForDpi(&bounds,style,FALSE,0,GetDpiForWindow(parent));
+    AdjustWindowRectExForDpi(&bounds,style,FALSE,0,parentDpi);
     int width=bounds.right-bounds.left,height=bounds.bottom-bounds.top;
     HWND win=CreateWindowExW(0,wc.lpszClassName,title,style,(a.left+a.right-width)/2,(a.top+a.bottom-height)/2,
                              width,height,parent,nullptr,inst,this);
@@ -69,7 +77,7 @@ void ToolWindow::show(HWND parent,bool night,const wchar_t* title,int w,int h,bo
             if(msg.message==WM_KEYDOWN&&msg.wParam==VK_ESCAPE){PostMessageW(win,WM_CLOSE,0,0);continue;}
             if(!IsDialogMessageW(win,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}
         }
-        if(worker.joinable()){cancel=true;worker.join();}
+        if(worker.joinable()){closing=true;cancel=true;worker.join();}
         if(hwnd)DestroyWindow(hwnd);
         EnableWindow(parent,TRUE);if(!smoke)SetActiveWindow(parent);
     }

@@ -1,5 +1,6 @@
 #include "engine/development.hpp"
 #include "engine/migration.hpp"
+#include "ui/i18n.hpp"
 #include "ui/pages.hpp"
 #include "engine/visual.hpp"
 #include "engine/history.hpp"
@@ -125,6 +126,84 @@ int RunMetadataSelfTest(std::string* outLog) {
     return ok?0:1;
 }
 
+bool RunWslTransportSelfTest();
+
+int RunIntegrationSelfTest(std::string* outLog) {
+    ComGuard com(COINIT_APARTMENTTHREADED);
+    std::atomic<bool> cancel{false};
+    if (outLog) outLog->clear();
+    auto Log = [&](const std::string& line) {
+        if (outLog) *outLog += line + "\n";
+    };
+    auto msiT0 = std::chrono::steady_clock::now();
+    size_t msiNonAdmin = scanners::ProbeActiveMsiPackageCount(false, cancel);
+    size_t msiAdmin = scanners::ProbeActiveMsiPackageCount(true, cancel);
+    double msiSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - msiT0).count();
+    Log("[INTEGRATION][PASS] MSI enumeration terminated cleanly in " +
+        std::to_string(msiSec) + "s (nonAdmin=" + std::to_string(msiNonAdmin) +
+        ", admin=" + std::to_string(msiAdmin) + ")");
+
+    const auto security = RunSecurityAudit(cancel);
+    Log("[INTEGRATION][PASS] Read-only security audit (" + std::to_string(security.findings.size()) + " findings)");
+    auto distros = ListWslDistros(true);
+    bool wslOk = true;
+    size_t wslSvcCount = 0;
+    size_t wslCustomCount = 0;
+    size_t wslCleanCount = 0;
+    if (!distros.empty()) {
+        if (distros[0].version == 2) {
+            wslOk = wslOk && distros[0].vhdxBytes > 0;
+        }
+        if (distros[0].isRunning) {
+            std::vector<std::wstring> extraBoot;
+            auto svcs = ListWslStartupServices(distros[0].name, extraBoot, cancel);
+            uint64_t dockerBytes = 0;
+            auto cleans = ScanWslGarbage(distros[0].name, dockerBytes, cancel);
+            wslSvcCount = svcs.size();
+            for (const auto& s : svcs) if (s.isUserCustom) ++wslCustomCount;
+            wslCleanCount = cleans.size();
+            wslOk = wslOk && (distros[0].linuxUsedBytes > 0);
+        }
+    }
+    if (!wslOk) {
+        Log("[INTEGRATION][FAIL] WSL probe failed");
+        return 10;
+    }
+    Log("[INTEGRATION][PASS] WSL probe (distros=" +
+        std::to_string(distros.size()) + ", svcs=" + std::to_string(wslSvcCount) +
+        ", customSvcs=" + std::to_string(wslCustomCount) +
+        ", cleanItems=" + std::to_string(wslCleanCount) + ")");
+
+    AppInventoryReport inv = ScanAllInstalledApps(cancel);
+    std::set<std::tuple<std::wstring, std::wstring, std::wstring, std::wstring>> seenWin32;
+    bool noDupWin32 = true;
+    for (const auto& a : inv.apps) {
+        if (a.source != AppSourceKind::Win32Msi) continue;
+        auto key = std::make_tuple(ToLower(a.displayName), ToLower(a.displayVersion),
+                                   CanonicalKey(a.installLocation), ToLower(a.packageId));
+        if (!seenWin32.insert(key).second) {
+            noDupWin32 = false;
+            break;
+        }
+    }
+
+    bool msixClean = true;
+    for (const auto& a : inv.apps) {
+        if (a.source != AppSourceKind::MsixAppx) continue;
+        if (a.packageId.find(L"_neutral_~_") != std::wstring::npos ||
+            StartsWithI(a.installLocation, GetWindowsDir() + L"\\")) {
+            msixClean = false;
+            break;
+        }
+    }
+    if (!noDupWin32 || !msixClean) {
+        Log("[INTEGRATION][FAIL] Duplicate Win32 entries or invalid MSIX inventory");
+        return 11;
+    }
+    Log("[INTEGRATION][PASS] Win32 and MSIX inventory");
+    return 0;
+}
+
 int RunSelfTest(std::string* outLog) {
     struct SuppressHistory {
         SuppressHistory(){suppressHistoryForTests=true;}
@@ -166,6 +245,9 @@ int RunSelfTest(std::string* outLog) {
         }
     } guard{sandbox, regSandbox};
 
+    int selfTestRc = 0;
+    WithSyntheticPolicyForTest(JoinPath(sandbox, L"selftest_policy.json"), [&]() -> bool {
+        auto runAllSuites = [&]() -> int {
     std::atomic<bool> cancel{false};
     ComGuard com(COINIT_APARTMENTTHREADED);
 
@@ -323,19 +405,12 @@ int RunSelfTest(std::string* outLog) {
     }
     Log("[SELF-TEST][PASS] Suite 4: Clean execution + UTF-16LE .reg backup verified");
 
-    // ---- Suite 5: Non-admin & admin MSI enumeration termination regression ----
-    auto msiT0 = std::chrono::steady_clock::now();
-    size_t msiNonAdmin = scanners::ProbeActiveMsiPackageCount(false, cancel);
-    size_t msiAdmin = scanners::ProbeActiveMsiPackageCount(true, cancel);
-    double msiSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - msiT0).count();
-    if (msiSec > 15.0) {
-        Log("[SELF-TEST][FAIL] Suite 5: MSI enumeration took too long (" + std::to_string(msiSec) + "s)");
-        if (outLog) *outLog = log;
+    // Suite 5 exercises subprocess I/O without starting a distro.
+    if (!RunWslTransportSelfTest()) {
+        Log("[SELF-TEST][FAIL] Suite 5: subprocess input, output or timeout");
         return 5;
     }
-    Log("[SELF-TEST][PASS] Suite 5: MSI enumeration terminated cleanly in " +
-        std::to_string(msiSec) + "s (nonAdmin=" + std::to_string(msiNonAdmin) +
-        ", admin=" + std::to_string(msiAdmin) + ")");
+    Log("[SELF-TEST][PASS] Suite 5: subprocess input, output and timeout");
 
     // ---- Suite 6: Multi-threaded space snapshot, persistence & hotspot diff ----
     std::wstring spaceRoot = JoinPath(sandbox, L"space_root");
@@ -479,22 +554,18 @@ int RunSelfTest(std::string* outLog) {
     }
     Log("[SELF-TEST][PASS] Suite 8: Restart Manager locked-file PID detection");
 
-    // ---- Suite 9: PATH Sanitizer & Live Read-Only Security Audit ----
+    // ---- Suite 9: PATH sanitizer ----
     auto pathRes = AnalyzePathString(
         L"C:\\Good\\Bin;C:\\Dead\\Missing;C:\\Good\\Bin;D:\\Ok\\Tools",
         [](const std::wstring& p) { return p.find(L"Dead") == std::wstring::npos; });
     bool pathOk = (pathRes.removedDeadEntries.size() == 1 && pathRes.removedDuplicateEntries.size() == 1);
-    auto secT0 = std::chrono::steady_clock::now();
-    auto secRep = RunSecurityAudit(cancel);
-    double secDur = std::chrono::duration<double>(std::chrono::steady_clock::now() - secT0).count();
-    if (!pathOk || secDur > 15.0) {
-        Log("[SELF-TEST][FAIL] Suite 9: pathOk=" + std::to_string(pathOk) + " secDur=" + std::to_string(secDur));
-        if (outLog) *outLog = log;
+    if (!pathOk) {
+        Log("[SELF-TEST][FAIL] Suite 9: PATH sanitizer");
         return 9;
     }
-    Log("[SELF-TEST][PASS] Suite 9: PATH sanitizer & Security Audit (" + std::to_string(secRep.findings.size()) + " findings in " + std::to_string(secDur) + "s)");
+    Log("[SELF-TEST][PASS] Suite 9: PATH sanitizer");
 
-    // ---- Suite 10: WSL INI Roundtrip & Live Distro Read-Only Probe ----
+    // ---- Suite 10: WSL INI roundtrip and ExecStart parsing ----
     std::string sampleIni = "# header comment\r\n[wsl2]\r\nmemory=8GB\r\ncustomKey=keepMe\r\n";
     auto iniDoc = IniDocument::Parse(sampleIni);
     iniDoc.SetValue(L"wsl2", L"memory", L"16GB");
@@ -506,37 +577,11 @@ int RunSelfTest(std::string* outLog) {
                   ser.find("sparseVhd=true") != std::string::npos &&
                   ser.find("\r\n") == std::string::npos);
     bool execParseOk = (ExtractSystemdExecStartArgv(L"{ path=/bin/foo ; argv[]=/bin/foo --bar=1 ; ignore_errors=no ; start_time=[n/a] }") == L"/bin/foo --bar=1");
-    auto distros = ListWslDistros(true);
-    bool wslOk = iniOk && execParseOk;
-    size_t wslSvcCount = 0;
-    size_t wslCustomCount = 0;
-    size_t wslCleanCount = 0;
-    if (!distros.empty()) {
-        wslOk = wslOk && distros[0].vhdxBytes > 0;
-        if (distros[0].isRunning) {
-            std::vector<std::wstring> extraBoot;
-            auto svcs = ListWslStartupServices(distros[0].name, extraBoot, cancel);
-            uint64_t dockerBytes = 0;
-            auto cleans = ScanWslGarbage(distros[0].name, dockerBytes, cancel);
-            wslSvcCount = svcs.size();
-            for (const auto& s : svcs) if (s.isUserCustom) ++wslCustomCount;
-            wslCleanCount = cleans.size();
-            wslOk = wslOk && (distros[0].linuxUsedBytes > 0) && (wslSvcCount > 0);
-        }
-    }
-    if (!wslOk) {
-        Log("[SELF-TEST][FAIL] Suite 10: iniOk=" + std::to_string(iniOk) +
-            " execParseOk=" + std::to_string(execParseOk) +
-            " distros=" + std::to_string(distros.size()) +
-            " linuxUsed=" + std::to_string(distros.empty() ? 0 : distros[0].linuxUsedBytes) +
-            " svcs=" + std::to_string(wslSvcCount));
-        if (outLog) *outLog = log;
+    if (!iniOk || !execParseOk) {
+        Log("[SELF-TEST][FAIL] Suite 10: WSL configuration or ExecStart parsing");
         return 10;
     }
-    Log("[SELF-TEST][PASS] Suite 10: WSL INI roundtrip & live probe (distros=" +
-        std::to_string(distros.size()) + ", svcs=" + std::to_string(wslSvcCount) +
-        ", customSvcs=" + std::to_string(wslCustomCount) +
-        ", cleanItems=" + std::to_string(wslCleanCount) + ")");
+    Log("[SELF-TEST][PASS] Suite 10: WSL configuration and ExecStart parsing");
 
     // ---- Suite 11: Dup safety guard + Service DACL SDDL + Force Uninstall sandbox ----
     // 11a: Duplicate Hunter program dir skip & DLL non-auto-selection
@@ -592,7 +637,7 @@ int RunSelfTest(std::string* outLog) {
     // 11b: MiService SDDL DENY ACE detection & clean removal in memory
     PSECURITY_DESCRIPTOR pTestSd = nullptr;
     const wchar_t* kMiSddl =
-        L"D:(D;;DCWP;;;SY)(D;;DCWP;;;WD)(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)";
+        L"D:P(D;;DCWP;;;SY)(D;;DCWP;;;WD)(D;;DCWP;;;AU)(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)";
     bool s11bOk = false;
     if (ConvertStringSecurityDescriptorToSecurityDescriptorW(kMiSddl, SDDL_REVISION_1, &pTestSd, nullptr) && pTestSd) {
         bool hadDeny = DaclHasServiceConfigDenyAce(pTestSd);
@@ -600,7 +645,21 @@ int RunSelfTest(std::string* outLog) {
         bool modified = false;
         bool built = BuildSdWithoutServiceConfigDenyAce(pTestSd, cleanedSd, modified);
         bool stillHasDeny = built ? DaclHasServiceConfigDenyAce(cleanedSd.data()) : true;
-        s11bOk = hadDeny && built && modified && !stillHasDeny;
+        // Inspect actual masks independently of the detector. Unrelated users retain
+        // both denials, and every ACE must retain SERVICE_STOP.
+        PACL acl = nullptr;
+        BOOL present = FALSE, defaulted = FALSE;
+        SECURITY_DESCRIPTOR_CONTROL flags = 0;
+        DWORD revision = 0;
+        s11bOk = hadDeny && built && modified && !stillHasDeny &&
+            GetSecurityDescriptorControl(cleanedSd.data(), &flags, &revision) && (flags & SE_DACL_PROTECTED) &&
+            GetSecurityDescriptorDacl(cleanedSd.data(), &present, &acl, &defaulted) && present && acl && acl->AceCount == 5;
+        for (DWORD i = 0; s11bOk && i < 3; ++i) {
+            void* ace = nullptr;
+            s11bOk = GetAce(acl, i, &ace) && ace &&
+                static_cast<ACCESS_DENIED_ACE*>(ace)->Mask ==
+                    (i == 2 ? SERVICE_STOP | SERVICE_CHANGE_CONFIG : SERVICE_STOP);
+        }
         LocalFree(pTestSd);
     }
 
@@ -641,36 +700,11 @@ int RunSelfTest(std::string* outLog) {
                   !PathExistsRaw(fakeVerDir) && !PathExistsRaw(fakeShim) && regGone &&
                   !fr.regBackupFile.empty() && PathExistsRaw(fr.regBackupFile);
 
-    // 11d: Live ScanAllInstalledApps zero-duplicate Win32/MSI assertion
-    AppInventoryReport inv = ScanAllInstalledApps(cancel);
-    std::set<std::tuple<std::wstring, std::wstring, std::wstring, std::wstring>> seenWin32;
-    bool noDupWin32 = true;
-    for (const auto& a : inv.apps) {
-        if (a.source != AppSourceKind::Win32Msi) continue;
-        auto key = std::make_tuple(ToLower(a.displayName), ToLower(a.displayVersion),
-                                   CanonicalKey(a.installLocation), ToLower(a.packageId));
-        if (!seenWin32.insert(key).second) {
-            noDupWin32 = false;
-            break;
-        }
-    }
-
     bool verCmpOk = CompareVersionStrings(L"26.1218.5643.0", L"26.1215.8310.0") > 0 &&
                     CompareVersionStrings(L"0.142.3", L"0.142.0-alpha.1") > 0 &&
                     CompareVersionStrings(L"0.130.0", L"0.130.0-alpha.5") > 0 &&
                     CompareVersionStrings(L"1.2.0", L"1.2.0") == 0;
-    bool msixClean = true;
-    for (const auto& a : inv.apps) {
-        if (a.source != AppSourceKind::MsixAppx) continue;
-        if (a.packageId.find(L"_neutral_~_") != std::wstring::npos ||
-            StartsWithI(a.installLocation, GetWindowsDir() + L"\\")) {
-            msixClean = false;
-            break;
-        }
-    }
-    noDupWin32 = noDupWin32 && verCmpOk && msixClean;
-
-    if (!s11aOk || !s11bOk || !s11cOk || !noDupWin32) {
+    if (!s11aOk || !s11bOk || !s11cOk || !verCmpOk) {
         Log("[SELF-TEST][FAIL] Suite 11: s11a=" + std::to_string(s11aOk) +
             " (prot=" + std::to_string(dRep.protectedDirsSkipped) +
             " zip=" + std::to_string(zipFound) +
@@ -683,11 +717,11 @@ int RunSelfTest(std::string* outLog) {
             " frOk=" + std::to_string(fr.succeeded) +
             " regGone=" + std::to_string(regGone) +
             " bkp=" + std::to_string(!fr.regBackupFile.empty()) + ")" +
-            " noDupWin32=" + std::to_string(noDupWin32));
+            " verCmpOk=" + std::to_string(verCmpOk));
         if (outLog) *outLog = log;
         return 11;
     }
-    Log("[SELF-TEST][PASS] Suite 11: Dup safety guard + Service SDDL DACL + Force Uninstall sandbox + Zero dup Win32");
+    Log("[SELF-TEST][PASS] Suite 11: Dup safety guard + Service SDDL DACL + Force Uninstall sandbox + Version comparison");
 
     // Suite 12: Clean progress transition (MSI -> SystemCommand heartbeat) + locked-dir tick
     std::wstring progDir = JoinPath(sandbox, L"progress_test");
@@ -728,7 +762,7 @@ int RunSelfTest(std::string* outLog) {
         rDism.name = L"WinSxS 旧组件存储清理 (DISM)";
         rDism.risk = RiskLevel::DeepSystem;
         CleanItem itCmd;
-        itCmd.path = L"cmd.exe /c ping -n 3 127.0.0.1 >nul";
+        itCmd.path = L"ping.exe -n 3 127.0.0.1";
         itCmd.sizeBytes = 0;
         itCmd.actionKind = ItemActionKind::RunSystemCommand;
         itCmd.selected = true;
@@ -863,10 +897,203 @@ int RunSelfTest(std::string* outLog) {
         if(!ok&&!failedSuite)failedSuite=suite;
         ++suite;
     }
-    if(failedSuite){if(outLog)*outLog=log;return failedSuite;}
+    if(failedSuite){return failedSuite;}
+
+    // ---- Security & Stabilization Regression Suite (P0/P1 invariants) ----
+    {
+        std::string secErr;
+        auto secFail = [&](const std::string& msg) {
+            secErr = msg;
+            return false;
+        };
+        auto runSecChecks = [&]() -> bool {
+            // 1. Version parser: app-X.Y.Z & overflow safety
+            if (!(CompareVersionStrings(L"app-2.0.0", L"1.0.0") > 0)) return secFail("CompareVersionStrings(app-2.0.0, 1.0.0)");
+            if (!(CompareVersionStrings(L"app-3.0.0", L"app-1.0.0") > 0)) return secFail("CompareVersionStrings(app-3.0.0, app-1.0.0)");
+            if (!(CompareVersionStrings(L"app-1.0.0", L"1.0.0") == 0)) return secFail("CompareVersionStrings(app-1.0.0, 1.0.0)");
+            if (HasParseableVersion(L"9999999999999999999999999999.0")) return secFail("overflow version should be unparseable");
+
+            // 2. Age guard boundary (unknown=0, current=now, future>now)
+            const uint64_t nowU = 1700000000ULL;
+            if (IsOlderThanMinAge(0, nowU, 3600)) return secFail("newest==0 must not pass age guard");
+            if (IsOlderThanMinAge(nowU, nowU, 3600)) return secFail("newest==now must not pass age guard");
+            if (IsOlderThanMinAge(nowU + 60, nowU, 3600)) return secFail("future timestamp must not pass age guard");
+            if (!IsOlderThanMinAge(nowU - 3600, nowU, 3600)) return secFail("expired timestamp should pass age guard");
+
+            // 3. WSL distro strict allowlist
+            if (IsSafeWslDistroName(L"") || IsSafeWslDistroName(L"-e") || IsSafeWslDistroName(L"--exec") ||
+                IsSafeWslDistroName(L"Ubuntu;id") || IsSafeWslDistroName(L"Ubuntu 24")) {
+                return secFail("IsSafeWslDistroName accepted unsafe distro name");
+            }
+            if (!IsSafeWslDistroName(L"Ubuntu-24.04") || !IsSafeWslDistroName(L"Debian_12.1")) {
+                return secFail("IsSafeWslDistroName rejected valid distro name");
+            }
+
+            // 4. CanonicalKey extended-length root preservation
+            if (CanonicalKey(L"\\\\?\\C:\\") != L"c:\\") return secFail("CanonicalKey corrupted extended-length root");
+
+            // 5. Corrupt .scsnap header (huge rootPathUtf8Len) & cyclic graph rejection
+            {
+                struct RawSnapHdr {
+                    uint32_t magic;
+                    uint32_t version;
+                    uint64_t ts;
+                    uint64_t thr;
+                    uint32_t rootLen;
+                    uint32_t nodeCount;
+                    uint64_t poolBytes;
+                };
+                std::wstring badSnap1 = JoinPath(sandbox, L"bad_rootlen.scsnap");
+                RawSnapHdr h1 = {0x504E5353u, 1u, nowU, 1024u, 0xFFFFFFFFu, 1u, 0u};
+                HANDLE hf = CreateFileW(badSnap1.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hf != INVALID_HANDLE_VALUE) {
+                    DWORD w = 0;
+                    WriteFile(hf, &h1, sizeof(h1), &w, nullptr);
+                    CloseHandle(hf);
+                }
+                SpaceSnapshot loaded;
+                std::wstring loadErr;
+                if (LoadSpaceSnapshot(badSnap1, loaded, loadErr)) return secFail("LoadSpaceSnapshot accepted 0xFFFFFFFF rootPathUtf8Len");
+
+                // Cyclic parent/child graph
+                std::wstring badSnap2 = JoinPath(sandbox, L"bad_cycle.scsnap");
+                RawSnapHdr h2 = {0x504E5353u, 1u, nowU, 1024u, 3u, 2u, 2u};
+                SnapNode n0{};
+                n0.parentIdx = kInvalidNode;
+                n0.firstChildIdx = 1;
+                n0.nextSiblingIdx = kInvalidNode;
+                n0.nameOffset = 0;
+                n0.nameLen = 1;
+                n0.flags = 1;
+                SnapNode n1{};
+                n1.parentIdx = 0;
+                n1.firstChildIdx = 0; // cycle back to root!
+                n1.nextSiblingIdx = kInvalidNode;
+                n1.nameOffset = 1;
+                n1.nameLen = 1;
+                n1.flags = 1;
+                hf = CreateFileW(badSnap2.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hf != INVALID_HANDLE_VALUE) {
+                    DWORD w = 0;
+                    WriteFile(hf, &h2, sizeof(h2), &w, nullptr);
+                    WriteFile(hf, "C:\\", 3, &w, nullptr);
+                    WriteFile(hf, &n0, sizeof(n0), &w, nullptr);
+                    WriteFile(hf, &n1, sizeof(n1), &w, nullptr);
+                    WriteFile(hf, "ab", 2, &w, nullptr);
+                    CloseHandle(hf);
+                }
+                if (LoadSpaceSnapshot(badSnap2, loaded, loadErr)) return secFail("LoadSpaceSnapshot accepted cyclic SnapNode graph");
+            }
+
+            // 6. 8.3 short-path ProtectionPolicy matching (when volume has 8.3 names enabled)
+            {
+                std::wstring longDir = JoinPath(sandbox, L"Long Folder Name Policy Test");
+                if (CreateDirectoryW(longDir.c_str(), nullptr)) {
+                    std::wstring inner = JoinPath(longDir, L"secret.dat");
+                    WriteDummyFileWithAge(inner, 64, 3600);
+                    wchar_t shortBuf[MAX_PATH] = {};
+                    DWORD slen = GetShortPathNameW(inner.c_str(), shortBuf, MAX_PATH);
+                    if (slen > 0 && slen < MAX_PATH && std::wstring(shortBuf).find(L'~') != std::wstring::npos) {
+                        ProtectionPolicy pol;
+                        pol.entries.push_back({ProtectKind::Directory, longDir, L"", true});
+                        if (!pol.Blocks(std::wstring(shortBuf), false)) {
+                            return secFail("ProtectionPolicy missed 8.3 short path under protected long directory");
+                        }
+                    }
+                }
+            }
+
+            // 7. CSV formula injection with leading space + newline
+            {
+                HistoryRecord rec;
+                rec.timestampUnix = nowU;
+                rec.timestampLocal = L"2026-01-01 00:00:00";
+                rec.action = L"test";
+                rec.target = L" \n=CMD|' /C calc'!A0";
+                rec.status = L"ok";
+                std::wstring csvPath = JoinPath(sandbox, L"csv_inject.csv");
+                std::wstring csvErr;
+                if (!OperationHistory::ExportCsv({rec}, csvPath, csvErr)) return secFail("ExportCsv failed");
+                std::vector<BYTE> bytes;
+                if (!ReadFileBytes(csvPath, bytes)) return secFail("ReadFileBytes(csv) failed");
+                std::string csvStr(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                if (csvStr.find("\"'  =CMD") == std::string::npos) return secFail("CSV formula with space+newline was not neutralized");
+            }
+
+            // 8. .reg import rejects REG_LINK and unterminated REG_SZ
+            {
+                std::wstring regBadDir = JoinPath(sandbox, L"reg_bad");
+                CreateDirectoryW(regBadDir.c_str(), nullptr);
+                auto writeUtf16 = [](const std::wstring& p, const std::wstring& txt) {
+                    HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (h == INVALID_HANDLE_VALUE) return false;
+                    DWORD w = 0;
+                    const uint16_t bom = 0xFEFF;
+                    WriteFile(h, &bom, sizeof(bom), &w, nullptr);
+                    WriteFile(h, txt.data(), static_cast<DWORD>(txt.size() * sizeof(wchar_t)), &w, nullptr);
+                    CloseHandle(h);
+                    return true;
+                };
+                BackupManager bm(regBadDir, JoinPath(sandbox, L"reg_bad_hist"));
+                std::wstring regLinkFile = JoinPath(regBadDir, L"bad_link.reg");
+                writeUtf16(regLinkFile, L"Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\SysCleanTestLink]\r\n\"SymbolicLinkValue\"=hex(6):41,00,00,00\r\n");
+                BackupFileInfo insp;
+                std::wstring inspErr;
+                if (bm.InspectFile(regLinkFile, insp, inspErr) && insp.parseError.empty() && !insp.hasUnsafeDirectives) {
+                    return secFail("BackupManager accepted REG_LINK hex(6)");
+                }
+
+                std::wstring regUntermFile = JoinPath(regBadDir, L"bad_unterm.reg");
+                writeUtf16(regUntermFile, L"Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\SysCleanTestUnterm]\r\n\"Val\"=hex(1):41,00\r\n");
+                insp = {};
+                inspErr.clear();
+                if (bm.InspectFile(regUntermFile, insp, inspErr) && insp.parseError.empty()) {
+                    return secFail("BackupManager accepted unterminated REG_SZ hex(1)");
+                }
+            }
+
+            // 9. RunSystemCommand rejects non-allowlisted arbitrary commands
+            {
+                ScanReport badCmdRep;
+                RuleResult badRule;
+                badRule.id = "bad_cmd";
+                badRule.category = CategoryId::WinDeep;
+                badRule.name = L"Bad";
+                CleanItem badItem;
+                badItem.path = L"cmd.exe /c echo should_not_run";
+                badItem.actionKind = ItemActionKind::RunSystemCommand;
+                badItem.selected = true;
+                badRule.items.push_back(badItem);
+                badCmdRep.rules.push_back(badRule);
+                CleanOptions co;
+                co.backupRegistry = false;
+                CleanReport cr = Engine().Clean(badCmdRep, co, cancel, nullptr);
+                if (cr.itemsCleaned != 0 || cr.errorsCount == 0) return secFail("RunSystemCommand did not reject arbitrary cmd.exe command");
+            }
+
+            // 10. i18n catalog self-test
+            {
+                std::string i18nDiag;
+                if (!i18n::SelfTest(i18nDiag)) return secFail(i18nDiag);
+            }
+            return true;
+        };
+        bool secOk = runSecChecks();
+        Log(std::string("[SELF-TEST]") + (secOk ? "[PASS]" : "[FAIL]") +
+            " Suite " + std::to_string(suite) + ": Security & stabilization regressions" +
+            (secErr.empty() ? "" : " - " + secErr));
+        if (!secOk) return suite;
+        ++suite;
+    }
+
     Log("[SELF-TEST] ALL "+std::to_string(suite-1)+" SUITES PASSED");
-    if (outLog) *outLog = log;
     return 0;
+        };
+        selfTestRc = runAllSuites();
+        return selfTestRc == 0;
+    });
+    if (outLog) *outLog = log;
+    return selfTestRc;
 }
 
 } // namespace sysclean

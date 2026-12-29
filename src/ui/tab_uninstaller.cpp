@@ -771,12 +771,12 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
         D2D1_RECT_F bOff = D2D1::RectF(row.right - 166, row.top + (row.bottom - row.top) * 0.5f - 15, row.right - 92, row.top + (row.bottom - row.top) * 0.5f + 15);
         D2D1_RECT_F bFrc = D2D1::RectF(row.right - 84, bOff.top, row.right - 12, bOff.bottom);
         bool offDisabled = busy || (app.source == AppSourceKind::OrphanVersion && app.uninstallCommand.empty());
-        int iOff = static_cast<int>(hits_.size());
-        if (!offDisabled) hits_.push_back({bOff, HitKind::UninstOfficialRun, static_cast<int>(idx), -1});
-        int iFrc = static_cast<int>(hits_.size());
-        if (!busy) hits_.push_back({bFrc, HitKind::UninstForceDelete, static_cast<int>(idx), -1});
-        DrawButton(bOff, sysclean::i18n::Text(L"标准卸载"), false, false, hoveredHit_ == iOff, fmtBadge_, offDisabled);
-        DrawButton(bFrc, sysclean::i18n::Text(L"强力删除"), false, true, hoveredHit_ == iFrc, fmtBadge_, busy);
+        int iOff = -1;
+        if (!offDisabled) iOff = PushClippedHit(bOff, view, HitKind::UninstOfficialRun, static_cast<int>(idx), -1);
+        int iFrc = -1;
+        if (!busy) iFrc = PushClippedHit(bFrc, view, HitKind::UninstForceDelete, static_cast<int>(idx), -1);
+        DrawButton(bOff, sysclean::i18n::Text(L"标准卸载"), false, false, iOff >= 0 && hoveredHit_ == iOff, fmtBadge_, offDisabled);
+        DrawButton(bFrc, sysclean::i18n::Text(L"强力删除"), false, true, iFrc >= 0 && hoveredHit_ == iFrc, fmtBadge_, busy);
     };
 
     for (const auto& g : groups) {
@@ -832,9 +832,8 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
             D2D1_RECT_F hdr = D2D1::RectF(card.left, card.top, card.right, card.top + kHdrH);
             int groupSlot = static_cast<int>(renderedGroupKeys_.size());
             renderedGroupKeys_.push_back(g.key);
-            int iHdr = static_cast<int>(hits_.size());
-            hits_.push_back({hdr, HitKind::UninstToggleGroup, groupSlot, -1});
-            if (hoveredHit_ == iHdr) FillRounded(hdr, 10.0f, palette_.cardHoverBg);
+            int iHdr = PushClippedHit(hdr, view, HitKind::UninstToggleGroup, groupSlot, -1);
+            if (iHdr >= 0 && hoveredHit_ == iHdr) FillRounded(hdr, 10.0f, palette_.cardHoverBg);
 
             DrawTextLine(collapsed ? L"▸" : L"▾", D2D1::RectF(card.left + 12, hdr.top, card.left + 30, hdr.bottom),
                          fmtCenterBtn_, palette_.moderate, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -847,10 +846,9 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
             float hpx = hdr.right - 16.0f;
             if (allCleanableOrphan && !busy) {
                 D2D1_RECT_F bb = D2D1::RectF(hdr.right - 150, hdr.top + 12, hdr.right - 14, hdr.bottom - 12);
-                int iB = static_cast<int>(hits_.size());
-                hits_.push_back({bb, HitKind::UninstBatchCleanOld, groupSlot, -1});
+                int iB = PushClippedHit(bb, view, HitKind::UninstBatchCleanOld, groupSlot, -1);
                 std::wstring lbl = sysclean::i18n::Text(L"清理 ") + std::to_wstring(plan.cleanableIndices.size()) + sysclean::i18n::Text(L" 个旧版");
-                DrawButton(bb, lbl.c_str(), true, true, hoveredHit_ == iB, fmtBadge_);
+                DrawButton(bb, lbl.c_str(), true, true, iB >= 0 && hoveredHit_ == iB, fmtBadge_);
                 hpx = bb.left - 10.0f;
             }
             std::wstring pill = sysclean::i18n::Text(L"并存 ") + std::to_wstring(g.idx.size()) + sysclean::i18n::Text(L" 个版本");

@@ -92,6 +92,7 @@ struct CliArgOptions {
     bool doClean = false;
     bool doJson = false;
     bool doSelfTest = false;
+    bool doIntegrationTest = false;
     bool doSmokeUi = false;
     bool doHelp = false;
     bool dryRun = false;
@@ -117,6 +118,33 @@ struct CliArgOptions {
     std::vector<std::string> invalidTokens;
 };
 
+inline std::wstring QuoteWindowsCliArg(const std::wstring& arg) {
+    if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
+        return arg;
+    }
+    std::wstring out;
+    out.push_back(L'"');
+    for (auto it = arg.begin(); ; ++it) {
+        size_t numBackslashes = 0;
+        while (it != arg.end() && *it == L'\\') {
+            ++it;
+            ++numBackslashes;
+        }
+        if (it == arg.end()) {
+            out.append(numBackslashes * 2, L'\\');
+            break;
+        } else if (*it == L'"') {
+            out.append(numBackslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+        } else {
+            out.append(numBackslashes, L'\\');
+            out.push_back(*it);
+        }
+    }
+    out.push_back(L'"');
+    return out;
+}
+
 inline CliArgOptions ParseAndValidateCliArgs(int argc, const wchar_t* const* argv) {
     CliArgOptions opts;
     opts.isGuiMode = (!argv || argc <= 1);
@@ -137,11 +165,7 @@ inline CliArgOptions ParseAndValidateCliArgs(int argc, const wchar_t* const* arg
     for (int i = 1; i < argc; ++i) {
         std::wstring arg = argv ? argv[i] : L"";
         if (i > 1) opts.forwardedArgs.push_back(L' ');
-        if (arg.find(L' ') != std::wstring::npos) {
-            opts.forwardedArgs += L"\"" + arg + L"\"";
-        } else {
-            opts.forwardedArgs += arg;
-        }
+        opts.forwardedArgs += QuoteWindowsCliArg(arg);
 
         if (arg == L"--scan") opts.doScan = true;
         else if (arg == L"--clean") opts.doClean = true;
@@ -160,8 +184,7 @@ inline CliArgOptions ParseAndValidateCliArgs(int argc, const wchar_t* const* arg
                 for (int k = 1; k <= 2; ++k) {
                     std::wstring p = argv[i + k];
                     opts.forwardedArgs.push_back(L' ');
-                    if (p.find(L' ') != std::wstring::npos) opts.forwardedArgs += L"\"" + p + L"\"";
-                    else opts.forwardedArgs += p;
+                    opts.forwardedArgs += QuoteWindowsCliArg(p);
                 }
                 i += 2;
             } else {
@@ -170,6 +193,7 @@ inline CliArgOptions ParseAndValidateCliArgs(int argc, const wchar_t* const* arg
         }
         else if (arg == L"--json") opts.doJson = true;
         else if (arg == L"--self-test") opts.doSelfTest = true;
+        else if (arg == L"--self-test-integration") opts.doIntegrationTest = true;
         else if (arg == L"--smoke-ui") opts.doSmokeUi = true;
         else if (arg == L"--allow-non-admin") opts.allowNonAdmin = true;
         else if (arg == L"--help" || arg == L"-h" || arg == L"/?") opts.doHelp = true;
@@ -227,6 +251,7 @@ inline CliArgOptions ParseAndValidateCliArgs(int argc, const wchar_t* const* arg
             (opts.doSecurityAudit ? 1 : 0) +
             (opts.doWslInfo ? 1 : 0) +
             (opts.doSelfTest ? 1 : 0) +
+            (opts.doIntegrationTest ? 1 : 0) +
             (opts.doSmokeUi ? 1 : 0);
 
         if (opts.doClean && (actionModeCount > 1 || opts.doHelp)) {

@@ -290,6 +290,13 @@ public:
         }
     }
 
+    void onAsyncFailed() override {
+        KillTimer(hwnd, kDevTimerId);
+        SendMessageW(ctl(kProgress), PBM_SETPOS, 0, 0);
+        set(kLblStatus, sysclean::i18n::Text(L"后台操作失败，请重试。"));
+        updateButtons();
+    }
+
     bool message(UINT msg, WPARAM wp, LPARAM lp, LRESULT& out) override {
         if (msg == WM_SIZE && initialized_) { relayout(); out = 0; return true; }
         if (msg == WM_TIMER && wp == kDevTimerId) { flushProgress(); out = 0; return true; }
@@ -626,6 +633,13 @@ void ShowDevelopment(HWND parent, bool dark, bool smoke) {
 } // namespace ui
 
 bool ui::TestDevUI(std::string& error) {
+    struct LangGuard {
+        sysclean::i18n::Language prev;
+        LangGuard() : prev(sysclean::i18n::CurrentLanguage()) {
+            sysclean::i18n::SetForTest(sysclean::i18n::Language::Chinese);
+        }
+        ~LangGuard() { sysclean::i18n::SetForTest(prev); }
+    } langGuard;
     auto fail = [&](const char* m) { error = m; return false; };
     std::wstring reason;
     DevTarget dep; dep.kind = DevItemKind::ProjectDependencies; dep.canClean = true; dep.path = L"C:\\w\\node_modules";

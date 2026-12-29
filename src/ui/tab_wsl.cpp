@@ -24,7 +24,9 @@ void MainWindow::StartWslRefresh() {
     if (wslWorker_.joinable()) wslWorker_.join();
     wslCancel_.store(false);
     wslBusy_ = true;
-    wslStatus_ = sysclean::i18n::Text(L"正在读取 WSL 发行版、虚拟盘占盘、.wslconfig / wsl.conf、systemd 服务与 Linux 垃圾...");
+    hasPendingWslActionMessage_ = false;
+    pendingWslActionMessage_.clear();
+    SetWslStatus(sysclean::i18n::Text(L"正在读取 WSL 发行版、虚拟盘占盘、.wslconfig / wsl.conf、systemd 服务与 Linux 垃圾..."));
     InvalidateRect(hwnd_, nullptr, FALSE);
 
     std::wstring preferred;
@@ -39,8 +41,9 @@ void MainWindow::StartWslRefresh() {
 }
 
 void MainWindow::RunWslCompactInteractive() {
-    if (wslBusy_ || wslReport_.distros.empty()) return;
-    int idx = std::clamp(selectedWslDistroIdx_, 0, static_cast<int>(wslReport_.distros.size()) - 1);
+    if (wslBusy_ || selectedWslDistroIdx_ < 0 || selectedWslDistroIdx_ >= static_cast<int>(wslReport_.distros.size()) ||
+        wslReport_.scannedDistro.empty() || !EqualsI(wslReport_.distros[selectedWslDistroIdx_].name, wslReport_.scannedDistro)) return;
+    int idx = selectedWslDistroIdx_;
     const auto distro = wslReport_.distros[idx];
 
     std::wstring msg = sysclean::i18n::Text(L"即将对 WSL 发行版「") + distro.name + sysclean::i18n::Text(L"」执行物理空间回收：\n\n"
@@ -53,31 +56,41 @@ void MainWindow::RunWslCompactInteractive() {
         return;
     }
 
+    if (wslWorker_.joinable()) wslWorker_.join();
+    wslCancel_.store(false);
+    hasPendingWslActionMessage_ = false;
+    pendingWslActionMessage_.clear();
     wslBusy_ = true;
-    wslStatus_ = sysclean::i18n::Text(L"正在准备压缩 ") + distro.vhdxPath + L"...";
+    SetWslStatus(sysclean::i18n::Text(L"正在准备压缩 ") + distro.vhdxPath + L"...");
     InvalidateRect(hwnd_, nullptr, FALSE);
 
-    if (wslWorker_.joinable()) wslWorker_.join();
     wslWorker_ = std::thread([this, distro]() {
         auto res = CompactWslVhdx(distro, wslCancel_, [this](const std::wstring& st) {
-            wslStatus_ = st;
+            SetWslStatus(st);
             InvalidateRect(hwnd_, nullptr, FALSE);
         });
         pendingWsl_ = GatherWslInfoReport(distro.name, wslCancel_);
-        wslStatus_ = res.message;
+        pendingWslActionMessage_ = res.message;
+        hasPendingWslActionMessage_ = true;
+        SetWslStatus(res.message);
         PostMessageW(hwnd_, WM_APP_WSL_DONE, 0, 0);
     });
 }
 
 bool MainWindow::HandleWslClick(const HitRect& hit) {
-    std::wstring curDistro = wslReport_.distros.empty() ? L"" : wslReport_.distros[std::clamp(selectedWslDistroIdx_, 0, static_cast<int>(wslReport_.distros.size()) - 1)].name;
+    if (wslBusy_ && hit.kind >= HitKind::WslRefresh && hit.kind <= HitKind::WslCompactVhdx) return true;
+    const bool bound = selectedWslDistroIdx_ >= 0 && selectedWslDistroIdx_ < static_cast<int>(wslReport_.distros.size()) &&
+        !wslReport_.scannedDistro.empty() && EqualsI(wslReport_.distros[selectedWslDistroIdx_].name, wslReport_.scannedDistro);
+    const std::wstring curDistro = bound ? wslReport_.scannedDistro : L"";
     switch (hit.kind) {
         case HitKind::WslRefresh:
             StartWslRefresh();
             return true;
         case HitKind::WslSelectDistro:
-            selectedWslDistroIdx_ = hit.indexA;
-            StartWslRefresh();
+            if (hit.indexA >= 0 && hit.indexA < static_cast<int>(wslReport_.distros.size())) {
+                selectedWslDistroIdx_ = hit.indexA;
+                StartWslRefresh();
+            }
             return true;
         case HitKind::WslSubTab:
             wslSub_ = static_cast<WslSubMode>(hit.indexA);
@@ -117,8 +130,8 @@ bool MainWindow::HandleWslClick(const HitRect& hit) {
         }
         case HitKind::WslSaveGlobal: {
             std::wstring err;
-            if (SaveGlobalWslConfig(wslReport_.globalConfig, err)) wslStatus_ = sysclean::i18n::Text(L"已保存 .wslconfig（自动备份 .bak，重启 WSL 后生效）");
-            else wslStatus_ = err;
+            if (SaveGlobalWslConfig(wslReport_.globalConfig, err)) SetWslStatus(sysclean::i18n::Text(L"已保存 .wslconfig（自动备份 .bak，重启 WSL 后生效）"));
+            else SetWslStatus(err);
             InvalidateRect(hwnd_, nullptr, FALSE);
             return true;
         }
@@ -133,8 +146,8 @@ bool MainWindow::HandleWslClick(const HitRect& hit) {
         case HitKind::WslSaveConf:
             if (!curDistro.empty()) {
                 std::wstring err;
-                if (SaveDistroWslConf(curDistro, wslReport_.distroConf, err)) wslStatus_ = sysclean::i18n::Text(L"已保存 /etc/wsl.conf (LF 换行 + .bak 备份，重启 WSL 后生效)");
-                else wslStatus_ = err;
+                if (SaveDistroWslConf(curDistro, wslReport_.distroConf, err)) SetWslStatus(sysclean::i18n::Text(L"已保存 /etc/wsl.conf (LF 换行 + .bak 备份，重启 WSL 后生效)"));
+                else SetWslStatus(err);
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return true;
@@ -152,17 +165,24 @@ bool MainWindow::HandleWslClick(const HitRect& hit) {
             return true;
         case HitKind::WslToggleService:
             if (!curDistro.empty() && hit.indexA >= 0 && hit.indexA < static_cast<int>(wslReport_.services.size())) {
-                auto& s = wslReport_.services[hit.indexA];
-                std::wstring err;
-                if (SetWslServiceEnabled(curDistro, s, !s.isEnabled, err)) {
-                    s.isEnabled = !s.isEnabled;
-                    s.enableState = s.isEnabled ? L"enabled" : L"disabled";
-                    s.isRunning = s.isEnabled;
-                    s.activeSubState = s.isEnabled ? L"active (running)" : L"inactive (dead)";
-                    wslStatus_ = (s.isEnabled ? sysclean::i18n::Text(L"已启用 WSL 服务: ") : sysclean::i18n::Text(L"已禁用 WSL 服务: ")) + s.unitName;
-                } else {
-                    wslStatus_ = err;
-                }
+                if (wslWorker_.joinable()) wslWorker_.join();
+                wslCancel_.store(false);
+                wslBusy_ = true;
+                const int index = hit.indexA;
+                auto report = wslReport_;
+                SetWslStatus(sysclean::i18n::Text(L"正在更新 WSL 服务..."));
+                wslWorker_ = std::thread([this, curDistro, index, report = std::move(report)]() mutable {
+                    auto& service = report.services[index];
+                    std::wstring err;
+                    if (SetWslServiceEnabled(curDistro, service, !service.isEnabled, err, &wslCancel_)) {
+                        service.isEnabled = !service.isEnabled;
+                        service.enableState = service.isEnabled ? L"enabled" : L"disabled";
+                        pendingWslActionMessage_ = (service.isEnabled ? sysclean::i18n::Text(L"已启用 WSL 服务: ") : sysclean::i18n::Text(L"已禁用 WSL 服务: ")) + service.unitName;
+                    } else pendingWslActionMessage_ = err;
+                    pendingWsl_ = std::move(report);
+                    hasPendingWslActionMessage_ = true;
+                    PostMessageW(hwnd_, WM_APP_WSL_DONE, 0, 0);
+                });
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return true;
@@ -174,13 +194,22 @@ bool MainWindow::HandleWslClick(const HitRect& hit) {
             return true;
         case HitKind::WslRunClean:
             if (!curDistro.empty()) {
-                if(sysclean::i18n::LocalizedMessageBox(hwnd_,sysclean::i18n::Text(L"WSL 文件将永久删除。白名单仅保护直接删除的路径，无法控制 Docker、APT 等外部命令。确认执行？"),sysclean::i18n::Text(L"WSL 清理"),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES)return true;
-                std::wstring notes;
-                uint64_t freed = CleanWslGarbage(curDistro, wslReport_.cleanItems, wslCancel_, notes);
-                wslReport_.cleanItems.erase(
-                    std::remove_if(wslReport_.cleanItems.begin(), wslReport_.cleanItems.end(), [](const WslCleanItem& c) { return c.cleaned; }),
-                    wslReport_.cleanItems.end());
-                wslStatus_ = !notes.empty()?notes:sysclean::i18n::Text(L"WSL 内部清理完成，逻辑释放 ") + FormatBytes(freed) + sysclean::i18n::Text(L"（点击左侧压缩回收 .vhdx 可退回宿主机）");
+                const std::wstring confirm = sysclean::i18n::Text(L"即将清理 WSL 发行版「") + curDistro + sysclean::i18n::Text(L"」。文件将永久删除。白名单仅保护直接删除的路径，无法控制 Docker、APT 等外部命令。确认执行？");
+                if (sysclean::i18n::LocalizedMessageBox(hwnd_, confirm.c_str(), sysclean::i18n::Text(L"WSL 清理"), MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) return true;
+                if (wslWorker_.joinable()) wslWorker_.join();
+                wslCancel_.store(false);
+                wslBusy_ = true;
+                auto report = wslReport_;
+                SetWslStatus(sysclean::i18n::Text(L"正在清理 WSL 垃圾..."));
+                wslWorker_ = std::thread([this, curDistro, report = std::move(report)]() mutable {
+                    std::wstring notes;
+                    uint64_t freed = CleanWslGarbage(curDistro, report.cleanItems, wslCancel_, notes);
+                    report.cleanItems.erase(std::remove_if(report.cleanItems.begin(), report.cleanItems.end(), [](const WslCleanItem& c) { return c.cleaned; }), report.cleanItems.end());
+                    pendingWslActionMessage_ = !notes.empty() ? notes : sysclean::i18n::Text(L"WSL 内部清理完成，逻辑释放 ") + FormatBytes(freed) + sysclean::i18n::Text(L"（点击左侧压缩回收 .vhdx 可退回宿主机）");
+                    pendingWsl_ = std::move(report);
+                    hasPendingWslActionMessage_ = true;
+                    PostMessageW(hwnd_, WM_APP_WSL_DONE, 0, 0);
+                });
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return true;
@@ -198,8 +227,8 @@ void MainWindow::DrawWslHeader(float w, float centerLeft, float centerRight) {
         D2D1_RECT_F track = D2D1::RectF(centerLeft, 68.0f, centerRight, 76.0f);
         FillRounded(track, 4.0f, palette_.trackBg);
         FillRounded(D2D1::RectF(track.left, track.top, track.left + (track.right - track.left) * 0.55f, track.bottom), 4.0f, palette_.accent);
-    } else if (!wslReport_.distros.empty()) {
-        const auto& d = wslReport_.distros[std::clamp(selectedWslDistroIdx_, 0, static_cast<int>(wslReport_.distros.size()) - 1)];
+    } else if (selectedWslDistroIdx_ >= 0 && selectedWslDistroIdx_ < static_cast<int>(wslReport_.distros.size())) {
+        const auto& d = wslReport_.distros[selectedWslDistroIdx_];
         std::wstring hero = sysclean::i18n::Text(L"虚胖可回收 ") + FormatBytes(d.reclaimableVhdxBytes);
         DrawTextLine(hero, D2D1::RectF(centerLeft, 18.0f, centerRight, 52.0f), fmtHero_,
                      d.reclaimableVhdxBytes > 5ULL * 1024 * 1024 * 1024 ? palette_.moderate : palette_.safe);
@@ -266,8 +295,8 @@ void MainWindow::DrawWslSidebar(float h) {
     y += 12.0f;
     D2D1_RECT_F cmpBtn = D2D1::RectF(16.0f, y, kSidebarWidth - 16.0f, y + 38.0f);
     int cIdx = static_cast<int>(hits_.size());
-    if (!wslBusy_ && !wslReport_.distros.empty()) hits_.push_back({cmpBtn, HitKind::WslCompactVhdx, -1, -1});
-    DrawButton(cmpBtn, sysclean::i18n::Text(L"压缩回收 .vhdx 虚胖空间"), true, false, hoveredHit_ == cIdx, fmtBodyBold_, wslBusy_ || wslReport_.distros.empty());
+    if (!wslBusy_ && selectedWslDistroIdx_ >= 0 && selectedWslDistroIdx_ < static_cast<int>(wslReport_.distros.size())) hits_.push_back({cmpBtn, HitKind::WslCompactVhdx, -1, -1});
+    DrawButton(cmpBtn, sysclean::i18n::Text(L"压缩回收 .vhdx 虚胖空间"), true, false, hoveredHit_ == cIdx, fmtBodyBold_, wslBusy_ || selectedWslDistroIdx_ < 0 || selectedWslDistroIdx_ >= static_cast<int>(wslReport_.distros.size()));
 }
 
 void MainWindow::DrawWslInspector(float w, float h) {
@@ -291,8 +320,8 @@ void MainWindow::DrawWslInspector(float w, float h) {
         for (const auto& c : wslReport_.cleanItems) if (c.selected) selBytes += c.sizeBytes;
         D2D1_RECT_F cb = D2D1::RectF(w - 170, tb.top + 11, w - 18, tb.bottom - 11);
         int ci = static_cast<int>(hits_.size());
-        if (selBytes > 0) hits_.push_back({cb, HitKind::WslRunClean, -1, -1});
-        DrawButton(cb, (sysclean::i18n::Text(L"清理选中 (") + FormatBytes(selBytes) + L")").c_str(), true, false, hoveredHit_ == ci, fmtBadge_, selBytes == 0);
+        if (!wslBusy_ && selectedWslDistroIdx_ >= 0 && selBytes > 0) hits_.push_back({cb, HitKind::WslRunClean, -1, -1});
+        DrawButton(cb, (sysclean::i18n::Text(L"清理选中 (") + FormatBytes(selBytes) + L")").c_str(), true, false, hoveredHit_ == ci, fmtBadge_, wslBusy_ || selectedWslDistroIdx_ < 0 || selBytes == 0);
     }
 
     D2D1_RECT_F view = D2D1::RectF(left, tb.bottom, w, bottom);
@@ -306,33 +335,35 @@ void MainWindow::DrawWslInspector(float w, float h) {
     if (wslSub_ == WslSubMode::Params) {
         auto drawToggleRow = [&](const wchar_t* label, const wchar_t* desc, bool val, HitKind kind, int idx) {
             D2D1_RECT_F row = D2D1::RectF(left + padX, y, left + padX + cardW, y + 48.0f);
-            FillRounded(row, 8.0f, palette_.cardBg);
-            StrokeRounded(row, 8.0f, palette_.border, 1.0f);
-            DrawTextLine(label, D2D1::RectF(row.left + 14, row.top + 6, row.right - 120, row.top + 25), fmtBodyBold_, palette_.textPrimary);
-            DrawTextLine(desc, D2D1::RectF(row.left + 14, row.top + 26, row.right - 120, row.top + 43), fmtCaption_, palette_.textMuted);
-            D2D1_RECT_F btn = D2D1::RectF(row.right - 96, row.top + 12, row.right - 14, row.bottom - 12);
-            int bi = static_cast<int>(hits_.size());
-            hits_.push_back({btn, kind, idx, -1});
-            DrawButton(btn, val ? sysclean::i18n::Text(L"已开启") : sysclean::i18n::Text(L"已关闭"), val, false, hoveredHit_ == bi, fmtBadge_);
+            if (row.bottom >= view.top - 16.0f && row.top <= view.bottom + 16.0f) {
+                FillRounded(row, 8.0f, palette_.cardBg);
+                StrokeRounded(row, 8.0f, palette_.border, 1.0f);
+                DrawTextLine(label, D2D1::RectF(row.left + 14, row.top + 6, row.right - 120, row.top + 25), fmtBodyBold_, palette_.textPrimary);
+                DrawTextLine(desc, D2D1::RectF(row.left + 14, row.top + 26, row.right - 120, row.top + 43), fmtCaption_, palette_.textMuted);
+                D2D1_RECT_F btn = D2D1::RectF(row.right - 96, row.top + 12, row.right - 14, row.bottom - 12);
+                int bi = PushClippedHit(btn, view, kind, idx, -1);
+                DrawButton(btn, val ? sysclean::i18n::Text(L"已开启") : sysclean::i18n::Text(L"已关闭"), val, false, bi >= 0 && hoveredHit_ == bi, fmtBadge_);
+            }
             y += 54.0f;
         };
         auto drawCycleRow = [&](const wchar_t* label, const wchar_t* desc, const std::wstring& val, HitKind kind) {
             D2D1_RECT_F row = D2D1::RectF(left + padX, y, left + padX + cardW, y + 48.0f);
-            FillRounded(row, 8.0f, palette_.cardBg);
-            StrokeRounded(row, 8.0f, palette_.border, 1.0f);
-            DrawTextLine(label, D2D1::RectF(row.left + 14, row.top + 6, row.right - 130, row.top + 25), fmtBodyBold_, palette_.textPrimary);
-            DrawTextLine(desc, D2D1::RectF(row.left + 14, row.top + 26, row.right - 130, row.top + 43), fmtCaption_, palette_.textMuted);
-            D2D1_RECT_F btn = D2D1::RectF(row.right - 114, row.top + 12, row.right - 14, row.bottom - 12);
-            int bi = static_cast<int>(hits_.size());
-            hits_.push_back({btn, kind, 0, -1});
-            DrawButton(btn, val.empty() ? sysclean::i18n::Text(L"默认 (点击切换)") : val.c_str(), false, false, hoveredHit_ == bi, fmtBadge_);
+            if (row.bottom >= view.top - 16.0f && row.top <= view.bottom + 16.0f) {
+                FillRounded(row, 8.0f, palette_.cardBg);
+                StrokeRounded(row, 8.0f, palette_.border, 1.0f);
+                DrawTextLine(label, D2D1::RectF(row.left + 14, row.top + 6, row.right - 130, row.top + 25), fmtBodyBold_, palette_.textPrimary);
+                DrawTextLine(desc, D2D1::RectF(row.left + 14, row.top + 26, row.right - 130, row.top + 43), fmtCaption_, palette_.textMuted);
+                D2D1_RECT_F btn = D2D1::RectF(row.right - 114, row.top + 12, row.right - 14, row.bottom - 12);
+                int bi = PushClippedHit(btn, view, kind, 0, -1);
+                DrawButton(btn, val.empty() ? sysclean::i18n::Text(L"默认 (点击切换)") : val.c_str(), false, false, bi >= 0 && hoveredHit_ == bi, fmtBadge_);
+            }
             y += 54.0f;
         };
 
         DrawTextLine(sysclean::i18n::Text(L"Windows 全局虚拟机配置 (%USERPROFILE%\\.wslconfig)"), D2D1::RectF(left + padX, y, left + padX + cardW - 140, y + 26), fmtBodyBold_, palette_.accent);
         D2D1_RECT_F saveG = D2D1::RectF(left + padX + cardW - 128, y, left + padX + cardW, y + 26);
-        int sgIdx = static_cast<int>(hits_.size()); hits_.push_back({saveG, HitKind::WslSaveGlobal, -1, -1});
-        DrawButton(saveG, sysclean::i18n::Text(L"保存 .wslconfig"), true, false, hoveredHit_ == sgIdx, fmtBadge_);
+        int sgIdx = PushClippedHit(saveG, view, HitKind::WslSaveGlobal, -1, -1);
+        DrawButton(saveG, sysclean::i18n::Text(L"保存 .wslconfig"), true, false, sgIdx >= 0 && hoveredHit_ == sgIdx, fmtBadge_);
         y += 34.0f;
 
         drawCycleRow(sysclean::i18n::Text(L"memory (最大内存上限)"), sysclean::i18n::Text(L"限制 vmmemWSL 占用宿主机内存总量"), wslReport_.globalConfig.memory, HitKind::WslCycleMemory);
@@ -345,8 +376,8 @@ void MainWindow::DrawWslInspector(float w, float h) {
 
         DrawTextLine(sysclean::i18n::Text(L"发行版内部配置 (/etc/wsl.conf)"), D2D1::RectF(left + padX, y, left + padX + cardW - 140, y + 26), fmtBodyBold_, palette_.accent);
         D2D1_RECT_F saveC = D2D1::RectF(left + padX + cardW - 128, y, left + padX + cardW, y + 26);
-        int scIdx = static_cast<int>(hits_.size()); hits_.push_back({saveC, HitKind::WslSaveConf, -1, -1});
-        DrawButton(saveC, sysclean::i18n::Text(L"保存 wsl.conf"), true, false, hoveredHit_ == scIdx, fmtBadge_);
+        int scIdx = PushClippedHit(saveC, view, HitKind::WslSaveConf, -1, -1);
+        DrawButton(saveC, sysclean::i18n::Text(L"保存 wsl.conf"), true, false, scIdx >= 0 && hoveredHit_ == scIdx, fmtBadge_);
         y += 34.0f;
 
         drawToggleRow(sysclean::i18n::Text(L"boot.systemd (启用 systemd)"), sysclean::i18n::Text(L"允许管理服务单元（Docker/SSH 等）"), wslReport_.distroConf.bootSystemd, HitKind::WslToggleConfBool, 0);
@@ -367,9 +398,8 @@ void MainWindow::DrawWslInspector(float w, float h) {
                 FillRounded(sec, 8.0f, palette_.sidebarBg);
                 StrokeRounded(sec, 8.0f, palette_.divider, 1.0f);
                 FillRounded(D2D1::RectF(sec.left + 1.0f, sec.top + 9.0f, sec.left + 4.5f, sec.bottom - 9.0f), 2.0f, accentCol);
-                int shIdx = static_cast<int>(hits_.size());
-                hits_.push_back({sec, HitKind::WslToggleServiceSection, secIdx, -1});
-                if (hoveredHit_ == shIdx) FillRounded(sec, 8.0f, palette_.cardHoverBg);
+                int shIdx = PushClippedHit(sec, view, HitKind::WslToggleServiceSection, secIdx, -1);
+                if (shIdx >= 0 && hoveredHit_ == shIdx) FillRounded(sec, 8.0f, palette_.cardHoverBg);
                 DrawTextLine(wslSectionCollapsed_[secIdx] ? L"▸" : L"▾",
                              D2D1::RectF(sec.left + 12, sec.top, sec.left + 30, sec.bottom),
                              fmtCenterBtn_, accentCol, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -393,9 +423,8 @@ void MainWindow::DrawWslInspector(float w, float h) {
                 StrokeRounded(card, 8.0f, borderCol, s.isUserCustom ? 1.15f : 1.0f);
 
                 D2D1_RECT_F hdr = D2D1::RectF(card.left, card.top, card.right, card.top + hdrH);
-                int exIdx = static_cast<int>(hits_.size());
-                hits_.push_back({hdr, HitKind::WslExpandService, static_cast<int>(i), -1});
-                if (hoveredHit_ == exIdx) FillRounded(hdr, 8.0f, palette_.cardHoverBg);
+                int exIdx = PushClippedHit(hdr, view, HitKind::WslExpandService, static_cast<int>(i), -1);
+                if (exIdx >= 0 && hoveredHit_ == exIdx) FillRounded(hdr, 8.0f, palette_.cardHoverBg);
 
                 DrawTextLine(s.expanded ? L"▾" : L"▸",
                              D2D1::RectF(hdr.left + 10, hdr.top, hdr.left + 26, hdr.bottom),
@@ -429,10 +458,10 @@ void MainWindow::DrawWslInspector(float w, float h) {
 
                 bool isStatic = (s.enableState == L"static");
                 D2D1_RECT_F tg = D2D1::RectF(hdr.right - 92, hdr.top + 12, hdr.right - 14, hdr.bottom - 12);
-                int ti = static_cast<int>(hits_.size());
-                if (!isStatic) hits_.push_back({tg, HitKind::WslToggleService, static_cast<int>(i), -1});
+                int ti = -1;
+                if (!isStatic) ti = PushClippedHit(tg, view, HitKind::WslToggleService, static_cast<int>(i), -1);
                 DrawButton(tg, isStatic ? sysclean::i18n::Text(L"静态触发") : (s.isEnabled ? sysclean::i18n::Text(L"已启用") : sysclean::i18n::Text(L"已禁用")),
-                           !isStatic && s.isEnabled, false, hoveredHit_ == ti, fmtBadge_, isStatic);
+                           !isStatic && s.isEnabled, false, ti >= 0 && hoveredHit_ == ti, fmtBadge_, isStatic);
 
                 if (s.expanded) {
                     brush_->SetColor(palette_.divider.ToD2D());
@@ -511,9 +540,8 @@ void MainWindow::DrawWslInspector(float w, float h) {
                 FillRounded(row, 8.0f, palette_.cardBg);
                 StrokeRounded(row, 8.0f, palette_.border, 1.0f);
                 D2D1_RECT_F cb = D2D1::RectF(row.left + 12, row.top + 18, row.left + 30, row.top + 36);
-                int ci = static_cast<int>(hits_.size());
-                hits_.push_back({cb, HitKind::WslToggleCleanItem, static_cast<int>(i), -1});
-                DrawCheckbox(cb, c.selected ? 2 : 0, false, hoveredHit_ == ci);
+                int ci = PushClippedHit(cb, view, HitKind::WslToggleCleanItem, static_cast<int>(i), -1);
+                DrawCheckbox(cb, c.selected ? 2 : 0, false, ci >= 0 && hoveredHit_ == ci);
                 DrawTextLine(c.category + L"  ·  " + c.pathOrTarget, D2D1::RectF(row.left + 42, row.top + 7, row.right - 110, row.top + 27), fmtMono_, palette_.textPrimary);
                 DrawTextLine(c.detail, D2D1::RectF(row.left + 42, row.top + 28, row.right - 110, row.top + 46), fmtCaption_, palette_.textMuted);
                 DrawTextLine(FormatBytes(c.sizeBytes), D2D1::RectF(row.right - 108, row.top, row.right - 14, row.bottom),

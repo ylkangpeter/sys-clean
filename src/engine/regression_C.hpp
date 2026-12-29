@@ -114,6 +114,23 @@ inline bool RunRegressionC(std::string& error, const std::wstring& runId) {
         return false;
     };
 
+    // Reject before starting npm; never touch an installed package in regression tests.
+    for (const wchar_t* name : {L"--help", L"-x", L"@scope/-option", L"@scope/.hidden", L"foo & calc"}) {
+        InstalledAppInfo app;
+        app.source = AppSourceKind::CliPackage;
+        app.packageId = name;
+        std::atomic<bool> cancel{false};
+        if (RunOfficialUninstall(app, cancel).launched) return fail("unsafe npm name launched");
+    }
+    {
+        InstalledAppInfo app;
+        app.source = AppSourceKind::CliPackage;
+        app.packageId = L"valid-package";
+        app.installLocation = L"C:\\not-the-npm-prefix\\other";
+        std::atomic<bool> cancel{false};
+        if (RunOfficialUninstall(app, cancel).launched) return fail("mismatched npm directory launched");
+    }
+
     std::wstring tempRoot = util::GetEnvVar(L"TEMP");
     if (tempRoot.empty()) return fail("TEMP environment variable is empty");
     std::wstring sandbox = util::JoinPath(tempRoot, L"SysClean_RegC_" + runId);

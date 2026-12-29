@@ -257,7 +257,7 @@ bool MatchesProtectionFilter(const ProtectionEntry& e, std::wstring_view queryLo
     if (ToLower(e.distro).find(queryLower) != std::wstring::npos) return true;
     if (ToLower(ProtectKindLabel(e.kind)).find(queryLower) != std::wstring::npos) return true;
     std::wstring state = e.enabled ? sysclean::i18n::Text(L"已启用") : sysclean::i18n::Text(L"已停用");
-    return state.find(queryLower) != std::wstring::npos;
+    return ToLower(state).find(queryLower) != std::wstring::npos;
 }
 
 bool ParseRuleDays(const std::wstring& raw, int& outDays, std::wstring& err) {
@@ -719,6 +719,11 @@ public:
         ResetProtectEditor();
         ResetRuleEditor();
         SwitchView(0);
+    }
+
+    void onAsyncFailed() override {
+        UpdateBusyState(false);
+        set(kLblStatus, sysclean::i18n::Text(L"后台操作失败，请检查文件和可用资源。"));
     }
 
     bool message(UINT msg, WPARAM wp, LPARAM lp, LRESULT& out) override {

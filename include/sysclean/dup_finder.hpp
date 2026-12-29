@@ -130,6 +130,7 @@ struct DupScanReport {
 
 struct LockingProcessInfo {
     uint32_t pid = 0;
+    uint64_t processStartTime = 0;
     std::wstring appName;
     std::wstring imagePath;
     std::wstring serviceShortName;
@@ -159,6 +160,6 @@ std::vector<LockingProcessInfo> InspectLockingProcesses(
     const std::wstring& targetPath,
     std::wstring& outError);
 
-bool TerminateLockingProcess(uint32_t pid, std::wstring& outError);
+bool TerminateLockingProcess(uint32_t pid, std::wstring& outError, uint64_t expectedStartTime = 0);
 
 } // namespace sysclean

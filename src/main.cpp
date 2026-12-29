@@ -33,8 +33,17 @@ void WriteCliUtf8(std::string_view text) {
         }
     }
     if (hOut && hOut != INVALID_HANDLE_VALUE) {
-        DWORD written = 0;
-        WriteFile(hOut, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+        DWORD mode = 0;
+        if (GetConsoleMode(hOut, &mode)) {
+            std::wstring wide = sysclean::util::Utf8ToWide(text);
+            if (!wide.empty()) {
+                DWORD written = 0;
+                WriteConsoleW(hOut, wide.data(), static_cast<DWORD>(wide.size()), &written, nullptr);
+            }
+        } else {
+            DWORD written = 0;
+            WriteFile(hOut, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+        }
         if (attached) {
             CloseHandle(hOut);
         }
@@ -81,6 +90,7 @@ const char* kHelpText =
     "  SysClean.exe --security-audit [--json]\n"
     "  SysClean.exe --wsl-info [--json]\n"
     "  SysClean.exe --self-test           Run isolated sandbox verification suite\n"
+    "  SysClean.exe --self-test-integration  Read-only security, MSI, app and WSL probes\n"
     "  SysClean.exe --self-test-i18n      Run pure localization checks (no settings writes)\n"
     "  SysClean.exe --self-test-metadata  Run isolated synthetic duplicate regression (mock recycle)\n"
     "  SysClean.exe --smoke-ui            Verify Direct2D/DirectWrite dark+light rendering\n"
@@ -194,9 +204,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return 0;
     }
 
-    if (doSelfTest) {
+    if (doSelfTest || cli.doIntegrationTest) {
         std::string log;
-        int rc = sysclean::RunSelfTest(&log);
+        int rc = cli.doIntegrationTest ? sysclean::RunIntegrationSelfTest(&log) : sysclean::RunSelfTest(&log);
         WriteCliUtf8(log);
         return rc;
     }
@@ -250,18 +260,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             WriteCliUtf8("[ERROR] " + sysclean::util::WideToUtf8(err) + "\n");
             return 1;
         }
+        const uint64_t totalBytes = snap.nodes.empty() ? 0 : snap.nodes[0].totalBytes;
+        const uint32_t totalFiles = snap.nodes.empty() ? 0 : snap.nodes[0].totalFiles;
         if (doJson) {
             std::ostringstream oss;
             oss << "{\n  \"filePath\": \"" << sysclean::util::JsonEscape(sysclean::util::WideToUtf8(snap.filePath))
                 << "\",\n  \"rootPath\": \"" << sysclean::util::JsonEscape(sysclean::util::WideToUtf8(snap.rootPath))
-                << "\",\n  \"totalBytes\": " << snap.nodes[0].totalBytes
-                << ",\n  \"totalFiles\": " << snap.nodes[0].totalFiles
+                << "\",\n  \"totalBytes\": " << totalBytes
+                << ",\n  \"totalFiles\": " << totalFiles
                 << ",\n  \"nodeCount\": " << snap.nodes.size() << "\n}\n";
             WriteCliUtf8(oss.str());
         } else {
             WriteCliUtf8("Snapshot saved: " + sysclean::util::WideToUtf8(snap.filePath) +
-                         " | Total: " + sysclean::util::WideToUtf8(sysclean::util::FormatBytes(snap.nodes[0].totalBytes)) +
-                         " | Files: " + std::to_string(snap.nodes[0].totalFiles) + "\n");
+                         " | Total: " + sysclean::util::WideToUtf8(sysclean::util::FormatBytes(totalBytes)) +
+                         " | Files: " + std::to_string(totalFiles) + "\n");
         }
         return 0;
     }
@@ -282,9 +294,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         if (doJson) {
             WriteCliUtf8(sysclean::DiffTreeToJson(diff));
         } else {
+            const int64_t deltaBytes = diff.nodes.empty() ? 0 : diff.nodes[0].deltaBytes;
             std::ostringstream oss;
             oss << "Space Diff: " << sysclean::util::WideToUtf8(diff.rootPath)
-                << " | Delta: " << sysclean::util::WideToUtf8(sysclean::FormatSignedBytes(diff.nodes[0].deltaBytes)) << "\n";
+                << " | Delta: " << sysclean::util::WideToUtf8(sysclean::FormatSignedBytes(deltaBytes)) << "\n";
             oss << "Top Growth Hotspots:\n";
             for (const auto& h : diff.topGrowthHotspots) {
                 oss << "  + " << sysclean::util::WideToUtf8(h.relativePath)
