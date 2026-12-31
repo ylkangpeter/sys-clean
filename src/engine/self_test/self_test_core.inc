@@ -1,0 +1,636 @@
+    // ---- Suite 1: Temp file age safety ----
+    std::wstring oldTmp = JoinPath(dirTemp, L"old.tmp");
+    std::wstring freshTmp = JoinPath(dirTemp, L"fresh.tmp");
+    if (!WriteDummyFileWithAge(oldTmp, 64 * 1024, 3 * 3600) ||
+        !WriteDummyFileWithAge(freshTmp, 32 * 1024, 0)) {
+        Log("[SELF-TEST][FAIL] Suite 1: failed to create fixture temp files");
+        if (outLog) *outLog = log;
+        return 1;
+    }
+
+    std::vector<CleanItem> tempItems;
+    scanners::CollectStaleTempFiles(dirTemp, 3600, cancel, tempItems);
+    if (!ContainsPath(tempItems, oldTmp) || ContainsPath(tempItems, freshTmp)) {
+        Log("[SELF-TEST][FAIL] Suite 1: age guard mismatch on temp files");
+        if (outLog) *outLog = log;
+        return 1;
+    }
+    Log("[SELF-TEST][PASS] Suite 1: Temp file 1h age safety guard");
+
+    // ---- Suite 2: COM Shortcut Resolution ----
+    std::wstring validLnk = JoinPath(dirShortcuts, L"valid.lnk");
+    std::wstring brokenLnk = JoinPath(dirShortcuts, L"broken.lnk");
+    std::wstring cmdExe = JoinPath(GetWindowsDir(), L"System32\\cmd.exe");
+    if (!CreateShortcut(validLnk, cmdExe) ||
+        !CreateShortcut(brokenLnk, L"C:\\SysClean_Definitely_Missing_Dir_999\\dead.exe")) {
+        Log("[SELF-TEST][FAIL] Suite 2: failed to create fixture .lnk files");
+        if (outLog) *outLog = log;
+        return 2;
+    }
+
+    std::vector<CleanItem> scItems;
+    scanners::ScanBrokenShortcutsInDir(dirShortcuts, false, false, cancel, scItems);
+    if (!ContainsPath(scItems, brokenLnk) || ContainsPath(scItems, validLnk)) {
+        Log("[SELF-TEST][FAIL] Suite 2: broken shortcut detection mismatch");
+        if (outLog) *outLog = log;
+        return 2;
+    }
+    Log("[SELF-TEST][PASS] Suite 2: COM shortcut target verifier");
+
+    // ---- Suite 3: Orphan Dir vs Active Portable App ----
+    std::wstring leftoverFile = JoinPath(dirDeadApp, L"leftover.log");
+    std::wstring portableExe = JoinPath(dirPortable, L"tool.exe");
+    if (!WriteDummyFileWithAge(leftoverFile, 4096, 45LL * 86400) ||
+        !WriteDummyFileWithAge(portableExe, 4096, 45LL * 86400)) {
+        Log("[SELF-TEST][FAIL] Suite 3: failed to create fixture app directories");
+        if (outLog) *outLog = log;
+        return 3;
+    }
+
+    InstalledSoftwareIndex emptyIdx;
+    std::vector<CleanItem> orphanItems;
+    scanners::DetectDeadProgramDir(dirDeadApp, 7LL * 86400, emptyIdx, cancel, orphanItems);
+    scanners::DetectDeadProgramDir(dirPortable, 7LL * 86400, emptyIdx, cancel, orphanItems);
+    if (!ContainsPath(orphanItems, dirDeadApp) || ContainsPath(orphanItems, dirPortable)) {
+        Log("[SELF-TEST][FAIL] Suite 3: orphan folder vs portable .exe guard mismatch");
+        if (outLog) *outLog = log;
+        return 3;
+    }
+    Log("[SELF-TEST][PASS] Suite 3: Dead residue shell vs portable app protection");
+
+    // ---- Suite 4: Automatic UTF-16LE .reg backup & cleanup execution ----
+    HKEY hCreated = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, regOrphan.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hCreated, nullptr) != ERROR_SUCCESS) {
+        Log("[SELF-TEST][FAIL] Suite 4: failed to create sandbox registry key");
+        if (outLog) *outLog = log;
+        return 4;
+    }
+    const wchar_t* testVal = L"hello";
+    RegSetValueExW(hCreated, L"TestVal", 0, REG_SZ, reinterpret_cast<const BYTE*>(testVal),
+                   static_cast<DWORD>((wcslen(testVal) + 1) * sizeof(wchar_t)));
+    RegCloseKey(hCreated);
+
+    ScanReport report;
+    report.isAdmin = Engine::IsRunningAsAdmin();
+
+    RuleResult rTemp;
+    rTemp.id = "selftest_temp";
+    rTemp.items = tempItems;
+    for (auto& it : rTemp.items) it.selected = true;
+    report.rules.push_back(std::move(rTemp));
+
+    RuleResult rSc;
+    rSc.id = "selftest_sc";
+    rSc.items = scItems;
+    for (auto& it : rSc.items) it.selected = true;
+    report.rules.push_back(std::move(rSc));
+
+    RuleResult rOrph;
+    rOrph.id = "selftest_orph";
+    rOrph.items = orphanItems;
+    for (auto& it : rOrph.items) it.selected = true;
+    report.rules.push_back(std::move(rOrph));
+
+    RuleResult rReg;
+    rReg.id = "selftest_reg";
+    CleanItem regItem;
+    regItem.path = L"HKCU\\" + regOrphan;
+    regItem.actionKind = ItemActionKind::DeleteRegistryKey;
+    regItem.selected = true;
+    rReg.items.push_back(std::move(regItem));
+    report.rules.push_back(std::move(rReg));
+
+    Engine engine;
+    CleanOptions opts;
+    opts.useRecycleBin = false;
+    opts.dryRun = false;
+    opts.backupRegistry = true;
+    opts.backupDirectory = dirBackups;
+
+    CleanReport cleanRep = engine.Clean(report, opts, cancel);
+
+    // Assert deleted items are gone & preserved items still exist
+    bool okFiles = !PathExistsRaw(oldTmp) && PathExistsRaw(freshTmp) &&
+                   !PathExistsRaw(brokenLnk) && PathExistsRaw(validLnk) &&
+                   !PathExistsRaw(dirDeadApp) && PathExistsRaw(portableExe);
+
+    HKEY hProbe = nullptr;
+    bool regDeleted = (RegOpenKeyExW(HKEY_CURRENT_USER, regOrphan.c_str(), 0, KEY_READ, &hProbe) != ERROR_SUCCESS);
+    if (hProbe) RegCloseKey(hProbe);
+
+    // Verify UTF-16LE .reg backup file
+    std::vector<BYTE> backupBytes;
+    bool backupOk = false;
+    if (!cleanRep.registryBackupFile.empty() && ReadFileBytes(cleanRep.registryBackupFile, backupBytes)) {
+        if (backupBytes.size() > 64 && backupBytes[0] == 0xFF && backupBytes[1] == 0xFE) {
+            std::wstring content(reinterpret_cast<const wchar_t*>(backupBytes.data() + 2),
+                                 (backupBytes.size() - 2) / sizeof(wchar_t));
+            backupOk = (content.find(L"OrphanKey") != std::wstring::npos);
+        }
+    }
+
+    if (!okFiles || !regDeleted || !backupOk) {
+        Log("[SELF-TEST][FAIL] Suite 4: okFiles=" + std::to_string(okFiles) +
+            " regDeleted=" + std::to_string(regDeleted) +
+            " backupOk=" + std::to_string(backupOk));
+        if (outLog) *outLog = log;
+        return 4;
+    }
+    Log("[SELF-TEST][PASS] Suite 4: Clean execution + UTF-16LE .reg backup verified");
+
+    // Suite 5 exercises subprocess I/O without starting a distro.
+    if (!RunWslTransportSelfTest()) {
+        Log("[SELF-TEST][FAIL] Suite 5: subprocess input, output or timeout");
+        return 5;
+    }
+    Log("[SELF-TEST][PASS] Suite 5: subprocess input, output and timeout");
+
+    // ---- Suite 6: Multi-threaded space snapshot, persistence & hotspot diff ----
+    std::wstring spaceRoot = JoinPath(sandbox, L"space_root");
+    std::wstring dirAlpha = JoinPath(spaceRoot, L"Alpha");
+    std::wstring dirAlphaSub = JoinPath(dirAlpha, L"SubDeep");
+    std::wstring dirBeta = JoinPath(spaceRoot, L"Beta");
+    std::wstring snapDir = JoinPath(sandbox, L"snapshots");
+    CreateDirectoryW(spaceRoot.c_str(), nullptr);
+    CreateDirectoryW(dirAlpha.c_str(), nullptr);
+    CreateDirectoryW(dirAlphaSub.c_str(), nullptr);
+    CreateDirectoryW(dirBeta.c_str(), nullptr);
+    CreateDirectoryW(snapDir.c_str(), nullptr);
+
+    std::wstring fSmall = JoinPath(dirAlphaSub, L"small.txt");
+    std::wstring fBaseBig = JoinPath(dirAlphaSub, L"base_big.bin");
+    std::wstring fBetaDel = JoinPath(dirBeta, L"to_delete.bin");
+    std::wstring fGrew = JoinPath(dirAlphaSub, L"grew_fast.bin");
+
+    if (!WriteDummyFileWithAge(fSmall, 4 * 1024, 0) ||
+        !WriteDummyFileWithAge(fBaseBig, 100 * 1024, 0) ||
+        !WriteDummyFileWithAge(fBetaDel, 120 * 1024, 0)) {
+        Log("[SELF-TEST][FAIL] Suite 6: failed to create fixture files");
+        if (outLog) *outLog = log;
+        return 6;
+    }
+
+    SnapshotOptions snapOpts;
+    snapOpts.largeFileThresholdBytes = 64ULL * 1024;
+    snapOpts.threadCount = 4;
+
+    auto snap1 = CaptureSpaceSnapshot(spaceRoot, snapOpts, cancel);
+    std::wstring snapErr;
+    if (!SaveSpaceSnapshot(snap1, snapDir, snapErr)) {
+        Log("[SELF-TEST][FAIL] Suite 6: SaveSpaceSnapshot(1) failed");
+        if (outLog) *outLog = log;
+        return 6;
+    }
+    SpaceSnapshot loadedSnap1;
+    if (!LoadSpaceSnapshot(snap1.filePath, loadedSnap1, snapErr) ||
+        loadedSnap1.nodes.empty() || loadedSnap1.nodes[0].totalBytes != 224ULL * 1024) {
+        Log("[SELF-TEST][FAIL] Suite 6: byte conservation failed on snap1");
+        if (outLog) *outLog = log;
+        return 6;
+    }
+
+    // Mutate: +200 KB in Alpha\SubDeep, -120 KB in Beta
+    WriteDummyFileWithAge(fGrew, 200 * 1024, 0);
+    DeleteFileW(fBetaDel.c_str());
+
+    auto snap2 = CaptureSpaceSnapshot(spaceRoot, snapOpts, cancel);
+    auto diff = DiffSpaceSnapshots(loadedSnap1, snap2);
+    if (diff.nodes.empty() ||
+        diff.nodes[0].newBytes != 304ULL * 1024 ||
+        diff.nodes[0].deltaBytes != 80LL * 1024) {
+        Log("[SELF-TEST][FAIL] Suite 6: diff conservation mismatch newBytes=" +
+            std::to_string(diff.nodes.empty() ? 0 : diff.nodes[0].newBytes) +
+            " delta=" + std::to_string(diff.nodes.empty() ? 0 : diff.nodes[0].deltaBytes));
+        if (outLog) *outLog = log;
+        return 6;
+    }
+    if (diff.topGrowthHotspots.empty() ||
+        ToLower(diff.topGrowthHotspots[0].relativePath) != L"alpha\\subdeep") {
+        Log("[SELF-TEST][FAIL] Suite 6: hotspot root-cause attribution mismatch");
+        if (outLog) *outLog = log;
+        return 6;
+    }
+    bool foundAddedFile = false;
+    uint32_t subIdx = diff.topGrowthHotspots[0].diffNodeIdx;
+    for (uint32_t ci : diff.nodes[subIdx].children) {
+        if (EqualsI(diff.nodes[ci].name, L"grew_fast.bin") &&
+            diff.nodes[ci].status == DiffStatus::Added &&
+            diff.nodes[ci].deltaBytes == 200LL * 1024) {
+            foundAddedFile = true;
+            break;
+        }
+    }
+    if (!foundAddedFile) {
+        Log("[SELF-TEST][FAIL] Suite 6: drill-down missing grew_fast.bin Added node");
+        if (outLog) *outLog = log;
+        return 6;
+    }
+    Log("[SELF-TEST][PASS] Suite 6: Multi-threaded space snapshot, binary persistence & hotspot diff");
+
+    // ---- Suite 7: 3-Stage Duplicate Hunter & NTFS Hardlink Exclusion ----
+    std::wstring dirDup = JoinPath(sandbox, L"dups");
+    CreateDirectoryW(dirDup.c_str(), nullptr);
+    std::wstring dupA = JoinPath(dirDup, L"copyA.bin");
+    std::wstring dupB = JoinPath(dirDup, L"copyB.bin");
+    std::wstring dupHardlink = JoinPath(dirDup, L"hardlinkA.bin");
+    std::wstring dupDistinct = JoinPath(dirDup, L"distinct.bin");
+    if (!WriteDummyFileWithAge(dupA, 128 * 1024, 3600) ||
+        !WriteDummyFileWithAge(dupB, 128 * 1024, 1800) ||
+        !WriteDummyFileWithAge(dupDistinct, 128 * 1024, 900)) {
+        Log("[SELF-TEST][FAIL] Suite 7: failed to create duplicate fixtures");
+        if (outLog) *outLog = log;
+        return 7;
+    }
+    // Flip 1 byte in dupDistinct so size matches (128KB) but SHA-256 differs
+    {
+        HANDLE hd = CreateFileW(dupDistinct.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hd != INVALID_HANDLE_VALUE) {
+            BYTE z = 'Z';
+            DWORD w = 0;
+            SetFilePointer(hd, 70000, nullptr, FILE_BEGIN);
+            WriteFile(hd, &z, 1, &w, nullptr);
+            CloseHandle(hd);
+        }
+    }
+    CreateHardLinkW(dupHardlink.c_str(), dupA.c_str(), nullptr);
+    DupScanOptions dupOpts;
+    dupOpts.metadataOnly = false;
+    dupOpts.minFileSizeBytes = 64 * 1024;
+    auto dupRep = ScanDuplicatesAndLargeFiles(dirDup, dupOpts, cancel);
+    bool dupOk = (dupRep.duplicateGroups.size() == 1 &&
+                  dupRep.duplicateGroups[0].files.size() == 2 &&
+                  dupRep.hardlinksSkipped >= 1);
+    if (!dupOk) {
+        Log("[SELF-TEST][FAIL] Suite 7: groups=" + std::to_string(dupRep.duplicateGroups.size()) +
+            " hardlinks=" + std::to_string(dupRep.hardlinksSkipped));
+        if (outLog) *outLog = log;
+        return 7;
+    }
+    Log("[SELF-TEST][PASS] Suite 7: Duplicate Hunter (CNG SHA-256 + hardlink exclusion)");
+
+    // ---- Suite 8: Restart Manager Locked-File Inspector ----
+    std::wstring lockedFile = JoinPath(sandbox, L"locked_probe.dat");
+    HANDLE hLock = CreateFileW(lockedFile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    bool lockOk = false;
+    if (hLock != INVALID_HANDLE_VALUE) {
+        std::wstring lockErr;
+        auto lockers = InspectLockingProcesses(lockedFile, lockErr);
+        for (const auto& lp : lockers) {
+            if (lp.pid == GetCurrentProcessId()) { lockOk = true; break; }
+        }
+        CloseHandle(hLock);
+    }
+    if (!lockOk) {
+        Log("[SELF-TEST][FAIL] Suite 8: Restart Manager failed to detect current PID lock");
+        if (outLog) *outLog = log;
+        return 8;
+    }
+    Log("[SELF-TEST][PASS] Suite 8: Restart Manager locked-file PID detection");
+
+    // ---- Suite 9: PATH sanitizer ----
+    auto pathRes = AnalyzePathString(
+        L"C:\\Good\\Bin;C:\\Dead\\Missing;C:\\Good\\Bin;D:\\Ok\\Tools",
+        [](const std::wstring& p) { return p.find(L"Dead") == std::wstring::npos; });
+    bool pathOk = (pathRes.removedDeadEntries.size() == 1 && pathRes.removedDuplicateEntries.size() == 1);
+    if (!pathOk) {
+        Log("[SELF-TEST][FAIL] Suite 9: PATH sanitizer");
+        return 9;
+    }
+    Log("[SELF-TEST][PASS] Suite 9: PATH sanitizer");
+
+    // ---- Suite 10: WSL INI roundtrip and ExecStart parsing ----
+    std::string sampleIni = "# header comment\r\n[wsl2]\r\nmemory=8GB\r\ncustomKey=keepMe\r\n";
+    auto iniDoc = IniDocument::Parse(sampleIni);
+    iniDoc.SetValue(L"wsl2", L"memory", L"16GB");
+    iniDoc.SetValue(L"experimental", L"sparseVhd", L"true");
+    std::string ser = iniDoc.Serialize(false);
+    bool iniOk = (ser.find("# header comment") != std::string::npos &&
+                  ser.find("memory=16GB") != std::string::npos &&
+                  ser.find("customKey=keepMe") != std::string::npos &&
+                  ser.find("sparseVhd=true") != std::string::npos &&
+                  ser.find("\r\n") == std::string::npos);
+    bool execParseOk = (ExtractSystemdExecStartArgv(L"{ path=/bin/foo ; argv[]=/bin/foo --bar=1 ; ignore_errors=no ; start_time=[n/a] }") == L"/bin/foo --bar=1");
+    if (!iniOk || !execParseOk) {
+        Log("[SELF-TEST][FAIL] Suite 10: WSL configuration or ExecStart parsing");
+        return 10;
+    }
+    Log("[SELF-TEST][PASS] Suite 10: WSL configuration and ExecStart parsing");
+
+    // ---- Suite 11: Dup safety guard + Service DACL SDDL + Force Uninstall sandbox ----
+    // 11a: Duplicate Hunter program dir skip & DLL non-auto-selection
+    std::wstring dupRoot = JoinPath(sandbox, L"dup_v21");
+    std::wstring dupUser = JoinPath(dupRoot, L"user_downloads");
+    std::wstring dupLibs = JoinPath(dupUser, L"libs");
+    std::wstring dupFakeAppData = JoinPath(dupRoot, L"AppData");
+    std::wstring dupFakeAppDataSub = JoinPath(dupFakeAppData, L"Local");
+    CreateDirectoryW(dupRoot.c_str(), nullptr);
+    CreateDirectoryW(dupUser.c_str(), nullptr);
+    CreateDirectoryW(dupLibs.c_str(), nullptr);
+    CreateDirectoryW(dupFakeAppData.c_str(), nullptr);
+    CreateDirectoryW(dupFakeAppDataSub.c_str(), nullptr);
+
+    std::wstring zip1 = JoinPath(dupUser, L"archive_a.zip");
+    std::wstring zip2 = JoinPath(dupUser, L"archive_b.zip");
+    std::wstring dll1 = JoinPath(dupLibs, L"common_a.dll");
+    std::wstring dll2 = JoinPath(dupLibs, L"common_b.dll");
+    std::wstring adFile = JoinPath(dupFakeAppDataSub, L"archive_in_appdata.zip");
+    bool s11aFiles = WriteDummyFileWithAge(zip1, 128 * 1024, 3600) &&
+                     WriteDummyFileWithAge(zip2, 128 * 1024, 0) &&
+                     WriteDummyFileWithAge(adFile, 128 * 1024, 0) &&
+                     WriteDummyFileWithAge(dll1, 192 * 1024, 3600) &&
+                     WriteDummyFileWithAge(dll2, 192 * 1024, 0);
+    // Ensure distinct bytes between zip and dll buckets
+    if (s11aFiles) {
+        HANDLE h = CreateFileW(dll1.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { DWORD w = 0; char c = 'D'; WriteFile(h, &c, 1, &w, nullptr); CloseHandle(h); }
+        h = CreateFileW(dll2.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { DWORD w = 0; char c = 'D'; WriteFile(h, &c, 1, &w, nullptr); CloseHandle(h); }
+    }
+    DupScanOptions dOpts;
+    dOpts.metadataOnly = false;
+    dOpts.minFileSizeBytes = 64 * 1024;
+    dOpts.excludeProgramDirs = true;
+    DupScanReport dRep = ScanDuplicatesAndLargeFiles(dupRoot, dOpts, cancel);
+    bool zipFound = false, zipAutoSelOk = false, appDataExcluded = true, dllSafeGuard = true;
+    for (const auto& g : dRep.duplicateGroups) {
+        if (g.sha256Hex.size() != 64) continue;
+        for (const auto& f : g.files) {
+            if (f.path.find(L"dup_v21\\AppData") != std::wstring::npos) appDataExcluded = false;
+            if (f.path.find(L"archive_b.zip") != std::wstring::npos) {
+                zipFound = true;
+                zipAutoSelOk = (!f.isProgramAsset && !f.selected && g.contentVerified);
+            }
+            if (f.path.find(L"common_b.dll") != std::wstring::npos) {
+                dllSafeGuard = false;
+            }
+        }
+    }
+    bool s11aOk = s11aFiles && dRep.protectedDirsSkipped >= 1 && zipFound && zipAutoSelOk && appDataExcluded && dllSafeGuard && dRep.protectedContentSkipped >= 2;
+
+    // 11b: MiService SDDL DENY ACE detection & clean removal in memory
+    PSECURITY_DESCRIPTOR pTestSd = nullptr;
+    const wchar_t* kMiSddl =
+        L"D:P(D;;DCWP;;;SY)(D;;DCWP;;;WD)(D;;DCWP;;;AU)(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)";
+    bool s11bOk = false;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(kMiSddl, SDDL_REVISION_1, &pTestSd, nullptr) && pTestSd) {
+        bool hadDeny = DaclHasServiceConfigDenyAce(pTestSd);
+        std::vector<BYTE> cleanedSd;
+        bool modified = false;
+        bool built = BuildSdWithoutServiceConfigDenyAce(pTestSd, cleanedSd, modified);
+        bool stillHasDeny = built ? DaclHasServiceConfigDenyAce(cleanedSd.data()) : true;
+        // Inspect actual masks independently of the detector. Unrelated users retain
+        // both denials, and every ACE must retain SERVICE_STOP.
+        PACL acl = nullptr;
+        BOOL present = FALSE, defaulted = FALSE;
+        SECURITY_DESCRIPTOR_CONTROL flags = 0;
+        DWORD revision = 0;
+        s11bOk = hadDeny && built && modified && !stillHasDeny &&
+            GetSecurityDescriptorControl(cleanedSd.data(), &flags, &revision) && (flags & SE_DACL_PROTECTED) &&
+            GetSecurityDescriptorDacl(cleanedSd.data(), &present, &acl, &defaulted) && present && acl && acl->AceCount == 5;
+        for (DWORD i = 0; s11bOk && i < 3; ++i) {
+            void* ace = nullptr;
+            s11bOk = GetAce(acl, i, &ace) && ace &&
+                static_cast<ACCESS_DENIED_ACE*>(ace)->Mask ==
+                    (i == 2 ? SERVICE_STOP | SERVICE_CHANGE_CONFIG : SERVICE_STOP);
+        }
+        LocalFree(pTestSd);
+    }
+
+    // 11c: IsSafeDedicatedAppDir + ForceManualUninstallApp sandbox test
+    bool dirGuardOk = !IsSafeDedicatedAppDir(L"C:\\") &&
+                      !IsSafeDedicatedAppDir(GetWindowsDir()) &&
+                      !IsSafeDedicatedAppDir(GetKnownFolder(FOLDERID_ProgramFiles)) &&
+                      !IsSafeDedicatedAppDir(GetKnownFolder(FOLDERID_LocalAppData));
+    std::wstring fakeVendor = JoinPath(sandbox, L"FakeCodexOld");
+    std::wstring fakeVerDir = JoinPath(fakeVendor, L"v0.1");
+    std::wstring fakeExe = JoinPath(fakeVerDir, L"codex_old.exe");
+    std::wstring fakeShim = JoinPath(sandbox, L"codex_old.cmd");
+    CreateDirectoryW(fakeVendor.c_str(), nullptr);
+    CreateDirectoryW(fakeVerDir.c_str(), nullptr);
+    bool fakeFiles = WriteDummyFileWithAge(fakeExe, 16 * 1024, 3600) &&
+                     WriteDummyFileWithAge(fakeShim, 128, 3600);
+    if (fakeFiles) SetFileAttributesW(fakeExe.c_str(), FILE_ATTRIBUTE_READONLY);
+
+    std::wstring regFakeAppSub = regSandbox + L"\\Uninstall\\FakeCodexOld";
+    HKEY hFakeApp = nullptr;
+    bool fakeRegCreated = (RegCreateKeyExW(HKEY_CURRENT_USER, regFakeAppSub.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hFakeApp, nullptr) == ERROR_SUCCESS);
+    if (fakeRegCreated) {
+        const wchar_t* dn = L"FakeCodexOld";
+        RegSetValueExW(hFakeApp, L"DisplayName", 0, REG_SZ, reinterpret_cast<const BYTE*>(dn),
+                       static_cast<DWORD>((wcslen(dn) + 1) * sizeof(wchar_t)));
+        RegCloseKey(hFakeApp);
+    }
+
+    InstalledAppInfo fakeApp;
+    fakeApp.displayName = L"FakeCodexOld";
+    fakeApp.installLocation = fakeVerDir;
+    fakeApp.regPath = L"HKCU\\" + regFakeAppSub;
+    fakeApp.extraPaths.push_back(fakeShim);
+    ForceRemoveResult fr = ForceManualUninstallApp(fakeApp, dirBackups, {fakeApp}, cancel);
+    HKeyGuard checkGone;
+    bool regGone = (RegOpenKeyExW(HKEY_CURRENT_USER, regFakeAppSub.c_str(), 0, KEY_READ, &checkGone) != ERROR_SUCCESS);
+    bool s11cOk = dirGuardOk && fakeFiles && fakeRegCreated && fr.succeeded &&
+                  !PathExistsRaw(fakeVerDir) && !PathExistsRaw(fakeShim) && regGone &&
+                  !fr.regBackupFile.empty() && PathExistsRaw(fr.regBackupFile);
+
+    bool verCmpOk = CompareVersionStrings(L"26.1218.5643.0", L"26.1215.8310.0") > 0 &&
+                    CompareVersionStrings(L"0.142.3", L"0.142.0-alpha.1") > 0 &&
+                    CompareVersionStrings(L"0.130.0", L"0.130.0-alpha.5") > 0 &&
+                    CompareVersionStrings(L"1.2.0", L"1.2.0") == 0;
+    if (!s11aOk || !s11bOk || !s11cOk || !verCmpOk) {
+        Log("[SELF-TEST][FAIL] Suite 11: s11a=" + std::to_string(s11aOk) +
+            " (prot=" + std::to_string(dRep.protectedDirsSkipped) +
+            " zip=" + std::to_string(zipFound) +
+            " zipSel=" + std::to_string(zipAutoSelOk) +
+            " adExcl=" + std::to_string(appDataExcluded) +
+            " dllGuard=" + std::to_string(dllSafeGuard) + ")" +
+            " s11b=" + std::to_string(s11bOk) +
+            " s11c=" + std::to_string(s11cOk) +
+            " (dirGuard=" + std::to_string(dirGuardOk) +
+            " frOk=" + std::to_string(fr.succeeded) +
+            " regGone=" + std::to_string(regGone) +
+            " bkp=" + std::to_string(!fr.regBackupFile.empty()) + ")" +
+            " verCmpOk=" + std::to_string(verCmpOk));
+        if (outLog) *outLog = log;
+        return 11;
+    }
+    Log("[SELF-TEST][PASS] Suite 11: Dup safety guard + Service SDDL DACL + Force Uninstall sandbox + Version comparison");
+
+    // Suite 12: Clean progress transition (MSI -> SystemCommand heartbeat) + locked-dir tick
+    std::wstring progDir = JoinPath(sandbox, L"progress_test");
+    std::wstring msiA = JoinPath(progDir, L"a.msi");
+    std::wstring msiB = JoinPath(progDir, L"b.msi");
+    std::wstring lockedDir = JoinPath(progDir, L"locked_dir");
+    std::wstring progLockedFile = JoinPath(lockedDir, L"locked.dat");
+    CreateDirectoryW(progDir.c_str(), nullptr);
+    CreateDirectoryW(lockedDir.c_str(), nullptr);
+    bool progFilesOk = WriteDummyFileWithAge(msiA, 4096, 3600) &&
+                       WriteDummyFileWithAge(msiB, 4096, 3600) &&
+                       WriteDummyFileWithAge(progLockedFile, 4096, 3600);
+
+    ScanReport progRep;
+    {
+        RuleResult rMsi;
+        rMsi.id = "orphan_msi_cache";
+        rMsi.category = CategoryId::WinDeep;
+        rMsi.name = L"孤立 Windows\\Installer 安装包";
+        rMsi.risk = RiskLevel::Moderate;
+        CleanItem itA;
+        itA.path = msiA;
+        itA.sizeBytes = 4096;
+        itA.actionKind = ItemActionKind::RemoveFile;
+        itA.selected = true;
+        CleanItem itB;
+        itB.path = msiB;
+        itB.sizeBytes = 4096;
+        itB.actionKind = ItemActionKind::RemoveFile;
+        itB.selected = true;
+        progFilesOk = progFilesOk && PopulateCleanItemIdentity(itA) && PopulateCleanItemIdentity(itB);
+        rMsi.items.push_back(itA);
+        rMsi.items.push_back(itB);
+        progRep.rules.push_back(std::move(rMsi));
+
+        RuleResult rDism;
+        rDism.id = "winsxs_cleanup";
+        rDism.category = CategoryId::WinDeep;
+        rDism.name = L"WinSxS 旧组件存储清理 (DISM)";
+        rDism.risk = RiskLevel::DeepSystem;
+        CleanItem itCmd;
+        itCmd.path = L"ping.exe -n 3 127.0.0.1";
+        itCmd.sizeBytes = 0;
+        itCmd.actionKind = ItemActionKind::RunSystemCommand;
+        itCmd.selected = true;
+        rDism.items.push_back(itCmd);
+        progRep.rules.push_back(std::move(rDism));
+    }
+
+    CleanOptions progOpts;
+    progOpts.useRecycleBin = false;
+    progOpts.backupRegistry = false;
+    std::vector<ProgressEvent> events;
+    CleanReport progClean = Engine().Clean(
+        progRep, progOpts, cancel, nullptr,
+        [&](const ProgressEvent& ev) {
+            events.push_back(ev);
+        });
+
+    bool sawDismEvent = false;
+    bool sawHeartbeat = false;
+    for (const auto& ev : events) {
+        if (ev.phase.find(L"DISM") != std::wstring::npos &&
+            ev.currentTarget.find(L"ping") != std::wstring::npos) {
+            sawDismEvent = true;
+        }
+        if (ev.currentTarget.find(L"已运行") != std::wstring::npos) {
+            sawHeartbeat = true;
+        }
+    }
+
+    HANDLE hProgLock = CreateFileW(
+        progLockedFile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DeleteStats lockDelStats;
+    size_t lockTickCount = 0;
+    if (hProgLock != INVALID_HANDLE_VALUE) {
+        DeleteDirectoryContentsFast(
+            lockedDir, cancel, lockDelStats, true,
+            [&](const std::wstring&, uint64_t) {
+                ++lockTickCount;
+            });
+        CloseHandle(hProgLock);
+    }
+
+    bool s12Ok = progFilesOk &&
+                 !PathExistsRaw(msiA) &&
+                 !PathExistsRaw(msiB) &&
+                 progClean.errorsCount == 0 &&
+                 progClean.itemsCleaned == 3 &&
+                 sawDismEvent &&
+                 sawHeartbeat &&
+                 hProgLock != INVALID_HANDLE_VALUE &&
+                 lockDelStats.skippedLocked >= 1 &&
+                 lockTickCount >= 1;
+
+    if (!s12Ok) {
+        Log("[SELF-TEST][FAIL] Suite 12: files=" + std::to_string(progFilesOk) +
+            " errors=" + std::to_string(progClean.errorsCount) +
+            " cleaned=" + std::to_string(progClean.itemsCleaned) +
+            " sawDism=" + std::to_string(sawDismEvent) +
+            " sawHeartbeat=" + std::to_string(sawHeartbeat) +
+            " lockHandle=" + std::to_string(hProgLock != INVALID_HANDLE_VALUE) +
+            " skippedLocked=" + std::to_string(lockDelStats.skippedLocked) +
+            " lockTick=" + std::to_string(lockTickCount));
+        if (outLog) *outLog = log;
+        return 12;
+    }
+
+    Log("[SELF-TEST][PASS] Suite 12: Clean progress transition (MSI -> SystemCommand heartbeat) + locked-dir tick");
+    struct Regression {
+        const char* name;
+        bool (*run)(std::string&, const std::wstring&);
+    };
+    const Regression regressions[] = {
+        {"Recycle safety and duplicate accounting", RunRegressionA},
+        {"Category validation and registry backups", RunRegressionB},
+        {"Uninstall safety and MSIX verification", RunRegressionC},
+    };
+    int suite = 13;
+    for (const auto& test : regressions) {
+        std::string error;
+        bool passed = test.run(error, runId);
+        Log(std::string("[SELF-TEST]") + (passed ? "[PASS]" : "[FAIL]") +
+            " Suite " + std::to_string(suite) + ": " + test.name +
+            (error.empty() ? "" : " - " + error));
+        if (!passed) {
+            if (outLog) *outLog = log;
+            return suite;
+        }
+        ++suite;
+    }
+    {
+        const auto dir=JoinPath(sandbox,L"protected");
+        const auto nested=JoinPath(dir,L"nested");
+        const auto keep=JoinPath(nested,L"keep.txt");
+        const auto remove=JoinPath(nested,L"remove.txt");
+        ProtectionPolicy policy;
+        policy.entries.push_back({ProtectKind::File,keep,L"",true});
+        RuleResult rule;
+        CleanItem item;
+        item.path=dir;
+        item.actionKind=ItemActionKind::DeleteDirectoryTree;
+        item.selected=true;
+        rule.items.push_back(item);
+        size_t skipped=0;
+        std::atomic<bool> stop{false};
+        bool ready=CreateDirectoryW(dir.c_str(),nullptr)&&CreateDirectoryW(nested.c_str(),nullptr)
+            &&WriteDummyFileWithAge(keep,12,60)&&WriteDummyFileWithAge(remove,16,60);
+        ready = ready && PopulateCleanItemIdentity(rule.items.front());
+        FilterProtected(rule,policy,skipped,stop,true);
+        bool ok=ready&&skipped==1&&rule.items.size()==1&&rule.items.front().path==remove
+            &&rule.items.front().selected&&rule.items.front().sizeBytes==16;
+        Log(std::string("[SELF-TEST]")+(ok?"[PASS]":"[FAIL]")+" Suite "+std::to_string(suite)+": Nested whitelist");
+        if(!ok){if(outLog)*outLog=log;return suite;}
+        ++suite;
+    }
+    struct ModuleTest {const char* name;bool (*run)(std::string&);};
+    const ModuleTest modules[]={
+        {"Protection policy and custom rules",TestPolicy},
+        {"Treemap and growth analysis",TestVisual},
+        {"Developer tools and WSL fixtures",TestDevelopment},
+        {"Migration with isolated settings",TestMigration},
+        {"Settings UI",ui::TestSettingsUI},
+        {"History UI",ui::TestHistoryUI},
+        {"Treemap UI",ui::TestVisualUI},
+        {"Developer UI",ui::TestDevUI},
+        {"History and isolated registry recovery",TestHistory},
+    };
+    int failedSuite=0;
+    for(auto& t:modules){
+        std::string error;
+        bool ok=t.run(error);
+        Log(std::string("[SELF-TEST]")+(ok?"[PASS]":"[FAIL]")+" Suite "+std::to_string(suite)+": "+t.name+" "+error);
+        if(!ok&&!failedSuite)failedSuite=suite;
+        ++suite;
+    }
+    if(failedSuite){return failedSuite;}
+

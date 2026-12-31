@@ -35,23 +35,37 @@ clang++ -std=c++20 -Os -ffunction-sections -fdata-sections -flto -Wall -Wextra -
   src\ui\dev_page.cpp ^
   src\ui\migration_page.cpp ^
   src\ui\tool_window.cpp ^
+  src\ui\tool_window_controls.cpp ^
   src\engine\win_utils.cpp ^
+  src\engine\win_utils_fs.cpp ^
+  src\engine\win_utils_recycle.cpp ^
   src\engine\installed_index.cpp ^
   src\engine\scanners_system.cpp ^
   src\engine\scanners_orphans.cpp ^
   src\engine\scanners_registry.cpp ^
+  src\engine\scanners_registry_backup.cpp ^
   src\engine\scanners_shortcuts.cpp ^
   src\engine\scanners_apps_dev.cpp ^
   src\engine\engine.cpp ^
+  src\engine\engine_clean.cpp ^
   src\engine\space_diff.cpp ^
   src\engine\dup_finder.cpp ^
+  src\engine\locked_file_inspector.cpp ^
   src\engine\app_uninstaller.cpp ^
   src\engine\startup_mgr.cpp ^
   src\engine\security_audit.cpp ^
   src\engine\wsl_manager.cpp ^
   src\engine\self_test.cpp ^
   src\ui\main_window.cpp ^
+  src\ui\main_window_wndproc.cpp ^
+  src\ui\main_window_input.cpp ^
+  src\ui\main_window_cleaner.cpp ^
+  src\ui\main_window_cleaner_draw.cpp ^
+  src\ui\main_window_draw.cpp ^
+  src\ui\main_window_space.cpp ^
+  src\ui\space_views.cpp ^
   src\ui\tab_uninstaller.cpp ^
+  src\ui\tab_uninstaller_draw.cpp ^
   src\ui\tab_startup.cpp ^
   src\ui\tab_security.cpp ^
   src\ui\tab_wsl.cpp ^

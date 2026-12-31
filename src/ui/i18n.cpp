@@ -11,7 +11,11 @@ namespace sysclean::i18n {
 namespace {
 struct Entry { const wchar_t* source; const wchar_t* english; };
 constexpr Entry entries[] = {
-#include "ui/i18n/strings.inc"
+#include "ui/i18n/strings_engine.inc"
+#include "ui/i18n/strings_cleaner.inc"
+#include "ui/i18n/strings_migration.inc"
+#include "ui/i18n/strings_history.inc"
+#include "ui/i18n/strings_tools.inc"
 #if __has_include("ui/i18n/history_migration.inc")
 #include "ui/i18n/history_migration.inc"
 #endif
