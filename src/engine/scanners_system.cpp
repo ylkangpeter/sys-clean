@@ -58,6 +58,7 @@ void CollectFilesImpl(
             item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
             item.actionKind = ItemActionKind::RemoveFile;
             item.detail = detailTag ? detailTag : sysclean::i18n::Text(L"临时文件");
+            if (!PopulateCleanItemIdentity(item, &cancelFlag)) continue;
             outItems.push_back(std::move(item));
         }
     } while (FindNextFileW(fg, &wfd));
@@ -87,6 +88,7 @@ void CollectDirectoryChildren(
         std::wstring full = JoinPath(rootDir, name);
         if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             TreeStats st = MeasureDirectoryTree(full, cancelFlag, 10, 12000);
+            if (st.hitLimit || cancelFlag.load()) continue;
             uint64_t newest = st.newestWriteUnix > 0 ? st.newestWriteUnix : FileTimeToUnixSeconds(wfd.ftLastWriteTime);
             uint64_t now = NowUnixSeconds();
             if (minAgeSeconds > 0 && !util::IsOlderThanMinAge(newest, now, minAgeSeconds)) {
@@ -99,6 +101,7 @@ void CollectDirectoryChildren(
             item.lastModifiedUnix = newest;
             item.actionKind = ItemActionKind::DeleteDirectoryTree;
             item.detail = detailTag ? detailTag : sysclean::i18n::Text(L"缓存目录");
+            if (!PopulateCleanItemIdentity(item, &cancelFlag)) continue;
             outItems.push_back(std::move(item));
         } else {
             if (minAgeSeconds > 0 && AgeSeconds(wfd.ftLastWriteTime) < minAgeSeconds) continue;
@@ -108,6 +111,7 @@ void CollectDirectoryChildren(
             item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
             item.actionKind = ItemActionKind::RemoveFile;
             item.detail = detailTag ? detailTag : sysclean::i18n::Text(L"缓存文件");
+            if (!PopulateCleanItemIdentity(item, &cancelFlag)) continue;
             outItems.push_back(std::move(item));
         }
     } while (FindNextFileW(fg, &wfd));
@@ -360,6 +364,7 @@ void ScanSystemTemp(ScanContext& ctx, std::vector<RuleResult>& out) {
                         item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
                         item.actionKind = ItemActionKind::RemoveFile;
                         item.detail = sysclean::i18n::Text(L"已释放句柄的旧缩略图/图标缓存");
+                        if (!PopulateCleanItemIdentity(item, &ctx.cancelFlag)) continue;
                         rule.items.push_back(std::move(item));
                     }
                 } while (FindNextFileW(fg, &wfd));
@@ -493,7 +498,9 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
                 item.lastModifiedUnix = FileTimeToUnixSeconds(fad.ftLastWriteTime);
                 item.actionKind = ItemActionKind::RemoveFile;
                 item.detail = sysclean::i18n::Text(L"蓝屏完整内存转储文件");
-                rule.items.push_back(std::move(item));
+                if (PopulateCleanItemIdentity(item, &ctx.cancelFlag)) {
+                    rule.items.push_back(std::move(item));
+                }
             }
         }
 
@@ -553,6 +560,7 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
                             item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
                             item.actionKind = ItemActionKind::RemoveFile;
                             item.detail = sysclean::i18n::Text(L"未被任何已注册 MSI 产品或补丁引用（建议确认后清理）");
+                            if (!PopulateCleanItemIdentity(item, &ctx.cancelFlag)) continue;
                             rule.items.push_back(std::move(item));
                         }
                     } while (FindNextFileW(fg, &wfd));
@@ -579,13 +587,14 @@ void ScanWindowsDeep(ScanContext& ctx, std::vector<RuleResult>& out) {
             std::wstring p = JoinPath(sysRoot, folder);
             if (!IsDirectoryRaw(p)) continue;
             TreeStats st = MeasureDirectoryTree(p, ctx.cancelFlag, 10, 40000);
-            if (st.totalBytes > 0) {
+            if (!st.hitLimit && !ctx.cancelFlag.load() && st.totalBytes > 0) {
                 CleanItem item;
                 item.path = p;
                 item.sizeBytes = st.totalBytes;
                 item.lastModifiedUnix = st.newestWriteUnix;
                 item.actionKind = ItemActionKind::DeleteDirectoryTree;
                 item.detail = sysclean::i18n::Text(L"Windows 升级历史备份，清理后不可回退旧版本");
+                if (!PopulateCleanItemIdentity(item, &ctx.cancelFlag)) continue;
                 rule.items.push_back(std::move(item));
             }
         }

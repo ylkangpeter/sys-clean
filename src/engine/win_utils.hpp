@@ -73,6 +73,8 @@ bool PathExistsRaw(const std::wstring& path);
 bool IsDirectoryRaw(const std::wstring& path);
 bool PathExistsWithWow64Check(const std::wstring& path);
 bool IsFileUnlockedForDelete(const std::wstring& path);
+bool PopulateCleanItemIdentity(CleanItem& item, const std::atomic<bool>* cancel = nullptr);
+bool VerifyCleanItemIdentity(const CleanItem& item, const std::atomic<bool>* cancel = nullptr);
 
 // Extracts an executable path from a command line string (UninstallString / Run / ImagePath).
 // Returns empty string for system hosts like msiexec/rundll32/cmd/powershell/regsvr32.
@@ -111,6 +113,7 @@ struct DeleteStats {
     size_t errors = 0;
 };
 
+bool DeleteScannedEntry(const CleanItem& item, DeleteStats& stats, size_t& changed);
 bool DeleteSingleFileFast(const std::wstring& path, DeleteStats& stats);
 bool DeleteDirectoryContentsFast(
     const std::wstring& dirPath,
@@ -125,12 +128,14 @@ enum class RecycleItemStatus : int {
     SkippedUnsupported = 1,
     SkippedLocked = 2,
     Cancelled = 3,
-    Failed = 4
+    Failed = 4,
+    SkippedChanged = 5
 };
 
 struct RecycleRequest {
     std::wstring path;
     uint64_t estimatedBytes = 0;
+    const CleanItem* scanned = nullptr; // borrowed for the synchronous RecycleItems call
 };
 
 struct RecycleItemResult {
@@ -141,6 +146,7 @@ struct RecycleItemResult {
 };
 
 struct RecycleBatchResult {
+    size_t itemsSkippedChanged = 0;
     std::vector<RecycleItemResult> items;
     uint64_t bytesRecycled = 0;
     size_t itemsRecycled = 0;

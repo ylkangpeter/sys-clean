@@ -752,6 +752,7 @@ int RunSelfTest(std::string* outLog) {
         itB.sizeBytes = 4096;
         itB.actionKind = ItemActionKind::RemoveFile;
         itB.selected = true;
+        progFilesOk = progFilesOk && PopulateCleanItemIdentity(itA) && PopulateCleanItemIdentity(itB);
         rMsi.items.push_back(itA);
         rMsi.items.push_back(itB);
         progRep.rules.push_back(std::move(rMsi));
@@ -870,6 +871,7 @@ int RunSelfTest(std::string* outLog) {
         std::atomic<bool> stop{false};
         bool ready=CreateDirectoryW(dir.c_str(),nullptr)&&CreateDirectoryW(nested.c_str(),nullptr)
             &&WriteDummyFileWithAge(keep,12,60)&&WriteDummyFileWithAge(remove,16,60);
+        ready = ready && PopulateCleanItemIdentity(rule.items.front());
         FilterProtected(rule,policy,skipped,stop,true);
         bool ok=ready&&skipped==1&&rule.items.size()==1&&rule.items.front().path==remove
             &&rule.items.front().selected&&rule.items.front().sizeBytes==16;
@@ -1071,7 +1073,175 @@ int RunSelfTest(std::string* outLog) {
                 if (cr.itemsCleaned != 0 || cr.errorsCount == 0) return secFail("RunSystemCommand did not reject arbitrary cmd.exe command");
             }
 
-            // 10. i18n catalog self-test
+            // 10. File/directory identity re-verification on modification between scan and clean (P0-1)
+            {
+                std::wstring idDir = JoinPath(sandbox, L"identity_test");
+                CreateDirectoryW(idDir.c_str(), nullptr);
+                std::wstring targetTmp = JoinPath(idDir, L"changed.tmp");
+                if (!WriteDummyFileWithAge(targetTmp, 4096, 3 * 3600)) {
+                    return secFail("identity test: failed to create fixture file");
+                }
+                std::vector<CleanItem> scanned;
+                scanners::CollectStaleTempFiles(idDir, 3600, cancel, scanned);
+                if (scanned.size() != 1 || !scanned[0].hasIdentity) {
+                    return secFail("identity test: expected 1 scanned item with identity populated");
+                }
+                // Replace file contents with new user data
+                const std::string newData = "NEW_USER_DATA";
+                HANDLE hw = CreateFileW(targetTmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hw == INVALID_HANDLE_VALUE) return secFail("identity test: failed to replace file");
+                DWORD written = 0;
+                WriteFile(hw, newData.data(), static_cast<DWORD>(newData.size()), &written, nullptr);
+                CloseHandle(hw);
+
+                ScanReport idRep;
+                RuleResult idRule;
+                idRule.id = "identity_rule";
+                idRule.category = CategoryId::SysTemp;
+                idRule.name = L"Identity";
+                scanned[0].selected = true;
+                idRule.items = scanned;
+                idRep.rules.push_back(std::move(idRule));
+
+                CleanOptions idOpts;
+                idOpts.backupRegistry = false;
+                CleanReport idClean = Engine().Clean(idRep, idOpts, cancel, nullptr);
+                std::vector<BYTE> readBack;
+                bool preserved = PathExistsRaw(targetTmp) && ReadFileBytes(targetTmp, readBack) &&
+                                 std::string(reinterpret_cast<const char*>(readBack.data()), readBack.size()) == newData;
+                std::string idJson = Engine::ToJson(idClean);
+                if (idClean.itemsSkippedChanged != 1 || !preserved ||
+                    idJson.find("\"itemsSkippedChanged\": 1") == std::string::npos ||
+                    idJson.find("\"bytesEstimatedFreed\": 0") == std::string::npos ||
+                    idJson.find("\"itemsSkippedProtectedAtClean\": 0") == std::string::npos) {
+                    return secFail("identity test: modified file was not skipped or JSON fields missing");
+                }
+            }
+
+            // 11. Restore original read-only attribute when DeleteSingleFileFast fails (P1-1)
+            {
+                std::wstring roFile = JoinPath(sandbox, L"ro_locked.dat");
+                if (!WriteDummyFileWithAge(roFile, 256, 3600)) {
+                    return secFail("readonly restore test: failed to create file");
+                }
+                if (!SetFileAttributesW(roFile.c_str(), FILE_ATTRIBUTE_READONLY)) {
+                    return secFail("readonly restore test: failed to set readonly attribute");
+                }
+                HANDLE hRoLock = CreateFileW(roFile.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hRoLock == INVALID_HANDLE_VALUE) {
+                    return secFail("readonly restore test: failed to lock file");
+                }
+                DeleteStats roStats;
+                bool deleted = DeleteSingleFileFast(roFile, roStats);
+                DWORD afterAttrs = GetFileAttributesW(ToLongPath(roFile).c_str());
+                CloseHandle(hRoLock);
+                SetFileAttributesW(roFile.c_str(), FILE_ATTRIBUTE_NORMAL);
+                if (deleted || roStats.skippedLocked == 0 ||
+                    afterAttrs == INVALID_FILE_ATTRIBUTES || (afterAttrs & FILE_ATTRIBUTE_READONLY) == 0) {
+                    return secFail("readonly restore test: FILE_ATTRIBUTE_READONLY was not restored after delete failure");
+                }
+            }
+
+            // 12. Clean-stage protection skip tracked separately (P1-3)
+            {
+                std::wstring protFile = JoinPath(sandbox, L"clean_stage_protected.tmp");
+                if (!WriteDummyFileWithAge(protFile, 512, 3 * 3600)) {
+                    return secFail("clean-stage protection test: failed to create file");
+                }
+                bool protOk = WithSyntheticPolicyForTest(JoinPath(sandbox, L"clean_prot_policy.json"), [&]() -> bool {
+                    ProtectionPolicy pol;
+                    pol.entries.push_back({ProtectKind::File, protFile, L"", true});
+                    std::wstring err;
+                    if (!pol.Save(err)) return false;
+
+                    ScanReport pRep;
+                    RuleResult pRule;
+                    pRule.id = "prot_rule";
+                    pRule.category = CategoryId::SysTemp;
+                    pRule.name = L"Protected";
+                    CleanItem pItem;
+                    pItem.path = protFile;
+                    pItem.sizeBytes = 512;
+                    pItem.actionKind = ItemActionKind::RemoveFile;
+                    pItem.selected = true;
+                    pRule.items.push_back(std::move(pItem));
+                    pRep.rules.push_back(std::move(pRule));
+
+                    CleanOptions pOpts;
+                    pOpts.backupRegistry = false;
+                    CleanReport pClean = Engine().Clean(pRep, pOpts, cancel, nullptr);
+                    std::string pJson = Engine::ToJson(pClean);
+                    return pClean.itemsSkippedProtectedAtClean == 1 &&
+                           pClean.itemsSkippedProtected == 1 &&
+                           PathExistsRaw(protFile) &&
+                           pJson.find("\"itemsSkippedProtectedAtClean\": 1") != std::string::npos;
+                });
+                if (!protOk) {
+                    return secFail("clean-stage protection test: itemsSkippedProtectedAtClean mismatch");
+                }
+            }
+
+            // Exercise both execution paths without allowing a real Shell recycle.
+            {
+                const auto root = JoinPath(sandbox,L"snapshot_tree");
+                const auto nested = JoinPath(root,L"nested");
+                const auto existing = JoinPath(nested,L"old.tmp");
+                const auto added = JoinPath(nested,L"new.tmp");
+                if (!CreateDirectoryW(root.c_str(),nullptr) || !CreateDirectoryW(nested.c_str(),nullptr) ||
+                    !WriteDummyFileWithAge(existing,512,7200)) return secFail("tree fixture failed");
+                if (!MeasureDirectoryTree(root,cancel,0,100).hitLimit ||
+                    !MeasureDirectoryTree(root,cancel,10,1).hitLimit) return secFail("tree limits ignored");
+                bool submitted = false;
+                ScopedRecycleExecutorOverride mock([&](const auto&,const auto&,const auto&){
+                    submitted = true;
+                    return E_FAIL;
+                });
+                auto run = [&](CleanItem item, bool recycle) {
+                    ScanReport report;
+                    item.selected = true;
+                    report.rules.emplace_back().items.push_back(std::move(item));
+                    CleanOptions options;
+                    options.useRecycleBin = recycle;
+                    return Engine().Clean(report,options,cancel);
+                };
+                CleanItem file;
+                file.path = existing;
+                if (VerifyCleanItemIdentity(file) || run(file,false).itemsSkippedChanged != 1 ||
+                    !PathExistsRaw(existing)) return secFail("missing identity accepted");
+                for (auto kind : {ItemActionKind::ClearDirectoryContents, ItemActionKind::DeleteDirectoryTree}) {
+                    CleanItem tree;
+                    tree.path = root;
+                    tree.actionKind = kind;
+                    if (!PopulateCleanItemIdentity(tree) || !VerifyCleanItemIdentity(tree) ||
+                        !WriteDummyFileWithAge(added,64,30)) return secFail("tree snapshot failed");
+                    for (bool recycle : {true,false}) {
+                        if (run(tree,recycle).itemsSkippedChanged != 1 || !PathExistsRaw(added) ||
+                            !PathExistsRaw(existing) || submitted) return secFail("new descendant not protected");
+                    }
+                    if (!DeleteFileW(added.c_str())) return secFail("cannot reset snapshot test");
+                }
+                CleanItem tree;
+                tree.actionKind = ItemActionKind::ClearDirectoryContents;
+                tree.path = root;
+                if (!PopulateCleanItemIdentity(tree) || !PopulateCleanItemIdentity(file) ||
+                    !WriteDummyFileWithAge(existing,513,10) || run(tree,false).itemsSkippedChanged != 1 ||
+                    !PathExistsRaw(existing)) return secFail("changed nested file not protected");
+                DeleteStats deletion;
+                size_t changed = 0;
+                if (DeleteScannedEntry(file,deletion,changed) || changed != 1 || !PathExistsRaw(existing))
+                    return secFail("handle identity mismatch ignored");
+                auto batch = RecycleItems({{file.path,file.sizeBytes,&file}},cancel);
+                if (submitted || batch.itemsSkippedChanged != 1) return secFail("stale batch submitted");
+                if (!SetFileAttributesW(existing.c_str(),FILE_ATTRIBUTE_READONLY))
+                    return secFail("cannot set nested readonly fixture");
+                tree = {};
+                tree.path = root;
+                tree.actionKind = ItemActionKind::ClearDirectoryContents;
+                if (!PopulateCleanItemIdentity(tree) || run(tree,false).itemsCleaned != 1 ||
+                    !IsDirectoryRaw(root) || PathExistsRaw(nested)) return secFail("verified tree not cleaned");
+            }
+
+            // 13. i18n catalog self-test
             {
                 std::string i18nDiag;
                 if (!i18n::SelfTest(i18nDiag)) return secFail(i18nDiag);

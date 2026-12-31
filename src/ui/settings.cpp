@@ -412,6 +412,7 @@ struct FileIdentity {
     DWORD fileIndexHigh = 0;
     DWORD fileIndexLow = 0;
     uint64_t sizeBytes = 0;
+    uint64_t creationTimeRaw = 0;
     DWORD lastWriteLow = 0;
     DWORD lastWriteHigh = 0;
     uint64_t lastWriteUnix = 0;
@@ -482,7 +483,7 @@ bool VerifyIdentityMatchesAndConstraints(const FileIdentity& expected,
         outReason = sysclean::i18n::Text(L"缺少有效文件身份快照");
         return false;
     }
-    if (expected.volumeSerial != current.volumeSerial ||
+    if (expected.creationTimeRaw != current.creationTimeRaw || expected.volumeSerial != current.volumeSerial ||
         expected.fileIndexHigh != current.fileIndexHigh ||
         expected.fileIndexLow != current.fileIndexLow) {
         outReason = sysclean::i18n::Text(L"文件已被替换或移动（身份不一致）");
@@ -555,6 +556,7 @@ bool CaptureFileIdentity(const std::wstring& path,
     outId.fileIndexHigh = info.nFileIndexHigh;
     outId.fileIndexLow = info.nFileIndexLow;
     outId.sizeBytes = CombineFileSize(info.nFileSizeHigh, info.nFileSizeLow);
+    outId.creationTimeRaw = CombineFileSize(info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime);
     outId.lastWriteLow = info.ftLastWriteTime.dwLowDateTime;
     outId.lastWriteHigh = info.ftLastWriteTime.dwHighDateTime;
     outId.lastWriteUnix = FileTimeToUnixSeconds(info.ftLastWriteTime);
@@ -1972,6 +1974,11 @@ private:
                     CleanItem ci;
                     ci.path = snap.path;
                     ci.detail = sysclean::i18n::Text(L"自定义规则：") + ruleCopy.name;
+                    ci.volumeSerial = freshId.volumeSerial;
+                    ci.fileIndex = CombineFileSize(freshId.fileIndexHigh,freshId.fileIndexLow);
+                    ci.creationTimeRaw = freshId.creationTimeRaw;
+                    ci.writeTimeRaw = CombineFileSize(freshId.lastWriteHigh,freshId.lastWriteLow);
+                    ci.hasIdentity = freshId.valid;
                     ci.sizeBytes = freshId.sizeBytes;
                     ci.lastModifiedUnix = freshId.lastWriteUnix;
                     ci.actionKind = ItemActionKind::RemoveFile;
@@ -1995,6 +2002,7 @@ private:
 
                 Engine engine;
                 pendingCleanReport_ = engine.Clean(report, opts, cancel);
+                pendingRevalSkipped_ += pendingCleanReport_.itemsSkippedChanged + pendingCleanReport_.itemsSkippedProtectedAtClean;
                 pendingCleanRan_ = true;
             },
             [this]() {

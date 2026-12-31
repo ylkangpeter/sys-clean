@@ -333,8 +333,9 @@ inline std::wstring FormatDupFileTime(uint64_t unixSec) {
 void MainWindow::DrawSpaceHeader(float w) {
     const float pad = DipWidth() < 1000.0f ? 16.0f : 24.0f;
     const bool dup = spaceSubMode_ == SpaceSubMode::DupHunter;
+    const bool dupBusy = dupScanning_ || dupRecycling_;
     const wchar_t* ctaText = sysclean::i18n::Text(
-        dup ? (dupScanning_ ? L"取消重复扫描" : (dupMetadataOnly_ ? L"扫描元数据" : L"验证内容…"))
+        dup ? (dupRecycling_ ? L"取消回收" : (dupScanning_ ? L"取消重复扫描" : (dupMetadataOnly_ ? L"扫描元数据" : L"验证内容…")))
             : (spaceScanning_ ? L"取消快照扫描" : L"新建空间快照"));
     const float ctaW = std::clamp(space_ui::MeasureTextW(dwriteFactory_, fmtCenterBtn_, ctaText, 320.0f) + 30.0f,
                                   132.0f, std::max(148.0f, w * 0.36f));
@@ -347,7 +348,9 @@ void MainWindow::DrawSpaceHeader(float w) {
     std::wstring sub = dup
                            ? sysclean::i18n::Text(L"按所选范围扫描大文件和同大小候选")
                            : sysclean::i18n::Text(L"选择根目录并创建快照，比较空间变化");
-    if (dupScanning_) {
+    if (dupRecycling_) {
+        sub = sysclean::i18n::Text(L"正在将选中的重复文件移入回收站...");
+    } else if (dupScanning_) {
         DupScanProgress progress;
         { std::lock_guard<std::mutex> lock(dupProgressMutex_); progress = dupProgress_; }
         sub = sysclean::i18n::Diagnostic(progress.stage) + L" · " + progress.currentPath;
@@ -360,10 +363,10 @@ void MainWindow::DrawSpaceHeader(float w) {
     DrawTextLine(sub, D2D1::RectF(pad, 49.0f, textRight, 72.0f), fmtCaption_, palette_.textSecondary);
 
     int idx = static_cast<int>(hits_.size());
-    hits_.push_back({cta, dup ? (dupScanning_ ? HitKind::DupCancelScan : HitKind::DupStartScan)
+    hits_.push_back({cta, dup ? (dupBusy ? HitKind::DupCancelScan : HitKind::DupStartScan)
                               : (spaceScanning_ ? HitKind::SpaceCancelSnapshot : HitKind::SpaceStartSnapshot),
                      -1, -1});
-    DrawButton(cta, ctaText, true, dup ? dupScanning_ : spaceScanning_, hoveredHit_ == idx, fmtBadge_);
+    DrawButton(cta, ctaText, true, dup ? dupBusy : spaceScanning_, hoveredHit_ == idx, fmtBadge_);
 }
 
 void MainWindow::DrawSpaceSidebar(float h) {
@@ -387,7 +390,8 @@ void MainWindow::DrawSpaceSidebar(float h) {
     const std::wstring pickLbl = sysclean::i18n::Text(L"选择指定文件夹...");
     const float pickW = btnW(pickLbl, 130.0f, std::min(220.0f, (innerR - pad) * 0.45f));
     const float targetW = btnW(targetLbl, 120.0f, std::min(220.0f, innerR - pad - pickW - 8.0f));
-    const bool busy = spaceScanning_ || dupScanning_;
+    const bool dupBusy = dupScanning_ || dupRecycling_;
+    const bool busy = spaceScanning_ || dupBusy;
     button(D2D1::RectF(pad, y, pad + targetW, y + 30.0f), HitKind::SpaceTargetMenu, targetLbl.c_str(), false, -1, busy);
     button(D2D1::RectF(innerR - pickW, y, innerR, y + 30.0f), HitKind::SpacePickFolder, pickLbl.c_str(), false, -1, busy);
 
@@ -471,13 +475,13 @@ void MainWindow::DrawSpaceSidebar(float h) {
         float sx = pad;
         for (int i = 0; i < 4; ++i) {
             float bw = btnW(labels[i], 58.0f, 78.0f);
-            button(D2D1::RectF(sx, y, sx + bw, y + 30.0f), HitKind::DupSetMinSize, labels[i], dupMinSizeBytes_ == vals[i], i, dupScanning_);
+            button(D2D1::RectF(sx, y, sx + bw, y + 30.0f), HitKind::DupSetMinSize, labels[i], dupMinSizeBytes_ == vals[i], i, dupBusy);
             sx += bw + 6.0f;
         }
         const std::wstring modeLbl = sysclean::i18n::Text(dupMetadataOnly_ ? L"仅元数据（默认）" : L"内容校验（读取字节）");
         const float maxModeW = std::max(120.0f, innerR - sx - 6.0f);
         const float modeW = std::min(maxModeW, btnW(modeLbl, 148.0f, 260.0f));
-        button(D2D1::RectF(sx + 6.0f, y, sx + 6.0f + modeW, y + 30.0f), HitKind::DupToggleMode, modeLbl.c_str(), !dupMetadataOnly_, -1, dupScanning_);
+        button(D2D1::RectF(sx + 6.0f, y, sx + 6.0f + modeW, y + 30.0f), HitKind::DupToggleMode, modeLbl.c_str(), !dupMetadataOnly_, -1, dupBusy);
 
         // Row 4: Large files vs Same-size candidates underline tabs
         y += 38.0f;
@@ -732,14 +736,14 @@ bool MainWindow::HandleSpaceViewClick(const HitRect& hit) {
             return true;
         }
         case HitKind::SpaceDupClearSelection:
-            if (!dupScanning_) {
+            if (!dupScanning_ && !dupRecycling_) {
                 for (auto& g : dupReport_.duplicateGroups) {
                     for (auto& f : g.files) f.selected = false;
                 }
             }
             return true;
         case HitKind::SpaceTargetMenu: {
-            if (spaceScanning_ || dupScanning_) return true;
+            if (spaceScanning_ || dupScanning_ || dupRecycling_) return true;
             std::vector<std::wstring> labels;
             int checked = -1;
             for (const auto& drive : fixedDrives_) {
@@ -1834,12 +1838,18 @@ void MainWindow::DrawDupInspector(float w, float h) {
     brush_->SetColor(palette_.divider.ToD2D());
     rt_->DrawLine(D2D1::Point2F(left, tb.bottom), D2D1::Point2F(w, tb.bottom), brush_, 1.0f);
 
+    const bool dupBusy = dupScanning_ || dupRecycling_;
     const bool readOnlyMode = dupReport_.rootPath.empty() ? dupMetadataOnly_ : dupReport_.metadataOnly;
     uint64_t selB = dupReport_.TotalSelectedBytes();
     size_t selC = dupReport_.TotalSelectedCount();
 
     float rightX = w - padX;
-    if (!dupReport_.metadataOnly && !dupReport_.rootPath.empty() && selC > 0) {
+    if (dupRecycling_) {
+        float px = rightX;
+        DrawPillBadge(px, (tb.top + tb.bottom) * 0.5f, sysclean::i18n::Text(L"正在回收"),
+                      palette_.accent, palette_.accentSoft, false);
+        rightX = px - 8.0f;
+    } else if (!dupBusy && !dupReport_.metadataOnly && !dupReport_.rootPath.empty() && selC > 0) {
         std::wstring cleanLbl = sysclean::i18n::Text(L"移至回收站 (") + FormatBytes(selB) + L")";
         float cw = measureBtn(cleanLbl, 130.0f, 240.0f);
         D2D1_RECT_F cleanBtn = D2D1::RectF(rightX - cw, tb.top + 11.0f, rightX, tb.bottom - 11.0f);
@@ -1871,6 +1881,34 @@ void MainWindow::DrawDupInspector(float w, float h) {
     const float viewW = w - padX * 2.0f - 8.0f;
     const float startY = view.top + 14.0f;
     float y = startY - dupScrollOffset_;
+
+    // Recycling progress card
+    if (dupRecycling_) {
+        D2D1_RECT_F card = D2D1::RectF(left + padX, view.top + 18.0f, left + padX + viewW, view.top + 146.0f);
+        FillRounded(card, 8.0f, palette_.cardBg);
+        StrokeRounded(card, 8.0f, palette_.border, 1.0f);
+        const wchar_t* cancelLbl = sysclean::i18n::Text(L"取消回收");
+        float cw = measureBtn(cancelLbl, 108.0f, 180.0f);
+        D2D1_RECT_F cancelBtn = D2D1::RectF(card.right - 18.0f - cw, card.top + 14.0f, card.right - 18.0f, card.top + 46.0f);
+        int ci = static_cast<int>(hits_.size());
+        hits_.push_back({cancelBtn, HitKind::DupCancelScan, -1, -1});
+        DrawButton(cancelBtn, cancelLbl, true, true, hoveredHit_ == ci, fmtBadge_);
+        DrawTextLine(sysclean::i18n::Text(L"正在将选中的重复文件移入回收站..."),
+                     D2D1::RectF(card.left + 18.0f, card.top + 16.0f, cancelBtn.left - 12.0f, card.top + 44.0f),
+                     fmtTitle_, palette_.textPrimary);
+        D2D1_RECT_F track = D2D1::RectF(card.left + 18.0f, card.top + 56.0f, card.right - 18.0f, card.top + 64.0f);
+        FillRounded(track, 4.0f, palette_.trackBg);
+        float tw = track.right - track.left;
+        float barW = std::max(60.0f, tw * 0.28f);
+        float offset = std::fmod(animPhase_ * 140.0f, std::max(40.0f, tw - barW));
+        FillRounded(D2D1::RectF(track.left + offset, track.top, track.left + offset + barW, track.bottom), 4.0f, palette_.accent);
+        std::wstring info = sysclean::i18n::Text(L"已选中 ") + FormatCount(selC) + sysclean::i18n::Text(L" 项") + L" · " + FormatBytes(selB);
+        DrawTextLine(info, D2D1::RectF(card.left + 18.0f, card.top + 80.0f, card.right - 18.0f, card.top + 106.0f),
+                     fmtBody_, palette_.textSecondary);
+        dupContentHeight_ = 0.0f;
+        rt_->PopAxisAlignedClip();
+        return;
+    }
 
     // Scanning progress card
     if (dupScanning_) {
@@ -1990,7 +2028,7 @@ void MainWindow::DrawDupInspector(float w, float h) {
                 D2D1_RECT_F row = D2D1::RectF(card.left + 28.0f, iy, card.right - 10.0f, iy + 32.0f);
                 D2D1_RECT_F cb = D2D1::RectF(row.left + 6.0f, row.top + 7.0f, row.left + 24.0f, row.top + 25.0f);
 
-                const bool selectAllowed = !dupScanning_ && !dupReport_.metadataOnly && dupReport_.complete &&
+                const bool selectAllowed = !dupBusy && !dupReport_.metadataOnly && dupReport_.complete &&
                                            dupReport_.policyAvailable && g.contentVerified &&
                                            !f.isOriginal && !f.isProgramAsset && !f.cleanupProtected;
                 int ti = -1;

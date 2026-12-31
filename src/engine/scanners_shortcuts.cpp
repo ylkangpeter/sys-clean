@@ -168,6 +168,7 @@ void ScanDirImpl(
             item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
             item.actionKind = ItemActionKind::RemoveFile;
             item.detail = (isRecentDir ? sysclean::i18n::Text(L"最近文档 · ") : L"") + std::wstring(sysclean::i18n::Text(L"指向已不存在的目标: ")) + brokenTarget;
+            if (!PopulateCleanItemIdentity(item)) continue;
             outItems.push_back(std::move(item));
         }
     } while (FindNextFileW(fg, &wfd));

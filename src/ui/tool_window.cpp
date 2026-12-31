@@ -3,6 +3,7 @@
 #include <windowsx.h>
 namespace sysclean::ui {
 namespace {
+constexpr UINT kMsgRefitListColumns = WM_APP + 501;
 struct HeaderState {
     ToolWindow* owner = nullptr;
     int hoveredCol = -1;
@@ -132,10 +133,13 @@ void ToolWindow::setListFlexColumn(int id, int flexCol) {
     for(auto& c : controls) if(c.id == id) { c.flexCol = flexCol; break; }
 }
 
-void ToolWindow::fitListColumns(HWND list, int flexCol) {
+void ToolWindow::fitListColumns(HWND list, int flexCol, bool force) {
     if(!list) return;
     auto it=std::find_if(controls.begin(), controls.end(), [list](const Control& c){return c.handle==list;});
     if(it==controls.end() || it->defaultWidths.empty()) return;
+    if(it->fittingColumns) return;
+    if(force) it->userResizedFlex=false;
+    else if(it->userResizedFlex) return;
     const int col=(flexCol>=0)?flexCol:it->flexCol;
     if(col<0 || col>=static_cast<int>(it->defaultWidths.size())) return;
     RECT rc{};
@@ -149,10 +153,12 @@ void ToolWindow::fitListColumns(HWND list, int flexCol) {
         if(w<=0) w=px(it->defaultWidths[i]);
         otherSum+=w;
     }
-    const int minW=px(it->defaultWidths[col]);
+    const int minW=px((std::min)(it->defaultWidths[col], 140));
     const int targetW=(std::max)(minW, static_cast<int>(rc.right)-otherSum-2);
     if(ListView_GetColumnWidth(list,col)!=targetW) {
+        it->fittingColumns=true;
         ListView_SetColumnWidth(list,col,targetW);
+        it->fittingColumns=false;
     }
 }
 
@@ -197,7 +203,7 @@ void ToolWindow::setRowHeight(HWND list) {
 
 void ToolWindow::attachHeaderSubclass(HWND header) {
     if(!header) return;
-    SetWindowTheme(header, dark ? L"DarkMode_ItemsView" : L"Explorer", nullptr);
+    SetWindowTheme(header, L"", L""); // fully custom-painted, including hover
     SetWindowSubclass(header, headerProc, 1, reinterpret_cast<DWORD_PTR>(new HeaderState{this}));
 }
 
@@ -366,10 +372,12 @@ LRESULT CALLBACK ToolWindow::headerProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR
             st->pressedCol = -1;
             InvalidateRect(h, nullptr, FALSE);
         }
-    } else if(m==WM_PAINT && st && st->owner) {
+    } else if((m==WM_PAINT || m==WM_PRINTCLIENT) && st && st->owner) {
         auto& self = *st->owner;
         PAINTSTRUCT ps{};
-        HDC hdc = BeginPaint(h, &ps);
+        const bool ownDC = m == WM_PAINT && !w;
+        HDC hdc = ownDC ? BeginPaint(h, &ps) : reinterpret_cast<HDC>(w);
+        if (!hdc) return 0;
         RECT client{};
         GetClientRect(h, &client);
         const int cw = client.right - client.left;
@@ -467,10 +475,14 @@ LRESULT CALLBACK ToolWindow::headerProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR
             if(bmp) DeleteObject(bmp);
             if(mem) DeleteDC(mem);
         }
-        EndPaint(h, &ps);
+        if (ownDC) EndPaint(h, &ps);
         return 0;
     }
     auto result=DefSubclassProc(h,m,w,l);
+    // Common controls also draw directly during tracking and hover.
+    if (m==WM_LBUTTONUP || m==WM_CAPTURECHANGED || m==WM_MOUSELEAVE ||
+        m==WM_THEMECHANGED || m==HDM_SETITEMW || m==HDM_SETITEMA || m==WM_SIZE)
+        InvalidateRect(h,nullptr,FALSE);
     if(m==HDM_LAYOUT && result && st && st->owner) {
         auto* layout=reinterpret_cast<HDLAYOUT*>(l);
         int height=st->owner->px(36);
@@ -482,6 +494,13 @@ LRESULT CALLBACK ToolWindow::headerProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR
 
 LRESULT CALLBACK ToolWindow::comboProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data) {
     auto* st = reinterpret_cast<ComboState*>(data);
+    if ((m==WM_CTLCOLORLISTBOX || m==WM_CTLCOLOREDIT || m==WM_CTLCOLORSTATIC) && st && st->owner) {
+        auto& self = *st->owner;
+        auto dc = reinterpret_cast<HDC>(w);
+        SetBkColor(dc,self.colors.cardBg.ToColorRef());
+        SetTextColor(dc,self.colors.textPrimary.ToColorRef());
+        return reinterpret_cast<LRESULT>(self.field);
+    }
     if(m==WM_NCDESTROY) {
         RemoveWindowSubclass(h,comboProc,1);
         delete st;
@@ -504,10 +523,12 @@ LRESULT CALLBACK ToolWindow::comboProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,
             st->hovered = false;
             InvalidateRect(h, nullptr, FALSE);
         }
-    } else if(m==WM_PAINT && st && st->owner) {
+    } else if((m==WM_PAINT || m==WM_PRINTCLIENT) && st && st->owner) {
         auto& self = *st->owner;
         PAINTSTRUCT ps{};
-        HDC hdc = BeginPaint(h, &ps);
+        const bool ownDC = m == WM_PAINT && !w;
+        HDC hdc = ownDC ? BeginPaint(h, &ps) : reinterpret_cast<HDC>(w);
+        if (!hdc) return 0;
         RECT rc{};
         GetClientRect(h, &rc);
         const int cw = rc.right - rc.left;
@@ -567,11 +588,11 @@ LRESULT CALLBACK ToolWindow::comboProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,
             if(bmp) DeleteObject(bmp);
             if(mem) DeleteDC(mem);
         }
-        EndPaint(h, &ps);
+        if (ownDC) EndPaint(h, &ps);
         return 0;
     }
     auto result = DefSubclassProc(h, m, w, l);
-    if(m==CB_SETCURSEL || m==CB_RESETCONTENT || m==WM_SETFOCUS || m==WM_KILLFOCUS || m==WM_ENABLE || m==WM_LBUTTONUP) {
+    if(m==WM_MOUSELEAVE || m==CB_SHOWDROPDOWN || m==WM_THEMECHANGED || m==CB_SETCURSEL || m==CB_RESETCONTENT || m==WM_SETFOCUS || m==WM_KILLFOCUS || m==WM_ENABLE || m==WM_LBUTTONUP) {
         RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
     }
     return result;
@@ -597,17 +618,50 @@ LRESULT CALLBACK ToolWindow::focusProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,
 
 // Header notifications go to the list view, not the top-level window.
 LRESULT CALLBACK ToolWindow::listProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data) {
-    if(m==WM_NCDESTROY) RemoveWindowSubclass(h,listProc,1);
+    if(m==WM_NCDESTROY) {
+        RemoveWindowSubclass(h,listProc,1);
+        return DefSubclassProc(h,m,w,l);
+    }
+    auto& self=*reinterpret_cast<ToolWindow*>(data);
+    if(m==WM_SIZE || m==kMsgRefitListColumns) {
+        LRESULT r=(m==WM_SIZE) ? DefSubclassProc(h,m,w,l) : 0;
+        for(const auto& c:self.controls) {
+            if(c.handle==h && c.flexCol>=0) {
+                self.fitListColumns(h,c.flexCol);
+                break;
+            }
+        }
+        return r;
+    }
     if(m==WM_NOTIFY && l) {
         auto* hdr=reinterpret_cast<NMHDR*>(l);
         if(hdr->code==HDN_DIVIDERDBLCLICKW || hdr->code==HDN_DIVIDERDBLCLICKA) {
             int column=reinterpret_cast<NMHEADERW*>(l)->iItem;
-            auto& self=*reinterpret_cast<ToolWindow*>(data);
-            for(const auto& c:self.controls)if(c.handle==h && column>=0 && column<int(c.defaultWidths.size())){
+            for(auto& c:self.controls)if(c.handle==h && column>=0 && column<int(c.defaultWidths.size())){
+                c.userResizedFlex=false;
+                c.fittingColumns=true;
                 ListView_SetColumnWidth(h,column,self.px(c.defaultWidths[column]));
-                if(c.flexCol>=0) self.fitListColumns(h,c.flexCol);
+                c.fittingColumns=false;
+                if(c.flexCol>=0) self.fitListColumns(h,c.flexCol,true);
                 return TRUE;
             }
+        }
+        if(hdr->code==NM_CUSTOMDRAW && hdr->hwndFrom==ListView_GetHeader(h)) {
+            // Suppress native partial paints outside the header's WM_PAINT.
+            InvalidateRect(hdr->hwndFrom,nullptr,FALSE);
+            return CDRF_SKIPDEFAULT;
+        }
+        if(hdr->code==HDN_ENDTRACKW || hdr->code==HDN_ENDTRACKA) {
+            int column=reinterpret_cast<NMHEADERW*>(l)->iItem;
+            LRESULT r=DefSubclassProc(h,m,w,l);
+            for(auto& c:self.controls)if(c.handle==h){
+                if(c.flexCol>=0 && !c.fittingColumns){
+                    if(column==c.flexCol) c.userResizedFlex=true;
+                    else PostMessageW(h,kMsgRefitListColumns,0,0);
+                }
+                break;
+            }
+            return r;
         }
     }
     return DefSubclassProc(h,m,w,l);
@@ -848,7 +902,7 @@ void ToolWindow::setTheme(bool night) {
             ListView_SetTextBkColor(c.handle,colors.cardBg.ToColorRef());
             ListView_SetTextColor(c.handle,colors.textPrimary.ToColorRef());
             if(HWND header=ListView_GetHeader(c.handle)) {
-                SetWindowTheme(header,night?L"DarkMode_ItemsView":L"Explorer",nullptr);
+                SetWindowTheme(header,L"",L"");
                 InvalidateRect(header,nullptr,TRUE);
             }
         }
@@ -915,6 +969,26 @@ void ToolWindow::show(HWND parent,bool night,const wchar_t* title,int w,int h,bo
         EnableWindow(parent,FALSE);init();layout();
         if(smoke){
             if(!GetWindow(win,GW_CHILD) || !wc.hIcon)smokeOk=false;
+            // Print into a white bitmap so a missing dark fill cannot pass silently.
+            auto checkFill = [&](HWND control, bool header) {
+                RECT r{};
+                if (!control || !GetClientRect(control,&r) || r.right < 12 || r.bottom < 8) return;
+                HDC screen = GetDC(win);
+                HDC dc = CreateCompatibleDC(screen);
+                HBITMAP bitmap = CreateCompatibleBitmap(screen,r.right,r.bottom);
+                ReleaseDC(win,screen);
+                if (dc && bitmap) {
+                    auto old = SelectObject(dc,bitmap);
+                    PatBlt(dc,0,0,r.right,r.bottom,WHITENESS);
+                    SendMessageW(control,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);
+                    COLORREF actual = GetPixel(dc,header ? r.right-3 : r.right/2,header ? 1 : 3);
+                    COLORREF expected = (header ? colors.headerBg : colors.cardBg).ToColorRef();
+                    if (actual != expected) smokeOk=false;
+                    SelectObject(dc,old);
+                } else smokeOk=false;
+                if (bitmap) DeleteObject(bitmap);
+                if (dc) DeleteDC(dc);
+            };
             for(SIZE size : {minimum, SIZE{width+px(120),height+px(80)}}) {
                 if(!SetWindowPos(win,nullptr,0,0,size.cx,size.cy,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE))
                     smokeOk=false;
@@ -922,6 +996,11 @@ void ToolWindow::show(HWND parent,bool night,const wchar_t* title,int w,int h,bo
                 GetClientRect(win,&client);
                 for(const auto& c : controls) {
                     if(!(GetWindowLongPtrW(c.handle,GWL_STYLE)&WS_VISIBLE)) continue;
+                    wchar_t cls[32]{};
+                    GetClassNameW(c.handle,cls,32);
+                    if (!lstrcmpiW(cls,WC_LISTVIEWW)) checkFill(ListView_GetHeader(c.handle),true);
+                    if (!lstrcmpiW(cls,WC_COMBOBOXW) && (GetWindowLongPtrW(c.handle,GWL_STYLE)&3)==CBS_DROPDOWNLIST)
+                        checkFill(c.handle,false);
                     RECT r{};
                     GetWindowRect(c.handle,&r);
                     MapWindowPoints(nullptr,win,reinterpret_cast<POINT*>(&r),2);

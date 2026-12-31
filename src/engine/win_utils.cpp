@@ -461,6 +461,155 @@ bool IsFileUnlockedForDelete(const std::wstring& path) {
     return true;
 }
 
+namespace {
+
+uint64_t FileTimeToRaw(const FILETIME& ft) {
+    return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+uint64_t CombineFileIndex(DWORD high, DWORD low) {
+    return (static_cast<uint64_t>(high) << 32) | low;
+}
+
+bool IsIdentityEligibleAction(ItemActionKind kind) {
+    return kind == ItemActionKind::RemoveFile ||
+           kind == ItemActionKind::DeleteDirectoryTree ||
+           kind == ItemActionKind::ClearDirectoryContents;
+}
+
+bool QueryFileIdentityRaw(
+    const std::wstring& path,
+    bool expectDir,
+    BY_HANDLE_FILE_INFORMATION& outInfo) {
+    if (path.empty()) return false;
+    DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | 0x00100000 /* FILE_FLAG_OPEN_NO_RECALL */;
+    if (expectDir) flags |= FILE_FLAG_BACKUP_SEMANTICS;
+    HANDLE h = CreateFileW(
+        ToLongPath(path).c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        flags,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BOOL ok = GetFileInformationByHandle(h, &outInfo);
+    CloseHandle(h);
+    if (!ok) return false;
+    if (IsReparsePoint(outInfo.dwFileAttributes) || IsCloudPlaceholder(outInfo.dwFileAttributes)) {
+        return false;
+    }
+    bool isDir = (outInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    return isDir == expectDir;
+}
+
+// Capture each object with its own handle. Never descend through a link, or
+// accept a partial enumeration as a snapshot authorizing recursive cleanup.
+bool ReadIdentity(CleanItem& item) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool directory = item.actionKind != ItemActionKind::RemoveFile;
+    if (!QueryFileIdentityRaw(item.path, directory, info)) return false;
+    item.volumeSerial = info.dwVolumeSerialNumber;
+    item.fileIndex = CombineFileIndex(info.nFileIndexHigh, info.nFileIndexLow);
+    item.creationTimeRaw = FileTimeToRaw(info.ftCreationTime);
+    item.writeTimeRaw = FileTimeToRaw(info.ftLastWriteTime);
+    if (!directory) {
+        item.sizeBytes = CombineFileSize(info.nFileSizeHigh, info.nFileSizeLow);
+        item.lastModifiedUnix = FileTimeToUnixSeconds(info.ftLastWriteTime);
+    }
+    return item.fileIndex != 0;
+}
+
+bool MatchesIdentity(const CleanItem& item) {
+    CleanItem current;
+    current.path = item.path;
+    current.actionKind = item.actionKind;
+    return ReadIdentity(current) && current.volumeSerial == item.volumeSerial &&
+        current.fileIndex == item.fileIndex && current.creationTimeRaw == item.creationTimeRaw &&
+        current.writeTimeRaw == item.writeTimeRaw &&
+        (item.actionKind != ItemActionKind::RemoveFile || current.sizeBytes == item.sizeBytes);
+}
+
+bool CaptureIdentity(CleanItem& item, const std::atomic<bool>* cancel, unsigned depth, size_t& remaining) {
+    if ((cancel && cancel->load()) || depth > 17 || !remaining || !ReadIdentity(item)) return false;
+    --remaining;
+    if (item.actionKind != ItemActionKind::RemoveFile) {
+        auto children = std::make_shared<std::vector<CleanItem>>();
+        WIN32_FIND_DATAW fd{};
+        FindGuard find(FindFirstFileW(JoinPath(ToLongPath(item.path), L"*").c_str(), &fd));
+        if (!find.valid()) return false;
+        uint64_t bytes = 0, newest = 0;
+        do {
+            if (cancel && cancel->load()) return false;
+            if (!wcscmp(fd.cFileName,L".") || !wcscmp(fd.cFileName,L"..")) continue;
+            if (IsReparsePoint(fd.dwFileAttributes) || IsCloudPlaceholder(fd.dwFileAttributes)) {
+                // Only a retained root can safely omit a direct child.
+                if (item.actionKind != ItemActionKind::ClearDirectoryContents) return false;
+                ++item.excludedChildren;
+                continue;
+            }
+            auto& child = children->emplace_back();
+            child.path = JoinPath(item.path, fd.cFileName);
+            child.actionKind = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                ? ItemActionKind::DeleteDirectoryTree : ItemActionKind::RemoveFile;
+            if (!CaptureIdentity(child, cancel, depth+1, remaining)) return false;
+            bytes += child.sizeBytes;
+            newest = (std::max)(newest, child.lastModifiedUnix);
+        } while (FindNextFileW(find, &fd));
+        if (GetLastError() != ERROR_NO_MORE_FILES || !MatchesIdentity(item)) return false;
+        if (item.sizeBytes && item.sizeBytes != bytes) return false;
+        item.sizeBytes = bytes;
+        item.lastModifiedUnix = newest;
+        std::sort(children->begin(), children->end(), [](const auto& a,const auto& b){return a.path < b.path;});
+        item.children = std::move(children);
+    }
+    item.hasIdentity = true;
+    return true;
+}
+} // namespace
+
+bool PopulateCleanItemIdentity(CleanItem& item, const std::atomic<bool>* cancel) {
+    item.hasIdentity = false;
+    item.children.reset();
+    item.excludedChildren = 0;
+    size_t remaining = 60001;
+    const auto measuredBytes = item.sizeBytes, measuredTime = item.lastModifiedUnix;
+    if (!IsIdentityEligibleAction(item.actionKind) || !CaptureIdentity(item,cancel,0,remaining)) return false;
+    if ((measuredBytes && measuredBytes != item.sizeBytes) ||
+        (measuredTime && item.lastModifiedUnix && measuredTime != item.lastModifiedUnix)) {
+        item.hasIdentity = false;
+        return false;
+    }
+    return true;
+}
+
+bool VerifyCleanItemIdentity(const CleanItem& item, const std::atomic<bool>* cancel) {
+    if (!IsIdentityEligibleAction(item.actionKind)) return true;
+    if (!item.hasIdentity || (cancel && cancel->load()) || !MatchesIdentity(item)) return false;
+    if (item.actionKind == ItemActionKind::RemoveFile) return true;
+    if (!item.children) return false;
+    WIN32_FIND_DATAW fd{};
+    FindGuard find(FindFirstFileW(JoinPath(ToLongPath(item.path), L"*").c_str(), &fd));
+    if (!find.valid()) return false;
+    size_t count = 0, excluded = 0;
+    const auto& children = *item.children;
+    do {
+        if (cancel && cancel->load()) return false;
+        if (!wcscmp(fd.cFileName,L".") || !wcscmp(fd.cFileName,L"..")) continue;
+        if (IsReparsePoint(fd.dwFileAttributes) || IsCloudPlaceholder(fd.dwFileAttributes)) {
+            ++excluded;
+            continue;
+        }
+        const auto path = JoinPath(item.path,fd.cFileName);
+        auto child = std::lower_bound(children.begin(), children.end(), path,
+            [](const auto& entry,const auto& name){return entry.path < name;});
+        if (child == children.end() || child->path != path || !VerifyCleanItemIdentity(*child,cancel)) return false;
+        ++count;
+    } while (FindNextFileW(find,&fd));
+    return GetLastError() == ERROR_NO_MORE_FILES && count == children.size() &&
+        excluded == item.excludedChildren && MatchesIdentity(item);
+}
+
 bool IsSystemHostBinary(const std::wstring& exePath) {
     std::wstring name = ToLower(GetFileName(exePath));
     static const std::unordered_set<std::wstring> kHosts = {
@@ -685,6 +834,60 @@ TreeStats MeasureDirectoryTree(
     return stats;
 }
 
+bool DeleteScannedEntry(const CleanItem& item, DeleteStats& stats, size_t& changed) {
+    // Check the same handle we mark for deletion. Never reopen by name after
+    // verification. Directory writes are expected while removing our children.
+    const bool dir = item.actionKind == ItemActionKind::DeleteDirectoryTree;
+    if (!item.hasIdentity || (!dir && item.actionKind != ItemActionKind::RemoveFile)) {
+        ++changed;
+        return false;
+    }
+    const auto path = ToLongPath(item.path);
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    DWORD access = FILE_READ_ATTRIBUTES | DELETE;
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY)) access |= FILE_WRITE_ATTRIBUTES;
+    HANDLE handle = CreateFileW(path.c_str(), access, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | (dir ? FILE_FLAG_BACKUP_SEMANTICS : 0), nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ++changed;
+        else if (error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION)
+            ++stats.skippedLocked;
+        else ++stats.errors;
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool matches = GetFileInformationByHandle(handle,&info) &&
+        !IsReparsePoint(info.dwFileAttributes) && !IsCloudPlaceholder(info.dwFileAttributes) &&
+        bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == dir && info.dwVolumeSerialNumber == item.volumeSerial &&
+        CombineFileIndex(info.nFileIndexHigh,info.nFileIndexLow) == item.fileIndex &&
+        FileTimeToRaw(info.ftCreationTime) == item.creationTimeRaw &&
+        (dir || (FileTimeToRaw(info.ftLastWriteTime) == item.writeTimeRaw &&
+                 CombineFileSize(info.nFileSizeHigh,info.nFileSizeLow) == item.sizeBytes));
+    if (!matches) {
+        CloseHandle(handle);
+        ++changed;
+        return false;
+    }
+    FILE_BASIC_INFO basic{};
+    bool cleared = false;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) {
+        basic.FileAttributes = info.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY;
+        if (!basic.FileAttributes) basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+        cleared = SetFileInformationByHandle(handle,FileBasicInfo,&basic,sizeof basic);
+    }
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    bool removed = SetFileInformationByHandle(handle,FileDispositionInfo,&disposition,sizeof disposition);
+    if (!removed && cleared) {
+        basic.FileAttributes = info.dwFileAttributes;
+        if (!SetFileInformationByHandle(handle,FileBasicInfo,&basic,sizeof basic)) ++stats.errors;
+    }
+    CloseHandle(handle);
+    if (!removed) ++stats.skippedLocked;
+    else if (!dir) { ++stats.filesDeleted; stats.bytesDeleted += item.sizeBytes; }
+    return removed;
+}
+
 bool DeleteSingleFileFast(const std::wstring& path, DeleteStats& stats) {
     std::wstring lp = ToLongPath(path);
     DWORD attrs = GetFileAttributesW(lp.c_str());
@@ -722,6 +925,7 @@ bool DeleteSingleFileFast(const std::wstring& path, DeleteStats& stats) {
             return true;
         }
         err = GetLastError();
+        SetFileAttributesW(lp.c_str(), attrs);
     }
     if (err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION || err == ERROR_ACCESS_DENIED) {
         ++stats.skippedLocked;
@@ -842,10 +1046,12 @@ void DeleteDirectoryContentsFastImpl(
 
     if (removeRootDir && !cancelFlag.load(std::memory_order_relaxed)) {
         if (rootAttrs & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM)) {
-            SetFileAttributesW(lpDir.c_str(), FILE_ATTRIBUTE_DIRECTORY);
+            SetFileAttributesW(lpDir.c_str(), rootAttrs & ~(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM));
         }
         if (!RemoveDirectoryW(lpDir.c_str())) {
             DWORD err = GetLastError();
+            if (rootAttrs & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM))
+                SetFileAttributesW(lpDir.c_str(), rootAttrs);
             if (err == ERROR_DIR_NOT_EMPTY || err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED) {
                 ++stats.skippedLocked;
             }
@@ -1164,15 +1370,35 @@ RecycleBatchResult RecycleItems(
             break;
         }
 
-        std::vector<std::wstring> chunkPaths(
-            supportedPaths.begin() + static_cast<ptrdiff_t>(offset),
-            supportedPaths.begin() + static_cast<ptrdiff_t>(offset + count));
+        // Revalidate after queueing, immediately before each Shell submission.
+        std::vector<std::wstring> chunkPaths;
+        std::vector<size_t> chunkIndices;
+        for (size_t k = offset; k < offset + count; ++k) {
+            size_t index = supportedIndices[k];
+            const auto* scanned = requests[index].scanned;
+            if (scanned && (scanned->path != requests[index].path ||
+                            !VerifyCleanItemIdentity(*scanned, &cancelFlag))) {
+                auto& skipped = result.items[index];
+                if (cancelFlag.load()) {
+                    skipped.status = RecycleItemStatus::Cancelled;
+                    result.cancelled = true;
+                } else {
+                    skipped.status = RecycleItemStatus::SkippedChanged;
+                    ++result.itemsSkippedChanged;
+                }
+                continue;
+            }
+            chunkIndices.push_back(index);
+            chunkPaths.push_back(supportedPaths[k]);
+        }
+        count = chunkPaths.size();
+        if (!count) continue;
         std::vector<bool> chunkReported(count, false);
 
         auto onVerified = [&](size_t localIdx, HRESULT hr, bool verifiedRecycled) {
             if (localIdx >= count || chunkReported[localIdx]) return;
             chunkReported[localIdx] = true;
-            size_t origIdx = supportedIndices[offset + localIdx];
+            size_t origIdx = chunkIndices[localIdx];
             auto& itemRes = result.items[origIdx];
             itemRes.hr = hr;
 

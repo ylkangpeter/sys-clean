@@ -999,6 +999,7 @@ void DiscoverSiblingOrphanVersions(
             }
             o.uninstallerMissing = o.uninstallCommand.empty();
             TreeStats st = MeasureDirectoryTree(full, cancelFlag, 4, 2500);
+                if (st.hitLimit || cancelFlag.load()) continue;
             o.estimatedBytes = st.totalBytes;
             orphans.push_back(std::move(o));
         } while (FindNextFileW(fg, &wfd));
@@ -2549,6 +2550,7 @@ ScanReport ScanPostUninstallResidue(const InstalledAppInfo& app, std::atomic<boo
             if (NormalizeAppToken(name) == token) {
                 std::wstring full = JoinPath(root, name);
                 TreeStats st = MeasureDirectoryTree(full, cancelFlag, 4, 2500);
+                if (st.hitLimit || cancelFlag.load()) continue;
                 CleanItem ci;
                 ci.path = full;
                 ci.sizeBytes = st.totalBytes;
@@ -2556,6 +2558,8 @@ ScanReport ScanPostUninstallResidue(const InstalledAppInfo& app, std::atomic<boo
                 ci.detail = hasSiblings
                                 ? sysclean::i18n::Text(L"同系列仍有其他版本并存，共享配置目录默认保留（如需彻底清空可手动勾选）")
                                 : sysclean::i18n::Text(L"匹配软件名的配置/缓存残留");
+                ci.lastModifiedUnix = st.newestWriteUnix;
+                if (!PopulateCleanItemIdentity(ci,&cancelFlag)) continue;
                 ci.selected = !hasSiblings;
                 rule.items.push_back(std::move(ci));
             }

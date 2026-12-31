@@ -666,6 +666,10 @@ void ScanOldLogsInDir(
             t.minAgeDays = std::max(kDevOldLogDays, minAgeDays);
             t.reportOnly = false;
             t.canClean = true;
+            t.scannedItem.path = t.path;
+            t.scannedItem.sizeBytes = t.sizeBytes;
+            t.scannedItem.lastModifiedUnix = t.lastModifiedUnix;
+            if (!PopulateCleanItemIdentity(t.scannedItem,&cancelFlag)) continue;
             ApplyPolicyBlockState(policy, t);
             t.selected = t.canClean;
             if (t.canClean) liveBytes += t.sizeBytes;
@@ -710,7 +714,12 @@ void AddWindowsCacheDir(
     t.isDirectory = true;
     t.isOldLog = false;
     t.reportOnly = false;
-    t.canClean = true;
+    t.scannedItem.path = t.path;
+    t.scannedItem.actionKind = ItemActionKind::ClearDirectoryContents;
+    t.scannedItem.sizeBytes = t.sizeBytes;
+    t.scannedItem.lastModifiedUnix = t.lastModifiedUnix;
+    t.canClean = !st.hitLimit && PopulateCleanItemIdentity(t.scannedItem,&cancelFlag);
+    t.reportOnly = !t.canClean;
     ApplyPolicyBlockState(policy, t);
     t.selected = t.canClean;
     if (t.canClean) liveBytes += t.sizeBytes;
@@ -1764,6 +1773,14 @@ DevCleanResult DevEnvironmentScanner::Clean(
                     out.items.push_back(std::move(res));
                     continue;
                 }
+                if (t.path != t.scannedItem.path || !VerifyCleanItemIdentity(t.scannedItem,&cancelFlag)) {
+                    res.status = DevCleanStatus::SkippedUnsafePath;
+                    res.message = sysclean::i18n::Text(L"部分项目在扫描后发生变化或被替换，已安全跳过");
+                    ++out.itemsSkippedUnsafe;
+                    t.selected = false;
+                    out.items.push_back(std::move(res));
+                    continue;
+                }
                 winTargets.push_back(&t);
             } else if (t.scope == DevScope::Wsl) {
                 if (t.isDirectory == t.isOldLog || t.validationToken != MakeValidationToken(t.distro, t.path, t.kind) ||
@@ -1793,8 +1810,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
         rule.name = sysclean::i18n::Text(L"开发环境缓存与旧日志");
         rule.risk = RiskLevel::Safe;
         for (DevTarget* t : winTargets) {
-            CleanItem ci;
-            ci.path = t->path;
+            CleanItem ci = t->scannedItem;
             ci.detail = t->detail;
             ci.sizeBytes = t->sizeBytes;
             ci.lastModifiedUnix = t->lastModifiedUnix;
@@ -1816,6 +1832,7 @@ DevCleanResult DevEnvironmentScanner::Clean(
         out.itemsSkippedLocked += engRep.itemsSkippedLocked;
         out.itemsSkippedUnsupported += engRep.itemsSkippedUnsupported;
         out.errorsCount += engRep.errorsCount;
+        out.itemsSkippedUnsafe += engRep.itemsSkippedChanged + engRep.itemsSkippedProtectedAtClean;
         if (engRep.cancelled) out.cancelled = true;
         for (const auto& n : engRep.notes) out.notes.push_back(n);
 

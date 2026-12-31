@@ -97,3 +97,6 @@
 {L"未开始扫描；默认仅扫描元数据，不会读取文件内容。", L"Not scanned yet. Default metadata-only mode never reads file content."},
 {L"已选中 ", L"Selected "},
 {L" · 含未验证项", L" · unverified"},
+{L"正在将选中的重复文件移入回收站...", L"Moving selected duplicates to Recycle Bin..."},
+{L"取消回收", L"Cancel recycle"},
+{L"正在回收", L"Recycling"},

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -79,6 +80,14 @@ struct CleanItem {
     ItemActionKind actionKind = ItemActionKind::RemoveFile;
     bool selected = false;
     bool cleaned = false;
+    uint32_t volumeSerial = 0;
+    uint64_t fileIndex = 0;
+    uint64_t writeTimeRaw = 0;
+    uint64_t creationTimeRaw = 0;
+    bool hasIdentity = false;
+    // Immutable scan-time children, shared by UI and worker copies.
+    std::shared_ptr<const std::vector<CleanItem>> children;
+    size_t excludedChildren = 0;
 };
 
 struct RuleResult {
@@ -216,7 +225,10 @@ struct CleanOptions {
 
 struct CleanReport {
     size_t itemsSkippedProtected = 0;
+    size_t itemsSkippedProtectedAtClean = 0;
+    size_t itemsSkippedChanged = 0;
     uint64_t bytesFreed = 0;
+    uint64_t bytesEstimatedFreed = 0;
     uint64_t bytesRecycled = 0;
     size_t itemsCleaned = 0;
     size_t itemsRecycled = 0;

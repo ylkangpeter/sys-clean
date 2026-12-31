@@ -46,30 +46,20 @@ inline void FilterProtected(RuleResult& rule, const ProtectionPolicy& policy,
         if(!tree||!policy.Blocks(item.path,true)){
             keep.push_back(std::move(item));return;
         }
-        auto attrs=GetFileAttributesW(ToLongPath(item.path).c_str());
-        if(attrs==INVALID_FILE_ATTRIBUTES||IsReparsePoint(attrs)||IsCloudPlaceholder(attrs)){
-            ++skipped;return;
+        // Never grant fresh authority to files found during a cleanup-time split.
+        if (!item.children || (selectedOnly && !VerifyCleanItemIdentity(item,&cancel))) {
+            ++skipped; return;
         }
-        WIN32_FIND_DATAW fd{};
-        FindGuard find(FindFirstFileW(JoinPath(ToLongPath(item.path),L"*").c_str(),&fd));
-        if(!find.valid()){++skipped;return;}
         const auto before=skipped;
         bool hitCancel=false;
-        do{
+        skipped += item.excludedChildren;
+        for (const auto& original : *item.children) {
             if(cancel.load()){hitCancel=true;break;}
-            std::wstring name=fd.cFileName;
-            if(name==L"."||name==L"..")continue;
-            if(IsReparsePoint(fd.dwFileAttributes)||IsCloudPlaceholder(fd.dwFileAttributes)){++skipped;continue;}
-            auto child=item;
-            child.path=JoinPath(item.path,name);
-            bool dir=(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
-            child.actionKind=dir?ItemActionKind::DeleteDirectoryTree:ItemActionKind::RemoveFile;
-            if(policy.Blocks(child.path,false)){++skipped;continue;}
-            child.sizeBytes=dir?MeasureDirectoryTree(child.path,cancel,10,20000).totalBytes:
-                                CombineFileSize(fd.nFileSizeHigh,fd.nFileSizeLow);
-            child.lastModifiedUnix=FileTimeToUnixSeconds(fd.ftLastWriteTime);
+            auto child = original;
+            child.detail = item.detail;
+            child.selected = item.selected;
             self(self,std::move(child),depth+1);
-        }while(FindNextFileW(find,&fd));
+        }
         if(!hitCancel&&before==skipped)++skipped;
     };
     for(size_t i=0;i<rule.items.size();++i){

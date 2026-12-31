@@ -99,6 +99,7 @@ struct DevTarget {
     bool cleaned = false;
     bool requiresExplicitConfirm = false;
     std::wstring validationToken;
+    CleanItem scannedItem;
 };
 
 struct DevToolGroup {

@@ -15,6 +15,7 @@
 #include <windows.h>
 
 #include "engine/visual.hpp"
+#include "engine/win_utils.hpp"
 #include <atomic>
 #include <memory>
 #include <array>
@@ -240,6 +241,8 @@ private:
     bool ItemMatchesSearch(const CleanItem& it, std::wstring_view qLower) const;
     bool RuleVisibleInCurrentView(const RuleResult& r, std::wstring_view qLower) const;
     std::vector<size_t> GetVisibleItemIndices(const RuleResult& r, std::wstring_view qLower) const;
+    void InvalidateCleanerViewCache() const { cleanerViewCache_.dirty = true; }
+    void EnsureCleanerViewCache() const;
     void PruneCleanedItems();
 
     void StartScan();
@@ -403,7 +406,7 @@ private:
     AppTab activeTab_ = AppTab::Cleaner;
     AppPhase phase_ = AppPhase::Idle;
     int selectedCategory_ = -1;
-    bool useRecycleBin_ = false;
+    bool useRecycleBin_ = true;
     bool cleaningUseRecycleBin_ = false;
     bool isAdmin_ = false;
     bool hasCleanSummary_ = false;
@@ -417,6 +420,24 @@ private:
 
     ScanReport report_;
     CleanReport lastClean_;
+    struct RuleViewCache {
+        bool selfMatches = false;
+        bool visibleInView = false;
+        std::vector<size_t> visibleIndices;
+        size_t visibleSelectedCount = 0;
+    };
+    struct CleanerViewCache {
+        bool dirty = true;
+        std::wstring qLower;
+        int selectedCategory = -2;
+        bool showSelected = false;
+        std::vector<RuleViewCache> rules;
+        std::vector<size_t> catRules[static_cast<int>(CategoryId::Count)];
+        size_t catEligible[static_cast<int>(CategoryId::Count)] = {};
+        size_t catChecked[static_cast<int>(CategoryId::Count)] = {};
+        size_t hiddenSelectedCount = 0;
+    };
+    mutable CleanerViewCache cleanerViewCache_;
     std::wstring statusText_ = sysclean::i18n::Text(L"就绪 · 点击“开始搜索扫描”全面检测系统垃圾、安装残留与无效快捷方式");
 
     float scrollOffset_ = 0.0f;
@@ -474,11 +495,14 @@ private:
     uint64_t dupMinSizeBytes_ = 10ULL * 1024 * 1024;
     bool dupMetadataOnly_ = true;
     bool dupScanning_ = false;
+    bool dupRecycling_ = false;
     std::atomic<bool> dupCancelFlag_{false};
     std::mutex dupProgressMutex_;
     DupScanProgress dupProgress_;
     DupScanReport dupReport_;
     DupScanReport pendingDup_;
+    DupScanReport pendingDupAfterRecycle_;
+    util::DuplicateRecycleResult pendingDupRecycle_;
     std::thread dupWorker_;
     float dupScrollOffset_ = 0.0f;
     float dupContentHeight_ = 0.0f;

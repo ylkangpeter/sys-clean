@@ -660,7 +660,7 @@ public:
         label(ID_HIST_SUMMARY, sysclean::i18n::Text(L"就绪"), 366, 87, 514, 20);
         ApplyStaticStyle(ctl(ID_HIST_SUMMARY), SS_ENDELLIPSIS);
 
-        histColWidths_ = {152, 114, 220, 88, 80, 104, 104, 130, 150};
+        histColWidths_ = {136, 96, 180, 72, 54, 80, 84, 96, 96};
         list(ID_HIST_LIST, 16, 118, 864, 190, {
             {sysclean::i18n::Text(L"时间"), histColWidths_[0]},
             {sysclean::i18n::Text(L"操作类型"), histColWidths_[1]},
@@ -691,7 +691,7 @@ public:
         button(ID_BKP_INSPECT, sysclean::i18n::Text(L"检查"), 700, 48, 86, 28);
         button(ID_BKP_REFRESH, sysclean::i18n::Text(L"刷新"), 794, 48, 86, 28);
 
-        bkpColWidths_ = {256, 152, 92, 88, 198, 126};
+        bkpColWidths_ = {220, 136, 78, 76, 176, 112};
         list(ID_BKP_LIST, 16, 84, 864, 200, {
             {sysclean::i18n::Text(L"备份文件名"), bkpColWidths_[0]},
             {sysclean::i18n::Text(L"修改时间"), bkpColWidths_[1]},
@@ -1012,7 +1012,7 @@ private:
         const UINT cmd = popupMenu(items, pt);
         if (cmd == CMD_HIST_RESET_COLS) {
             ResetListColumnWidths(ctl(ID_HIST_LIST), histColWidths_, dpi);
-            fitListColumns(ctl(ID_HIST_LIST));
+            fitListColumns(ctl(ID_HIST_LIST), -1, true);
             return;
         }
         if (!hasSel) return;
@@ -1038,7 +1038,7 @@ private:
         const UINT cmd = popupMenu(items, pt);
         if (cmd == CMD_BKP_RESET_COLS) {
             ResetListColumnWidths(ctl(ID_BKP_LIST), bkpColWidths_, dpi);
-            fitListColumns(ctl(ID_BKP_LIST));
+            fitListColumns(ctl(ID_BKP_LIST), -1, true);
             return;
         }
         if (!hasSel) return;

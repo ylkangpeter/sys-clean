@@ -334,6 +334,7 @@ inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
             it.sizeBytes = sz;
             it.actionKind = ItemActionKind::RemoveFile;
             it.selected = true;
+            if (!PopulateCleanItemIdentity(it)) return Fail("Could not snapshot test file");
             rule.items.push_back(std::move(it));
         }
         scanRep.rules.push_back(std::move(rule));
@@ -503,6 +504,7 @@ inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
             it.sizeBytes = 10240;
             it.actionKind = ItemActionKind::RemoveFile;
             it.selected = true;
+            if (!PopulateCleanItemIdentity(it)) return Fail("Could not snapshot test file");
             rule.items.push_back(std::move(it));
         }
         scanRep.rules.push_back(std::move(rule));
@@ -593,6 +595,7 @@ inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
         itClear.path = clearRoot;
         itClear.sizeBytes = 12288;
         itClear.actionKind = ItemActionKind::ClearDirectoryContents;
+        if (!PopulateCleanItemIdentity(itClear)) return Fail("Cannot capture itClear");
         itClear.selected = true;
         rule.items.push_back(itClear);
         scanRep.rules.push_back(rule);
@@ -657,6 +660,7 @@ inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
         itCleanDir.path = cleanRoot;
         itCleanDir.sizeBytes = 8192;
         itCleanDir.actionKind = ItemActionKind::ClearDirectoryContents;
+        if (!PopulateCleanItemIdentity(itCleanDir)) return Fail("Cannot capture itCleanDir");
         itCleanDir.selected = true;
         rule4c.items.push_back(itCleanDir);
         scanRep4c.rules.push_back(rule4c);
@@ -683,6 +687,8 @@ inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
         itValid.sizeBytes = 4096;
         itValid.actionKind = ItemActionKind::RemoveFile;
         itValid.selected = true;
+        if (!reg_a_detail::WriteTestFile(itValid.path,itValid.sizeBytes) || !PopulateCleanItemIdentity(itValid))
+            return Fail("Cannot snapshot dry-run fixture");
 
         CleanItem itUnc;
         itUnc.path = L"\\\\server\\share\\dry.tmp";
@@ -900,6 +906,7 @@ inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
         it9c.path = nonEmptyDir;
         it9c.sizeBytes = 4096;
         it9c.actionKind = ItemActionKind::ClearDirectoryContents;
+        if (!PopulateCleanItemIdentity(it9c)) return Fail("Cannot capture it9c");
         it9c.selected = true;
         r9c.items.push_back(it9c);
         rep9c.rules.push_back(r9c);
@@ -911,6 +918,7 @@ inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
         itPre.path = fPre;
         itPre.sizeBytes = 1024;
         itPre.actionKind = ItemActionKind::RemoveFile;
+        if (!PopulateCleanItemIdentity(itPre)) return Fail("Cannot capture itPre");
         itPre.selected = true;
         rep9c.rules[0].items.insert(rep9c.rules[0].items.begin(), itPre);
 
@@ -969,6 +977,7 @@ inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
             it.path = JoinPath(sandbox, L"eng_chunk_" + std::to_wstring(i) + L".tmp");
             it.sizeBytes = 512;
             it.actionKind = ItemActionKind::RemoveFile;
+            if (!reg_a_detail::WriteTestFile(it.path,it.sizeBytes) || !PopulateCleanItemIdentity(it)) return Fail("Cannot capture it");
             it.selected = true;
             r1.items.push_back(std::move(it));
         }
@@ -979,6 +988,7 @@ inline bool RunRegressionA(std::string& error, const std::wstring& runId) {
         itRule2.path = JoinPath(sandbox, L"eng_rule2.tmp");
         itRule2.sizeBytes = 2048;
         itRule2.actionKind = ItemActionKind::RemoveFile;
+        if (!reg_a_detail::WriteTestFile(itRule2.path,itRule2.sizeBytes) || !PopulateCleanItemIdentity(itRule2)) return Fail("Cannot capture itRule2");
         itRule2.selected = true;
         r2.items.push_back(std::move(itRule2));
 

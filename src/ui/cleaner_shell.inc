@@ -60,7 +60,7 @@ void MainWindow::DrawHeader(float w) {
     }
 
     action(Text(L"更多"),HitKind::CleanerMore,false,false,72.f);
-    action(Text(idle?L"开始扫描":L"重新扫描"),HitKind::RescanButton,idle||report_.rules.empty(),false,104.f);
+    action(Text(idle?L"开始扫描":L"重新扫描"),HitKind::RescanButton,idle||report_.rules.empty()||scanIncomplete_,false,104.f);
     if(idle) {
         return;
     }
@@ -283,7 +283,7 @@ void MainWindow::DrawBatch(float w,float h) {
     const uint64_t selBytes=report_.TotalSelectedBytes();
     const size_t hidden=HiddenSelectedCount();
 
-    bool hasFiles=false, hasRegistry=false, hasCommands=false, hasEmptyBin=false;
+    bool hasRegistry=false, hasCommands=false, hasEmptyBin=false;
     for(const auto& r:report_.rules) {
         for(const auto& it:r.items) {
             if(!it.selected) continue;
@@ -292,15 +292,15 @@ void MainWindow::DrawBatch(float w,float h) {
                 case ItemActionKind::DeleteRegistryValue: hasRegistry=true; break;
                 case ItemActionKind::RunSystemCommand: hasCommands=true; break;
                 case ItemActionKind::EmptyRecycleBin: hasEmptyBin=true; break;
-                default: hasFiles=true; break;
+                default: break;
             }
-            if(hasFiles && hasRegistry && hasCommands && hasEmptyBin) break;
+            if(hasRegistry && hasCommands && hasEmptyBin) break;
         }
-        if(hasFiles && hasRegistry && hasCommands && hasEmptyBin) break;
+        if(hasRegistry && hasCommands && hasEmptyBin) break;
     }
 
     const wchar_t* reviewLabel=Text(showSelected_?L"返回全部":L"查看已选");
-    const wchar_t* confirmLabel=Text(L"确认清理范围");
+    const wchar_t* confirmLabel=Text(scanIncomplete_?L"重新扫描":(useRecycleBin_?L"开始清理":L"永久清理"));
     float reviewW=std::max(104.f,std::ceil(measureText(reviewLabel,fmtBadge_,280.f))+28.f);
     float confirmW=std::max(120.f,std::ceil(measureText(confirmLabel,fmtCenterBtn_,280.f))+28.f);
     const float maxBtnsW=std::max(160.f,w-pad*2.f-128.f);
@@ -317,12 +317,13 @@ void MainWindow::DrawBatch(float w,float h) {
     const float sumRight=review.left-16.f;
 
     const bool reviewEnabled=count>0 || showSelected_;
-    const bool enabled=count>0 && !scanIncomplete_ && report_.protectionError.empty();
+    const bool enabled=scanIncomplete_ ? true : (count>0 && report_.protectionError.empty());
 
     DrawButton(review,reviewLabel,false,false,reviewEnabled && hoveredHit_==int(hits_.size()),fmtBadge_,!reviewEnabled);
     if(reviewEnabled) hits_.push_back({review,HitKind::ReviewSelected});
-    DrawButton(confirm,confirmLabel,true,false,enabled && hoveredHit_==int(hits_.size()),fmtCenterBtn_,!enabled);
-    if(enabled) hits_.push_back({confirm,HitKind::PrimaryButton});
+    const bool dangerCta=!scanIncomplete_ && !useRecycleBin_;
+    DrawButton(confirm,confirmLabel,true,dangerCta,enabled && hoveredHit_==int(hits_.size()),fmtCenterBtn_,!enabled);
+    if(enabled) hits_.push_back({confirm,scanIncomplete_?HitKind::RescanButton:HitKind::PrimaryButton});
 
     if(sumRight<=pad) return;
 
@@ -341,38 +342,55 @@ void MainWindow::DrawBatch(float w,float h) {
         }
     }
 
+    if(scanIncomplete_) {
+        DrawTextLine(Text(L"扫描已取消，结果不完整，请重新扫描。"),{pad,y+34.f,sumRight,y+54.f},fmtCaption_,palette_.moderate);
+        return;
+    }
+
+    // Interactive Recycle Bin toggle checkbox on line 2
+    const wchar_t* recycleLbl=Text(L"移至回收站");
+    const float recycleLblW=std::ceil(measureText(recycleLbl,fmtCaption_,200.f));
+    const float toggleW=22.f+recycleLblW;
+    const D2D1_RECT_F toggleRect{pad,y+34.f,std::min(sumRight,pad+toggleW+4.f),y+54.f};
+    const int toggleHit=int(hits_.size());
+    hits_.push_back({toggleRect,HitKind::RecycleToggle});
+    const bool toggleHover=hoveredHit_==toggleHit;
+    const D2D1_RECT_F cbBox{pad,y+36.f,pad+16.f,y+52.f};
+    DrawCheckbox(cbBox,useRecycleBin_?2:0,false,toggleHover);
+    DrawTextLine(recycleLbl,{cbBox.right+6.f,y+34.f,toggleRect.right,y+54.f},fmtCaption_,
+                 useRecycleBin_?palette_.safe:palette_.textSecondary);
+
+    const float subLeft=toggleRect.right+14.f;
+    if(subLeft>=sumRight) return;
+
     std::wstring subLine;
     Color subColor=palette_.textSecondary;
     if(!report_.protectionError.empty()) {
         subLine=report_.protectionError;
         subColor=palette_.deep;
-    } else if(scanIncomplete_) {
-        subLine=Text(L"扫描已取消，结果不完整，请重新扫描。");
+    } else if(!useRecycleBin_) {
+        subLine=Text(L"⚠ 永久删除，清理后无法撤销");
+        subColor=palette_.danger;
+    } else if(hidden>0 && !hiddenOnLine1) {
+        subLine=std::wstring(Text(L"筛选外已选 "))+FormatCount(hidden);
         subColor=palette_.moderate;
     } else if(count==0) {
         subLine=Text(L"请选择要清理的项目");
         subColor=palette_.textMuted;
-    } else if(hidden>0 && !hiddenOnLine1) {
-        subLine=std::wstring(Text(L"筛选外已选 "))+FormatCount(hidden);
-        subColor=palette_.moderate;
     } else {
         auto appendSub=[&](const wchar_t* part) {
             if(!subLine.empty()) subLine+=L" · ";
             subLine+=part;
         };
-        if(hasFiles) {
-            appendSub(Text(useRecycleBin_?L"回收站:开":L"回收站:关"));
-            subColor=useRecycleBin_?palette_.safe:palette_.moderate;
-        }
         if(hasRegistry) appendSub(Text(L"含注册表项"));
         if(hasCommands) appendSub(Text(L"含维护命令"));
         if(hasEmptyBin) {
             appendSub(Text(L"清空回收站"));
-            if(!hasFiles) subColor=palette_.moderate;
+            subColor=palette_.moderate;
         }
     }
     if(!subLine.empty()) {
-        DrawTextLine(subLine,{pad,y+34.f,sumRight,y+54.f},fmtCaption_,subColor);
+        DrawTextLine(subLine,{subLeft,y+34.f,sumRight,y+54.f},fmtCaption_,subColor);
     }
 }
 

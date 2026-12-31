@@ -76,7 +76,7 @@ public:
     HWND edit(int id,const std::wstring& s,int x,int y,int w,int h=28,bool visible=true){
         return add(id,L"EDIT",s,x,y,w,h,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL,visible);
     }
-    void fitListColumns(HWND list, int flexCol = -1);
+    void fitListColumns(HWND list, int flexCol = -1, bool force = false);
     void setListFlexColumn(int id, int flexCol);
     HWND list(int id,int x,int y,int w,int h,const std::vector<std::pair<std::wstring,int>>& cols,bool checks=false,bool visible=true,int flexCol=-1){
         auto c=add(id,WC_LISTVIEWW,L"",x,y,w,h,WS_TABSTOP|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,visible);
@@ -157,6 +157,8 @@ private:
         float dx=0, dy=0, dw=0, dh=0;
         bool primary=false;
         int flexCol=-1;
+        bool userResizedFlex=false;
+        bool fittingColumns=false;
         std::vector<int> defaultWidths{};
     };
     std::vector<Control> controls;

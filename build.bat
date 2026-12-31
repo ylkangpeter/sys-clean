@@ -1,7 +1,17 @@
 @echo off
 setlocal
 if not exist build mkdir build
-taskkill /F /IM SysClean.exe >nul 2>nul
+tasklist /FI "IMAGENAME eq SysClean.exe" 2>nul | find /I "SysClean.exe" >nul
+if not errorlevel 1 (
+  if /I "%~1"=="--kill" (
+    taskkill /F /IM SysClean.exe >nul 2>nul
+  ) else if /I "%~1"=="-k" (
+    taskkill /F /IM SysClean.exe >nul 2>nul
+  ) else (
+    echo [BUILD] ERROR: SysClean.exe is currently running. Close it safely first, or run "build.bat --kill" to force stop.
+    exit /b 1
+  )
+)
 
 windres res\resource.rc -O coff -o build\resource.o
 if errorlevel 1 exit /b 1

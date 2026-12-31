@@ -34,7 +34,7 @@ void AddCacheDirItem(
     if (!seen.insert(key).second) return;
 
     TreeStats st = MeasureDirectoryTree(dirPath, cancelFlag, 12, 40000);
-    if (st.totalBytes == 0 && st.fileCount == 0) return;
+    if (st.hitLimit || cancelFlag.load() || (st.totalBytes == 0 && st.fileCount == 0)) return;
 
     CleanItem item;
     item.path = dirPath;
@@ -42,6 +42,7 @@ void AddCacheDirItem(
     item.lastModifiedUnix = st.newestWriteUnix;
     item.actionKind = ItemActionKind::ClearDirectoryContents;
     item.detail = detail + L" · " + FormatCount(st.fileCount) + sysclean::i18n::Text(L" 个文件");
+    if (!PopulateCleanItemIdentity(item, &cancelFlag)) return;
     outItems.push_back(std::move(item));
 }
 

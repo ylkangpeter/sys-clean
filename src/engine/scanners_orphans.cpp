@@ -89,6 +89,7 @@ void DetectDeadProgramDir(
     } else {
         item.detail = sysclean::i18n::Text(L"含 ") + FormatCount(st.fileCount) + sysclean::i18n::Text(L" 个残留文件，无任何可执行程序组件 (.exe/.dll/.sys)");
     }
+    if (!PopulateCleanItemIdentity(item, &cancelFlag)) return;
     outItems.push_back(std::move(item));
 }
 
@@ -203,6 +204,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                 item.actionKind = ItemActionKind::DeleteDirectoryTree;
                 item.detail = std::wstring(rs.label) + sysclean::i18n::Text(L" · 超过 ") + std::to_wstring(days) +
                               sysclean::i18n::Text(L" 天未活动，未匹配任何已安装软件");
+                if (!PopulateCleanItemIdentity(item, &ctx.cancelFlag)) continue;
                 rule.items.push_back(std::move(item));
             } while (FindNextFileW(fg, &wfd));
         }
@@ -244,6 +246,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
 
                         std::wstring full = JoinPath(isDir, name);
                         TreeStats st = MeasureDirectoryTree(full, ctx.cancelFlag, 5, 2000);
+                        if (st.hitLimit) continue;
                         uint64_t newest = st.newestWriteUnix > 0 ? st.newestWriteUnix : FileTimeToUnixSeconds(wfd.ftLastWriteTime);
                         if (!util::IsOlderThanMinAge(newest, now, kMinInstallAgeSec)) continue;
 
@@ -253,6 +256,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                         item.lastModifiedUnix = newest;
                         item.actionKind = ItemActionKind::DeleteDirectoryTree;
                         item.detail = sysclean::i18n::Text(L"未在卸载列表中注册的孤立 InstallShield 安装缓存");
+                        if (!PopulateCleanItemIdentity(item, &ctx.cancelFlag)) continue;
                         rule.items.push_back(std::move(item));
                     } while (FindNextFileW(fg, &wfd));
                 }
@@ -282,6 +286,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                 std::wstring full = JoinPath(candidate, name);
                 if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                     TreeStats st = MeasureDirectoryTree(full, ctx.cancelFlag, 5, 3000);
+                    if (st.hitLimit) continue;
                     uint64_t newest = st.newestWriteUnix > 0 ? st.newestWriteUnix : FileTimeToUnixSeconds(wfd.ftLastWriteTime);
                     if (!util::IsOlderThanMinAge(newest, now, kMinInstallAgeSec)) continue;
                     CleanItem item;
@@ -290,6 +295,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                     item.lastModifiedUnix = newest;
                     item.actionKind = ItemActionKind::DeleteDirectoryTree;
                     item.detail = sysclean::i18n::Text(L"超过 14 天的软件更新/安装解压残留");
+                    if (!PopulateCleanItemIdentity(item, &ctx.cancelFlag)) continue;
                     rule.items.push_back(std::move(item));
                 } else {
                     if (AgeSeconds(wfd.ftLastWriteTime) < kMinInstallAgeSec) continue;
@@ -299,6 +305,7 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
                     item.lastModifiedUnix = FileTimeToUnixSeconds(wfd.ftLastWriteTime);
                     item.actionKind = ItemActionKind::RemoveFile;
                     item.detail = sysclean::i18n::Text(L"超过 14 天的安装包临时文件");
+                    if (!PopulateCleanItemIdentity(item, &ctx.cancelFlag)) continue;
                     rule.items.push_back(std::move(item));
                 }
             } while (FindNextFileW(fg, &wfd));
@@ -310,14 +317,16 @@ void ScanInstallLeftovers(ScanContext& ctx, std::vector<RuleResult>& out) {
             if (cfgAttrs != INVALID_FILE_ATTRIBUTES && (cfgAttrs & FILE_ATTRIBUTE_DIRECTORY) &&
                 !IsReparsePoint(cfgAttrs) && !IsCloudPlaceholder(cfgAttrs)) {
                 TreeStats st = MeasureDirectoryTree(cfgMsi, ctx.cancelFlag, 3, 2000);
-                if (st.totalBytes > 0 && util::IsOlderThanMinAge(st.newestWriteUnix, now, 7LL * 86400)) {
+                if (!st.hitLimit && st.totalBytes > 0 && util::IsOlderThanMinAge(st.newestWriteUnix, now, 7LL * 86400)) {
                     CleanItem item;
                     item.path = cfgMsi;
                     item.sizeBytes = st.totalBytes;
                     item.lastModifiedUnix = st.newestWriteUnix;
                     item.actionKind = ItemActionKind::ClearDirectoryContents;
                     item.detail = sysclean::i18n::Text(L"Windows Installer 回滚临时目录（超过 7 天）");
-                    rule.items.push_back(std::move(item));
+                    if (PopulateCleanItemIdentity(item, &ctx.cancelFlag)) {
+                        rule.items.push_back(std::move(item));
+                    }
                 }
             }
         }

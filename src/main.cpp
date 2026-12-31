@@ -344,7 +344,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     << " | Recycled: " << cleanRep.itemsRecycled << " items ("
                     << sysclean::util::WideToUtf8(sysclean::util::FormatBytes(cleanRep.bytesRecycled)) << ")"
                     << " | Skipped(unsupported): " << cleanRep.itemsSkippedUnsupported
+                    << " | Skipped(changed): " << cleanRep.itemsSkippedChanged
                     << " | Protected: " << cleanRep.itemsSkippedProtected
+                    << " | Estimated: " << sysclean::util::WideToUtf8(sysclean::util::FormatBytes(cleanRep.bytesEstimatedFreed))
                     << " | Skipped(locked): " << cleanRep.itemsSkippedLocked
                     << " | Errors: " << cleanRep.errorsCount << "\n";
                 if (!cleanRep.registryBackupFile.empty()) {

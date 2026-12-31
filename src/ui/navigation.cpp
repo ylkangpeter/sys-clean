@@ -9,7 +9,7 @@ namespace sysclean::ui {
 using namespace util;
 bool MainWindow::TaskRunning() const {
     return phase_==AppPhase::Scanning || phase_==AppPhase::Cleaning || spaceScanning_ ||
-        dupScanning_ || uninstScanning_ || uninstBusy_ || wslBusy_ || securityScanning_ || startupScanning_;
+        dupScanning_ || dupRecycling_ || uninstScanning_ || uninstBusy_ || wslBusy_ || securityScanning_ || startupScanning_;
 }
 namespace {
 constexpr int firstNavId=8100;
@@ -337,6 +337,7 @@ void MainWindow::RefreshProtection(){
         if(policy.Blocks(f.path)){f.cleanupProtected=true;f.selected=false;}
     }
     lastClickedRule_=lastClickedItem_=-1;
+    InvalidateCleanerViewCache();
     ClampScroll();
 }
 void MainWindow::ShowProtectionMenu(float x,float y){

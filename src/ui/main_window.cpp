@@ -33,6 +33,7 @@ constexpr UINT WM_APP_WSL_DONE = WM_APP + 107;
 constexpr UINT WM_APP_UNINST_SCAN_DONE = WM_APP + 108;
 constexpr UINT WM_APP_UNINST_ACTION_DONE = WM_APP + 109;
 constexpr UINT WM_APP_SPACE_INIT_DONE = WM_APP + 110;
+constexpr UINT WM_APP_DUP_RECYCLE_DONE = WM_APP + 111;
 constexpr UINT_PTR kTimerAnim = 1;
 constexpr UINT_PTR kTimerSmoke = 2;
 constexpr UINT_PTR kTimerCaret = 3;
@@ -237,6 +238,7 @@ void MainWindow::ApplyLanguageUi() {
     for (auto* status : {&statusText_, &uninstStatus_, &startupStatus_, &securityStatus_, &spaceStatusText_})
         *status=Retranslate(*status);
     if (!wslBusy_) SetWslStatus(Retranslate(GetWslStatus()));
+    InvalidateCleanerViewCache();
     hoveredHit_=keyboardHit_=-1;
     RedrawWindow(hwnd_,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
     InvalidateRect(hwnd_,nullptr,FALSE);
@@ -290,6 +292,7 @@ void MainWindow::PopulateSmokeMockData() {
         r.items.push_back(std::move(it));
         report_.rules.push_back(std::move(r));
     }
+    InvalidateCleanerViewCache();
     statusText_ = sysclean::i18n::Text(L"UI 冒烟测试模式 · 正在验证全部视图与浅色/深色主题渲染");
 }
 
@@ -502,11 +505,13 @@ int MainWindow::Run(HINSTANCE hInstance, int nCmdShow, bool smokeTest) {
             auto& rule=report_.rules.front();
             auto saved=std::move(rule.items);
             rule.items.assign(100000,saved.front());
+            InvalidateCleanerViewCache();
             rule.expanded=true;
             scrollOffset_=99000*kRuleItemHeight;
             paintCheck();
             if(hits_.size()>500)allSmokeOk=false;
             rule.items=std::move(saved);
+            InvalidateCleanerViewCache();
             scrollOffset_=0;
         }
         // Reopening an embedded page must reuse its controls and preserve input.
@@ -783,6 +788,7 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                    item.actionKind==ItemActionKind::DeleteRegistryKey || item.actionKind==ItemActionKind::DeleteRegistryValue)
                     item.selected=false;
             phase_ = AppPhase::Ready;
+            InvalidateCleanerViewCache();
             if (!TaskRunning()) KillTimer(hwnd, kTimerAnim);
             hasCleanSummary_ = false;
             scrollOffset_ = 0.0f;
@@ -820,7 +826,9 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             bool hasIssues = (lastClean_.errorsCount > 0 ||
                               lastClean_.itemsSkippedLocked > 0 ||
-                              lastClean_.itemsSkippedUnsupported > 0);
+                              lastClean_.itemsSkippedUnsupported > 0 ||
+                              lastClean_.itemsSkippedProtectedAtClean > 0 ||
+                              lastClean_.itemsSkippedChanged > 0);
             std::wstring st = lastClean_.cancelled
                                   ? sysclean::i18n::Text(L"清理已取消")
                                   : (hasIssues ? sysclean::i18n::Text(L"清理部分完成") : sysclean::i18n::Text(L"清理完成"));
@@ -832,7 +840,21 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 st += sysclean::i18n::Text(L" · 移入回收站 ") + FormatBytes(lastClean_.bytesRecycled) +
                       L" (" + FormatCount(lastClean_.itemsRecycled) + sysclean::i18n::Text(L" 项)");
             }
-            if(lastClean_.itemsSkippedProtected)st+=sysclean::i18n::Text(L" · 保护 ")+FormatCount(lastClean_.itemsSkippedProtected)+sysclean::i18n::Text(L" 项");
+            if (lastClean_.bytesEstimatedFreed > 0) {
+                st += sysclean::i18n::Text(L" · 预计可释放 ") + FormatBytes(lastClean_.bytesEstimatedFreed);
+            }
+            const size_t scanOnlyProtected = lastClean_.itemsSkippedProtected > lastClean_.itemsSkippedProtectedAtClean
+                                                 ? (lastClean_.itemsSkippedProtected - lastClean_.itemsSkippedProtectedAtClean)
+                                                 : 0;
+            if (scanOnlyProtected > 0) {
+                st += sysclean::i18n::Text(L" · 保护 ") + FormatCount(scanOnlyProtected) + sysclean::i18n::Text(L" 项");
+            }
+            if (lastClean_.itemsSkippedProtectedAtClean > 0) {
+                st += sysclean::i18n::Text(L" · 保护跳过 ") + FormatCount(lastClean_.itemsSkippedProtectedAtClean) + sysclean::i18n::Text(L" 项");
+            }
+            if (lastClean_.itemsSkippedChanged > 0) {
+                st += sysclean::i18n::Text(L" · 文件已变化跳过 ") + FormatCount(lastClean_.itemsSkippedChanged) + sysclean::i18n::Text(L" 项");
+            }
             if (lastClean_.itemsSkippedLocked > 0) {
                 st += sysclean::i18n::Text(L" · 跳过占用 ") + FormatCount(lastClean_.itemsSkippedLocked) + sysclean::i18n::Text(L" 项");
             }
@@ -843,6 +865,7 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 st += sysclean::i18n::Text(L" · 错误 ") + FormatCount(lastClean_.errorsCount) + sysclean::i18n::Text(L" 项");
             }
             st += sysclean::i18n::Text(L" · 剩余待选 ") + FormatCount(report_.TotalDiscoveredItems()) + sysclean::i18n::Text(L" 项");
+            InvalidateCleanerViewCache();
             statusText_ = std::move(st);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -879,6 +902,37 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 L" · "+sysclean::i18n::Text(L"权限拒绝: ")+std::to_wstring(d.permissionErrors)+
                 L" · "+sysclean::i18n::Text(L"读取内容文件数: ")+std::to_wstring(d.contentFilesRead);
             if(!d.errorMessage.empty())spaceStatusText_+=L" · "+sysclean::i18n::Diagnostic(d.errorMessage);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_APP_DUP_RECYCLE_DONE: {
+            if (dupWorker_.joinable()) dupWorker_.join();
+            dupRecycling_ = false;
+            if (!TaskRunning()) KillTimer(hwnd, kTimerAnim);
+            dupReport_ = std::move(pendingDupAfterRecycle_);
+            const DuplicateRecycleResult res = pendingDupRecycle_;
+            bool hasIssues = (res.itemsSkippedLocked > 0 || res.itemsSkippedUnsupported > 0 ||
+                              res.errorsCount > 0 || res.cancelled);
+            if (!hasIssues) {
+                spaceStatusText_ = sysclean::i18n::Text(L"已将 ") + FormatCount(res.itemsRecycled) + sysclean::i18n::Text(L" 个重复副本移至回收站（") +
+                                   FormatBytes(res.bytesRecycled) + sysclean::i18n::Text(L"），清空回收站后将释放对应空间");
+            } else {
+                spaceStatusText_ = sysclean::i18n::Text(L"重复文件移入回收站部分完成：成功 ") + FormatCount(res.itemsRecycled) + sysclean::i18n::Text(L" 项（") +
+                                   FormatBytes(res.bytesRecycled) + L"）";
+                if (res.itemsSkippedLocked > 0) {
+                    spaceStatusText_ += sysclean::i18n::Text(L" · 跳过占用 ") + FormatCount(res.itemsSkippedLocked) + sysclean::i18n::Text(L" 项");
+                }
+                if (res.itemsSkippedUnsupported > 0) {
+                    spaceStatusText_ += sysclean::i18n::Text(L" · 不支持/超长路径 ") + FormatCount(res.itemsSkippedUnsupported) + sysclean::i18n::Text(L" 项");
+                }
+                if (res.errorsCount > 0) {
+                    spaceStatusText_ += sysclean::i18n::Text(L" · 失败 ") + FormatCount(res.errorsCount) + sysclean::i18n::Text(L" 项");
+                }
+                if (res.cancelled) {
+                    spaceStatusText_ += sysclean::i18n::Text(L" · 已取消");
+                }
+                spaceStatusText_ += sysclean::i18n::Text(L"（失败项已保留勾选）");
+            }
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -1136,6 +1190,76 @@ std::vector<size_t> MainWindow::GetVisibleItemIndices(const RuleResult& r, std::
     return indices;
 }
 
+void MainWindow::EnsureCleanerViewCache() const {
+    std::wstring qLower = ToLowerTrim(searchQuery_);
+    if (!cleanerViewCache_.dirty &&
+        cleanerViewCache_.qLower == qLower &&
+        cleanerViewCache_.selectedCategory == selectedCategory_ &&
+        cleanerViewCache_.showSelected == showSelected_ &&
+        cleanerViewCache_.rules.size() == report_.rules.size()) {
+        return;
+    }
+    cleanerViewCache_.dirty = false;
+    cleanerViewCache_.qLower = qLower;
+    cleanerViewCache_.selectedCategory = selectedCategory_;
+    cleanerViewCache_.showSelected = showSelected_;
+    cleanerViewCache_.rules.clear();
+    cleanerViewCache_.rules.resize(report_.rules.size());
+    constexpr int kCatCount = static_cast<int>(CategoryId::Count);
+    for (int ci = 0; ci < kCatCount; ++ci) {
+        cleanerViewCache_.catRules[ci].clear();
+        cleanerViewCache_.catEligible[ci] = 0;
+        cleanerViewCache_.catChecked[ci] = 0;
+    }
+    size_t totalSelected = 0;
+    size_t visibleSelectedSum = 0;
+    for (size_t ri = 0; ri < report_.rules.size(); ++ri) {
+        const auto& r = report_.rules[ri];
+        auto& rc = cleanerViewCache_.rules[ri];
+        const size_t ruleSel = r.SelectedCount();
+        totalSelected += ruleSel;
+
+        rc.selfMatches = RuleSelfMatchesSearch(r, qLower);
+        if (qLower.empty() || rc.selfMatches) {
+            rc.visibleIndices.reserve(r.items.size());
+            for (size_t i = 0; i < r.items.size(); ++i) {
+                if (!showSelected_ || r.items[i].selected) {
+                    rc.visibleIndices.push_back(i);
+                }
+            }
+        } else {
+            for (size_t i = 0; i < r.items.size(); ++i) {
+                if ((!showSelected_ || r.items[i].selected) && ItemMatchesSearch(r.items[i], qLower)) {
+                    rc.visibleIndices.push_back(i);
+                }
+            }
+        }
+        size_t visSel = 0;
+        for (size_t idx : rc.visibleIndices) {
+            if (r.items[idx].selected) ++visSel;
+        }
+        rc.visibleSelectedCount = visSel;
+
+        const int ci = static_cast<int>(r.category);
+        const bool inCat = (selectedCategory_ < 0 || ci == selectedCategory_);
+        const bool hasMatch = qLower.empty() || rc.selfMatches || !rc.visibleIndices.empty();
+        rc.visibleInView = inCat && (!showSelected_ || ruleSel > 0) && hasMatch;
+
+        if (rc.visibleInView) {
+            visibleSelectedSum += visSel;
+            if (ci >= 0 && ci < kCatCount) {
+                cleanerViewCache_.catRules[ci].push_back(ri);
+                if (!r.lockedByPrivilege) {
+                    cleanerViewCache_.catEligible[ci] += rc.visibleIndices.size();
+                    cleanerViewCache_.catChecked[ci] += visSel;
+                }
+            }
+        }
+    }
+    cleanerViewCache_.hiddenSelectedCount =
+        totalSelected > visibleSelectedSum ? (totalSelected - visibleSelectedSum) : 0;
+}
+
 void MainWindow::PruneCleanedItems() {
     for (auto& r : report_.rules) {
         r.items.erase(
@@ -1145,6 +1269,7 @@ void MainWindow::PruneCleanedItems() {
     report_.rules.erase(
         std::remove_if(report_.rules.begin(), report_.rules.end(), [](const RuleResult& r) { return r.items.empty(); }),
         report_.rules.end());
+    InvalidateCleanerViewCache();
 }
 
 float MainWindow::DipWidth() const {
@@ -1325,7 +1450,6 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
     if (HandleSecurityClick(hit)) return;
     if (HandleWslClick(hit)) return;
 
-    std::wstring qLower = ToLowerTrim(searchQuery_);
     switch (hit.kind) {
         case HitKind::SwitchTabCleaner:
             if (activeTab_ != AppTab::Cleaner) { activeTab_ = AppTab::Cleaner; searchFocused_ = false; hoveredHit_ = keyboardHit_ = -1; InvalidateRect(hwnd_, nullptr, FALSE); }
@@ -1354,7 +1478,7 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             if (activeTab_ != AppTab::WslMgr) { activeTab_ = AppTab::WslMgr; searchFocused_ = false; hoveredHit_ = keyboardHit_ = -1; EnsureWslInitialized(); InvalidateRect(hwnd_, nullptr, FALSE); }
             break;
         case HitKind::SpaceSelectWslDrive:
-            if (!spaceScanning_ && !dupScanning_ && hit.indexA >= 0 && hit.indexA < static_cast<int>(wslDistroNames_.size())) {
+            if (!spaceScanning_ && !dupScanning_ && !dupRecycling_ && hit.indexA >= 0 && hit.indexA < static_cast<int>(wslDistroNames_.size())) {
                 spaceRootPath_ = L"WSL://" + wslDistroNames_[hit.indexA] + L"/";
                 dupReport_={};
                 currentSnap_ = {}; baseSnap_ = {}; diffTree_ = {}; baselineSnapIndex_ = -1; currentDiffNode_ = 0; spaceScrollOffset_ = 0.0f;
@@ -1365,12 +1489,12 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             break;
         case HitKind::DupSetMinSize: {
             const uint64_t sizes[4] = {1ULL * 1024 * 1024, 10ULL * 1024 * 1024, 50ULL * 1024 * 1024, 100ULL * 1024 * 1024};
-            if (!dupScanning_ && hit.indexA >= 0 && hit.indexA < 4 && dupMinSizeBytes_!=sizes[hit.indexA]){dupMinSizeBytes_=sizes[hit.indexA];dupReport_={};}
+            if (!dupScanning_ && !dupRecycling_ && hit.indexA >= 0 && hit.indexA < 4 && dupMinSizeBytes_!=sizes[hit.indexA]){dupMinSizeBytes_=sizes[hit.indexA];dupReport_={};}
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         }
         case HitKind::DupToggleMode:
-            if(!dupScanning_){dupMetadataOnly_=!dupMetadataOnly_;dupReport_={};}
+            if(!dupScanning_ && !dupRecycling_){dupMetadataOnly_=!dupMetadataOnly_;dupReport_={};}
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         case HitKind::DupStartScan:
@@ -1380,7 +1504,7 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             CancelDupScan();
             break;
         case HitKind::DupToggleItem:
-            if (!dupScanning_ && !dupReport_.metadataOnly && dupReport_.complete && dupReport_.policyAvailable &&
+            if (!dupScanning_ && !dupRecycling_ && !dupReport_.metadataOnly && dupReport_.complete && dupReport_.policyAvailable &&
                 hit.indexA >= 0 && hit.indexA < static_cast<int>(dupReport_.duplicateGroups.size())) {
                 auto& g = dupReport_.duplicateGroups[hit.indexA];
                 if (g.contentVerified && hit.indexB >= 0 && hit.indexB < static_cast<int>(g.files.size())) {
@@ -1403,7 +1527,7 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             CancelSpaceSnapshot();
             break;
         case HitKind::SpaceSelectDrive:
-            if (!spaceScanning_ && !dupScanning_ && hit.indexA >= 0 && hit.indexA < static_cast<int>(fixedDrives_.size())) {
+            if (!spaceScanning_ && !dupScanning_ && !dupRecycling_ && hit.indexA >= 0 && hit.indexA < static_cast<int>(fixedDrives_.size())) {
                 spaceRootPath_ = fixedDrives_[hit.indexA];
                 dupReport_={};
                 currentSnap_ = {};
@@ -1418,7 +1542,7 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             }
             break;
         case HitKind::SpacePickFolder:
-            if (!spaceScanning_ && !dupScanning_) PickSpaceFolder();
+            if (!spaceScanning_ && !dupScanning_ && !dupRecycling_) PickSpaceFolder();
             break;
         case HitKind::SpaceSelectSnapshot:
             if (!spaceScanning_ && hit.indexA >= 1 && hit.indexA < static_cast<int>(snapshots_.size())) {
@@ -1569,53 +1693,74 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             break;
         case HitKind::CategoryCheckbox: {
             if (phase_ != AppPhase::Ready || scanIncomplete_) break;
-            auto cat = static_cast<CategoryId>(hit.indexA);
-            bool targetVal=false;
-            for(const auto& r:report_.rules) if(r.category==cat&&!r.lockedByPrivilege)
-                for(auto i:GetVisibleItemIndices(r,qLower)) if(!r.items[i].selected)targetVal=true;
-            for (auto& r : report_.rules) {
-                if (r.category == cat && !r.lockedByPrivilege) {
-                    for(auto i:GetVisibleItemIndices(r,qLower)) r.items[i].selected=targetVal;
+            EnsureCleanerViewCache();
+            if (hit.indexA < 0 || hit.indexA >= static_cast<int>(CategoryId::Count)) break;
+            const auto& catRules = cleanerViewCache_.catRules[hit.indexA];
+            bool targetVal = false;
+            for (size_t ri : catRules) {
+                const auto& r = report_.rules[ri];
+                if (r.lockedByPrivilege) continue;
+                for (size_t i : cleanerViewCache_.rules[ri].visibleIndices) {
+                    if (!r.items[i].selected) { targetVal = true; break; }
                 }
+                if (targetVal) break;
             }
+            for (size_t ri : catRules) {
+                auto& r = report_.rules[ri];
+                if (r.lockedByPrivilege) continue;
+                for (size_t i : cleanerViewCache_.rules[ri].visibleIndices) r.items[i].selected = targetVal;
+            }
+            InvalidateCleanerViewCache();
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         }
         case HitKind::ToolbarSafeAll:
             if (phase_ != AppPhase::Ready || scanIncomplete_) break;
-            for (auto& r : report_.rules) {
-                if (r.lockedByPrivilege || !RuleVisibleInCurrentView(r, qLower)) continue;
+            EnsureCleanerViewCache();
+            for (size_t ri = 0; ri < report_.rules.size(); ++ri) {
+                auto& r = report_.rules[ri];
+                const auto& rc = cleanerViewCache_.rules[ri];
+                if (r.lockedByPrivilege || !rc.visibleInView) continue;
                 bool want = (r.risk == RiskLevel::Safe);
-                auto idxs = GetVisibleItemIndices(r, qLower);
-                for (size_t idx : idxs) r.items[idx].selected = want;
+                for (size_t idx : rc.visibleIndices) r.items[idx].selected = want;
             }
+            InvalidateCleanerViewCache();
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         case HitKind::ToolbarCatAll:
             if (phase_ != AppPhase::Ready || scanIncomplete_) break;
-            for (auto& r : report_.rules) {
-                if (r.lockedByPrivilege || !RuleVisibleInCurrentView(r, qLower)) continue;
-                auto idxs = GetVisibleItemIndices(r, qLower);
-                for (size_t idx : idxs) r.items[idx].selected = true;
+            EnsureCleanerViewCache();
+            for (size_t ri = 0; ri < report_.rules.size(); ++ri) {
+                auto& r = report_.rules[ri];
+                const auto& rc = cleanerViewCache_.rules[ri];
+                if (r.lockedByPrivilege || !rc.visibleInView) continue;
+                for (size_t idx : rc.visibleIndices) r.items[idx].selected = true;
             }
+            InvalidateCleanerViewCache();
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         case HitKind::ToolbarInvert:
             if (phase_ != AppPhase::Ready || scanIncomplete_) break;
-            for (auto& r : report_.rules) {
-                if (r.lockedByPrivilege || !RuleVisibleInCurrentView(r, qLower)) continue;
-                auto idxs = GetVisibleItemIndices(r, qLower);
-                for (size_t idx : idxs) r.items[idx].selected = !r.items[idx].selected;
+            EnsureCleanerViewCache();
+            for (size_t ri = 0; ri < report_.rules.size(); ++ri) {
+                auto& r = report_.rules[ri];
+                const auto& rc = cleanerViewCache_.rules[ri];
+                if (r.lockedByPrivilege || !rc.visibleInView) continue;
+                for (size_t idx : rc.visibleIndices) r.items[idx].selected = !r.items[idx].selected;
             }
+            InvalidateCleanerViewCache();
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         case HitKind::ToolbarCatNone:
             if (phase_ != AppPhase::Ready || scanIncomplete_) break;
-            for (auto& r : report_.rules) {
-                if (!RuleVisibleInCurrentView(r, qLower)) continue;
-                auto idxs = GetVisibleItemIndices(r, qLower);
-                for (size_t idx : idxs) r.items[idx].selected = false;
+            EnsureCleanerViewCache();
+            for (size_t ri = 0; ri < report_.rules.size(); ++ri) {
+                auto& r = report_.rules[ri];
+                const auto& rc = cleanerViewCache_.rules[ri];
+                if (!rc.visibleInView) continue;
+                for (size_t idx : rc.visibleIndices) r.items[idx].selected = false;
             }
+            InvalidateCleanerViewCache();
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         case HitKind::RuleHeader:
@@ -1625,16 +1770,19 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             }
             break;
         case HitKind::RuleCheckbox:
+            if (phase_ != AppPhase::Ready || scanIncomplete_) break;
             if (hit.indexA >= 0 && hit.indexA < static_cast<int>(report_.rules.size())) {
                 auto& r = report_.rules[hit.indexA];
                 if (!r.lockedByPrivilege) {
-                    auto idxs = GetVisibleItemIndices(r, qLower);
+                    EnsureCleanerViewCache();
+                    const auto& idxs = cleanerViewCache_.rules[hit.indexA].visibleIndices;
                     bool allSel = true;
                     for (size_t idx : idxs) {
                         if (!r.items[idx].selected) { allSel = false; break; }
                     }
                     bool targetVal = !allSel;
                     for (size_t idx : idxs) r.items[idx].selected = targetVal;
+                    InvalidateCleanerViewCache();
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
             }
@@ -1644,6 +1792,7 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
             InvalidateRect(hwnd_,nullptr,FALSE);
             break;
         case HitKind::ItemCheckbox:
+            if (phase_ != AppPhase::Ready || scanIncomplete_) break;
             if (hit.indexA >= 0 && hit.indexA < static_cast<int>(report_.rules.size())) {
                 auto& r = report_.rules[hit.indexA];
                 if (!r.lockedByPrivilege && hit.indexB >= 0 && hit.indexB < static_cast<int>(r.items.size())) {
@@ -1651,15 +1800,17 @@ void MainWindow::HandleHitClick(const HitRect& hit) {
                     bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                     if (shift && lastClickedRule_ == hit.indexA && lastClickedItem_ >= 0 &&
                         lastClickedItem_ < static_cast<int>(r.items.size())) {
+                        EnsureCleanerViewCache();
                         int lo = std::min(lastClickedItem_, hit.indexB);
                         int hi = std::max(lastClickedItem_, hit.indexB);
-                        for(auto k:GetVisibleItemIndices(r,qLower))
-                            if(int(k)>=lo && int(k)<=hi)r.items[k].selected=newVal;
+                        for (size_t k : cleanerViewCache_.rules[hit.indexA].visibleIndices)
+                            if (int(k) >= lo && int(k) <= hi) r.items[k].selected = newVal;
                     } else {
                         r.items[hit.indexB].selected = newVal;
                     }
                     lastClickedRule_ = hit.indexA;
                     lastClickedItem_ = hit.indexB;
+                    InvalidateCleanerViewCache();
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
             }
@@ -1686,6 +1837,7 @@ void MainWindow::StartScan() {
     showSelected_=scanIncomplete_=false;selectedCategory_=-1;scrollOffset_=0;
     hasCleanSummary_ = false;
     searchQuery_.clear();
+    InvalidateCleanerViewCache();
     for (int i = 0; i < static_cast<int>(CategoryId::Count); ++i) categoryCollapsed_[i] = false;
     {
         std::lock_guard<std::mutex> lk(progressMutex_);
@@ -1711,14 +1863,8 @@ void MainWindow::StartScan() {
 }
 
 size_t MainWindow::HiddenSelectedCount() const {
-    const size_t count=report_.TotalSelectedItems();
-    size_t visible=0;
-    const auto query=ToLowerTrim(searchQuery_);
-    for(const auto& r:report_.rules) {
-        if(!RuleVisibleInCurrentView(r,query)) continue;
-        for(auto i:GetVisibleItemIndices(r,query)) visible+=r.items[i].selected?1u:0u;
-    }
-    return count>visible?count-visible:0;
+    EnsureCleanerViewCache();
+    return cleanerViewCache_.hiddenSelectedCount;
 }
 
 void MainWindow::StartClean() {
@@ -2210,9 +2356,12 @@ void MainWindow::DrawCleanProgressCard(const D2D1_RECT_F& view, const ProgressEv
 void MainWindow::DrawRuleCard(size_t ri, int catColorIdx, float left, float cardW, float& y,
                               const D2D1_RECT_F& view, std::wstring_view qLower) {
     const auto& rule = report_.rules[ri];
-    auto visibleIdxs = GetVisibleItemIndices(rule, qLower);
-    bool autoExpandedBySearch = (!qLower.empty() && !RuleSelfMatchesSearch(rule, qLower) && !visibleIdxs.empty());
+    EnsureCleanerViewCache();
+    const auto& rc = cleanerViewCache_.rules[ri];
+    const auto& visibleIdxs = rc.visibleIndices;
+    bool autoExpandedBySearch = (!qLower.empty() && !rc.selfMatches && !visibleIdxs.empty());
     bool isExpanded = showSelected_ || rule.expanded || autoExpandedBySearch;
+    const bool ruleDisabled = rule.lockedByPrivilege || scanIncomplete_;
 
     size_t expandCount = isExpanded ? visibleIdxs.size() : 0;
     float expandH = isExpanded ? (expandCount * kRuleItemHeight + 8) : 0;
@@ -2237,18 +2386,16 @@ void MainWindow::DrawRuleCard(size_t ri, int catColorIdx, float left, float card
             D2D1_RECT_F cb = D2D1::RectF(hdrRect.left + 15.0f, hdrRect.top + 25.0f,
                                          hdrRect.left + 33.0f, hdrRect.top + 43.0f);
             hdrHit = PushClippedHit(hdrRect, view, HitKind::RuleHeader, static_cast<int>(ri), -1);
-            cbHit = PushClippedHit(cb, view, HitKind::RuleCheckbox, static_cast<int>(ri), -1);
+            if (!ruleDisabled) {
+                cbHit = PushClippedHit(cb, view, HitKind::RuleCheckbox, static_cast<int>(ri), -1);
+            }
 
             if (hdrHit >= 0 && hoveredHit_ == hdrHit) {
                 FillRounded(hdrRect, 10.0f, palette_.cardHoverBg);
             }
-            // Compute tri-state across visible items
-            size_t visSel = 0;
-            for (size_t idx : visibleIdxs) {
-                if (rule.items[idx].selected) ++visSel;
-            }
+            const size_t visSel = rc.visibleSelectedCount;
             int chk = (visibleIdxs.empty() || visSel == 0) ? 0 : (visSel == visibleIdxs.size() ? 2 : 1);
-            DrawCheckbox(cb, chk, rule.lockedByPrivilege, cbHit >= 0 && hoveredHit_ == cbHit);
+            DrawCheckbox(cb, chk, ruleDisabled, !ruleDisabled && cbHit >= 0 && hoveredHit_ == cbHit);
         }
 
         float tx = hdrRect.left + 46.0f;
@@ -2306,7 +2453,10 @@ void MainWindow::DrawRuleCard(size_t ri, int catColorIdx, float left, float card
                 if (row.bottom > view.top && row.top < view.bottom) {
                     D2D1_RECT_F icb = D2D1::RectF(row.left + 10.0f, row.top + 10.0f, row.left + 26.0f, row.top + 26.0f);
                     int rHit = PushClippedHit(row, view, HitKind::ItemRow, static_cast<int>(ri), static_cast<int>(ii));
-                    int cHit = PushClippedHit(D2D1::RectF(row.left+2,row.top+2,row.left+34,row.bottom-2), view, HitKind::ItemCheckbox, static_cast<int>(ri), static_cast<int>(ii));
+                    int cHit = -1;
+                    if (!ruleDisabled) {
+                        cHit = PushClippedHit(D2D1::RectF(row.left+2,row.top+2,row.left+34,row.bottom-2), view, HitKind::ItemCheckbox, static_cast<int>(ri), static_cast<int>(ii));
+                    }
 
                     bool canOpenFs = (item.actionKind == ItemActionKind::RemoveFile ||
                                       item.actionKind == ItemActionKind::DeleteDirectoryTree ||
@@ -2319,7 +2469,7 @@ void MainWindow::DrawRuleCard(size_t ri, int catColorIdx, float left, float card
 
                     FillRounded(row, 6.0f, ((rHit >= 0 && hoveredHit_ == rHit) || (cHit >= 0 && hoveredHit_ == cHit) || (oHit >= 0 && hoveredHit_ == oHit))
                                                 ? palette_.itemRowHoverBg : palette_.itemRowBg);
-                    DrawCheckbox(icb, item.selected ? 2 : 0, rule.lockedByPrivilege, cHit >= 0 && hoveredHit_ == cHit);
+                    DrawCheckbox(icb, item.selected ? 2 : 0, ruleDisabled, !ruleDisabled && cHit >= 0 && hoveredHit_ == cHit);
 
                     const float end = row.right - 148.f;
                     const float detailWidth = cardW >= 980.f && !item.detail.empty() ? 236.f : 0.f;
@@ -2417,19 +2567,20 @@ void MainWindow::DrawInspector(float w, float h) {
     }
 
     float x=searchRight+8;
-    auto toolbarButton=[&](float width,const wchar_t* label,HitKind kind){
+    auto toolbarButton=[&](float width,const wchar_t* label,HitKind kind,bool disabled=false){
         D2D1_RECT_F r{x,tb.top+9,x+width,tb.bottom-9};
-        DrawButton(r,label,false,false,hoveredHit_==int(hits_.size()),fmtBadge_);
-        hits_.push_back({r,kind});x+=width+8;
+        DrawButton(r,label,false,false,!disabled && hoveredHit_==int(hits_.size()),fmtBadge_,disabled);
+        if(!disabled) hits_.push_back({r,kind});
+        x+=width+8;
     };
     const bool inlineActions = w-x-searchLeft >= actionsWidth+156.f;
     const float categoryWidth = std::min(196.f,w-x-searchLeft-(inlineActions ? actionsWidth+8.f : 0.f));
-    toolbarButton(categoryWidth,selectedCategory_<0?sysclean::i18n::Text(L"全部分类"):sysclean::i18n::Text(GetCategoryMeta(CategoryId(selectedCategory_)).title),HitKind::CategoryMenu);
+    toolbarButton(categoryWidth,selectedCategory_<0?sysclean::i18n::Text(L"全部分类"):sysclean::i18n::Text(GetCategoryMeta(CategoryId(selectedCategory_)).title),HitKind::CategoryMenu,false);
     if(inlineActions) {
-        toolbarButton(100,sysclean::i18n::Text(L"仅选安全"),HitKind::ToolbarSafeAll);
-        toolbarButton(english?112:100,sysclean::i18n::Text(L"全选当前"),HitKind::ToolbarCatAll);
-        toolbarButton(68,sysclean::i18n::Text(L"反选"),HitKind::ToolbarInvert);
-        toolbarButton(english?118:92,sysclean::i18n::Text(L"取消全选"),HitKind::ToolbarCatNone);
+        toolbarButton(100,sysclean::i18n::Text(L"仅选安全"),HitKind::ToolbarSafeAll,scanIncomplete_);
+        toolbarButton(english?112:100,sysclean::i18n::Text(L"全选当前"),HitKind::ToolbarCatAll,scanIncomplete_);
+        toolbarButton(68,sysclean::i18n::Text(L"反选"),HitKind::ToolbarInvert,scanIncomplete_);
+        toolbarButton(english?118:92,sysclean::i18n::Text(L"取消全选"),HitKind::ToolbarCatNone,scanIncomplete_);
     }
     } else tb.bottom=top;
     D2D1_RECT_F view = D2D1::RectF(left, tb.bottom, w, bottom);
@@ -2467,7 +2618,9 @@ void MainWindow::DrawInspector(float w, float h) {
     if (hasCleanSummary_) {
         bool hasIssues = (lastClean_.errorsCount > 0 ||
                           lastClean_.itemsSkippedLocked > 0 ||
-                          lastClean_.itemsSkippedUnsupported > 0);
+                          lastClean_.itemsSkippedUnsupported > 0 ||
+                          lastClean_.itemsSkippedProtectedAtClean > 0 ||
+                          lastClean_.itemsSkippedChanged > 0);
         Color bannerBg = (lastClean_.cancelled || hasIssues) ? palette_.moderateSoft : palette_.safeSoft;
         Color bannerFg = (lastClean_.cancelled || hasIssues) ? palette_.moderate : palette_.safe;
 
@@ -2492,8 +2645,19 @@ void MainWindow::DrawInspector(float w, float h) {
                        L"（" + FormatCount(lastClean_.itemsRecycled) + sysclean::i18n::Text(L" 项）");
             addedMetric = true;
         }
+        if (lastClean_.bytesEstimatedFreed > 0) {
+            if (addedMetric) summary += L"，";
+            summary += sysclean::i18n::Text(L"预计可释放 ") + FormatBytes(lastClean_.bytesEstimatedFreed);
+            addedMetric = true;
+        }
         if (!addedMetric) {
             summary += sysclean::i18n::Text(L"未处理任何项目");
+        }
+        if (lastClean_.itemsSkippedProtectedAtClean > 0) {
+            summary += sysclean::i18n::Text(L"，保护跳过 ") + FormatCount(lastClean_.itemsSkippedProtectedAtClean) + sysclean::i18n::Text(L" 项");
+        }
+        if (lastClean_.itemsSkippedChanged > 0) {
+            summary += sysclean::i18n::Text(L"，文件已变化跳过 ") + FormatCount(lastClean_.itemsSkippedChanged) + sysclean::i18n::Text(L" 项");
         }
         if (lastClean_.itemsSkippedLocked > 0) {
             summary += sysclean::i18n::Text(L"，跳过占用 ") + FormatCount(lastClean_.itemsSkippedLocked) + sysclean::i18n::Text(L" 项");
@@ -2532,17 +2696,12 @@ void MainWindow::DrawInspector(float w, float h) {
     }
 
     size_t renderedRules = 0;
+    EnsureCleanerViewCache();
 
     if (selectedCategory_ < 0) {
         // Grouped by CategoryId (0..6) with collapsible Category Section Headers
         for (int ci = 0; ci < static_cast<int>(CategoryId::Count); ++ci) {
-            std::vector<size_t> catRuleIdxs;
-            for (size_t ri = 0; ri < report_.rules.size(); ++ri) {
-                if (static_cast<int>(report_.rules[ri].category) == ci &&
-                    RuleVisibleInCurrentView(report_.rules[ri], qLower)) {
-                    catRuleIdxs.push_back(ri);
-                }
-            }
+            const auto& catRuleIdxs = cleanerViewCache_.catRules[ci];
             if (catRuleIdxs.empty()) continue;
 
             auto catId = static_cast<CategoryId>(ci);
@@ -2552,19 +2711,21 @@ void MainWindow::DrawInspector(float w, float h) {
                 FillRounded(sec, 8.0f, palette_.sidebarBg);
                 StrokeRounded(sec, 8.0f, palette_.divider, 1.0f);
 
+                const size_t eligible = cleanerViewCache_.catEligible[ci];
+                const size_t checked = cleanerViewCache_.catChecked[ci];
+                const bool catDisabled = !eligible || scanIncomplete_;
+
                 int secHit = PushClippedHit(sec, view, HitKind::CategorySectionToggle, ci, -1);
                 D2D1_RECT_F cb = D2D1::RectF(sec.left + 12.0f, sec.top + 13.0f, sec.left + 30.0f, sec.top + 31.0f);
-                int cbHit = PushClippedHit(cb, view, HitKind::CategoryCheckbox, ci, -1);
+                int cbHit = -1;
+                if (!catDisabled) {
+                    cbHit = PushClippedHit(cb, view, HitKind::CategoryCheckbox, ci, -1);
+                }
                 if (secHit >= 0 && hoveredHit_ == secHit) {
                     FillRounded(sec, 8.0f, palette_.cardHoverBg);
                 }
 
-                size_t eligible=0, checked=0;
-                for(auto ri:catRuleIdxs) if(!report_.rules[ri].lockedByPrivilege){
-                    const auto& rule=report_.rules[ri];
-                    for(auto i:GetVisibleItemIndices(rule,qLower)){++eligible;checked+=rule.items[i].selected;}
-                }
-                DrawCheckbox(cb,!checked?0:checked==eligible?2:1,!eligible,cbHit>=0&&hoveredHit_==cbHit);
+                DrawCheckbox(cb, !checked ? 0 : (checked == eligible ? 2 : 1), catDisabled, !catDisabled && cbHit >= 0 && hoveredHit_ == cbHit);
                 DrawCategoryIcon(catId, D2D1::RectF(cb.right + 8.0f, sec.top + 11.0f, cb.right + 28.0f, sec.top + 33.0f), palette_.categoryColors[ci]);
                 DrawTextLine(sysclean::i18n::Display(meta.title), D2D1::RectF(cb.right + 34.0f, sec.top, sec.right - 364.f, sec.bottom),
                              fmtTitle_, palette_.textPrimary);
@@ -2607,7 +2768,7 @@ void MainWindow::DrawInspector(float w, float h) {
         }
     } else {
         for (size_t ri = 0; ri < report_.rules.size(); ++ri) {
-            if (!RuleVisibleInCurrentView(report_.rules[ri], qLower)) continue;
+            if (!cleanerViewCache_.rules[ri].visibleInView) continue;
             ++renderedRules;
             DrawRuleCard(ri, selectedCategory_, left + padX, cardW, y, view, qLower);
         }
@@ -2923,7 +3084,7 @@ void MainWindow::PopulateSpaceSmokeMockData() {
 
 void MainWindow::StartDupScan() {
     using namespace sysclean::i18n;
-    if(dupScanning_||spaceScanning_||spaceRootPath_.empty())return;
+    if(dupScanning_||dupRecycling_||spaceScanning_||spaceRootPath_.empty())return;
     if(StartsWithI(spaceRootPath_,L"WSL://")){
         LocalizedMessageBox(hwnd_,Text(L"该重复文件扫描仅支持明确选中的 Windows 本地路径；不会自动改扫系统盘。"),L"SysClean",MB_OK|MB_ICONINFORMATION);
         return;
@@ -2961,7 +3122,7 @@ void MainWindow::CancelDupScan() {
 }
 
 void MainWindow::CleanSelectedDuplicates() {
-    if(dupScanning_||dupReport_.metadataOnly||!dupReport_.complete||!dupReport_.policyAvailable)return;
+    if(dupScanning_||dupRecycling_||spaceScanning_||dupReport_.metadataOnly||!dupReport_.complete||!dupReport_.policyAvailable)return;
     size_t selCount = dupReport_.TotalSelectedCount();
     if (selCount == 0) return;
     std::wstring msg = sysclean::i18n::Text(L"即将把选中的 ") + std::to_wstring(selCount) + sysclean::i18n::Text(L" 个重复副本移至回收站（总计 ") +
@@ -2969,32 +3130,24 @@ void MainWindow::CleanSelectedDuplicates() {
                        sysclean::i18n::Text(L"每组最早的原始文件默认保留，失败或不支持的项目将保留勾选。是否继续？");
     if (sysclean::i18n::LocalizedMessageBox(hwnd_, msg.c_str(), sysclean::i18n::Text(L"SysClean 重复文件清理"), MB_ICONQUESTION | MB_YESNO) != IDYES) return;
 
+    if (dupWorker_.joinable()) dupWorker_.join();
     dupCancelFlag_.store(false);
-    DuplicateRecycleResult res = RecycleDuplicateSelections(dupReport_, dupCancelFlag_);
-    bool hasIssues = (res.itemsSkippedLocked > 0 || res.itemsSkippedUnsupported > 0 ||
-                      res.errorsCount > 0 || res.cancelled);
-    RecordOperation(L"重复文件",dupReport_.rootPath,hasIssues?L"部分完成":L"完成",res.itemsRecycled,0,res.bytesRecycled);
-    if (!hasIssues) {
-        spaceStatusText_ = sysclean::i18n::Text(L"已将 ") + FormatCount(res.itemsRecycled) + sysclean::i18n::Text(L" 个重复副本移至回收站（") +
-                           FormatBytes(res.bytesRecycled) + sysclean::i18n::Text(L"），清空回收站后将释放对应空间");
-    } else {
-        spaceStatusText_ = sysclean::i18n::Text(L"重复文件移入回收站部分完成：成功 ") + FormatCount(res.itemsRecycled) + sysclean::i18n::Text(L" 项（") +
-                           FormatBytes(res.bytesRecycled) + L"）";
-        if (res.itemsSkippedLocked > 0) {
-            spaceStatusText_ += sysclean::i18n::Text(L" · 跳过占用 ") + FormatCount(res.itemsSkippedLocked) + sysclean::i18n::Text(L" 项");
-        }
-        if (res.itemsSkippedUnsupported > 0) {
-            spaceStatusText_ += sysclean::i18n::Text(L" · 不支持/超长路径 ") + FormatCount(res.itemsSkippedUnsupported) + sysclean::i18n::Text(L" 项");
-        }
-        if (res.errorsCount > 0) {
-            spaceStatusText_ += sysclean::i18n::Text(L" · 失败 ") + FormatCount(res.errorsCount) + sysclean::i18n::Text(L" 项");
-        }
-        if (res.cancelled) {
-            spaceStatusText_ += sysclean::i18n::Text(L" · 已取消");
-        }
-        spaceStatusText_ += sysclean::i18n::Text(L"（失败项已保留勾选）");
-    }
+    dupRecycling_ = true;
+    spaceStatusText_ = sysclean::i18n::Text(L"正在将选中的重复文件移入回收站...");
+    DupScanReport workReport = dupReport_;
+    SetTimer(hwnd_, kTimerAnim, 60, nullptr);
     InvalidateRect(hwnd_, nullptr, FALSE);
+    dupWorker_ = std::thread([this, workReport = std::move(workReport)]() mutable {
+        pendingDupRecycle_ = RecycleDuplicateSelections(workReport, dupCancelFlag_);
+        // WM_DESTROY joins this worker and may discard its completion message.
+        const auto& result = pendingDupRecycle_;
+        const bool partial = result.itemsSkippedLocked || result.itemsSkippedUnsupported || result.errorsCount;
+        RecordOperation(L"重复文件", workReport.rootPath,
+                        result.cancelled ? L"已取消" : (partial ? L"部分完成" : L"完成"),
+                        result.itemsRecycled, 0, result.bytesRecycled);
+        pendingDupAfterRecycle_ = std::move(workReport);
+        PostMessageW(hwnd_, WM_APP_DUP_RECYCLE_DONE, 0, 0);
+    });
 }
 
 void MainWindow::PopulateV2SmokeMockData() {
