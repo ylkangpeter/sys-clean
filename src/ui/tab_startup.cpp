@@ -81,6 +81,10 @@ std::vector<float> AllocateTabWidths(IDWriteFactory* factory, IDWriteTextFormat*
     return out;
 }
 
+bool CanCleanDoctorItem(const RegistryDoctorItem& it) {
+    return it.kind != DoctorItemKind::ContextMenuHandler || it.isDead;
+}
+
 const wchar_t* DoctorKindLabel(DoctorItemKind kind) {
     switch (kind) {
         case DoctorItemKind::ContextMenuHandler: return sysclean::i18n::Text(L"右键菜单");
@@ -194,7 +198,9 @@ bool MainWindow::HandleStartupClick(const HitRect& hit) {
             return true;
         case HitKind::DoctorToggleItem:
             if (hit.indexA >= 0 && hit.indexA < static_cast<int>(startupReport_.doctorItems.size())) {
-                startupReport_.doctorItems[hit.indexA].selected = !startupReport_.doctorItems[hit.indexA].selected;
+                auto& it = startupReport_.doctorItems[hit.indexA];
+                if (!CanCleanDoctorItem(it)) return true;
+                it.selected = !it.selected;
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return true;
@@ -211,11 +217,27 @@ bool MainWindow::HandleStartupClick(const HitRect& hit) {
             }
             return true;
         case HitKind::DoctorFixSelected: {
-            size_t selCnt = 0;
-            for (const auto& d : startupReport_.doctorItems) if (d.selected) ++selCnt;
+            size_t selPath = 0;
+            size_t selDelete = 0;
+            for (const auto& d : startupReport_.doctorItems) {
+                if (!d.selected || !CanCleanDoctorItem(d)) continue;
+                if (d.kind == DoctorItemKind::PathDeadOrDuplicate) ++selPath;
+                else ++selDelete;
+            }
+            size_t selCnt = selPath + selDelete;
             if (selCnt == 0) return true;
-            std::wstring confirmMsg = sysclean::i18n::Text(L"确认修复选中的 ") + std::to_wstring(selCnt) + sysclean::i18n::Text(L" 项注册表异常？将先导出 .reg 备份。");
-            if (sysclean::i18n::LocalizedMessageBox(hwnd_, confirmMsg.c_str(), sysclean::i18n::Text(L"确认修复"),
+            std::wstring confirmMsg;
+            if (selDelete > 0) {
+                confirmMsg += std::wstring(sysclean::i18n::Text(L"将永久删除 ")) + std::to_wstring(selDelete) +
+                              sysclean::i18n::Text(L" 项失效注册表键/值。") + L"\n";
+            }
+            if (selPath > 0) {
+                confirmMsg += std::wstring(sysclean::i18n::Text(L"将清理 ")) + std::to_wstring(selPath) +
+                              sysclean::i18n::Text(L" 项失效或重复的 PATH 条目（保留其余正常路径）。") + L"\n";
+            }
+            confirmMsg += L"\n";
+            confirmMsg += sysclean::i18n::Text(L"操作前将自动导出 .reg 备份，可在「操作历史 → 注册表备份」中恢复。是否继续？");
+            if (sysclean::i18n::LocalizedMessageBox(hwnd_, confirmMsg.c_str(), sysclean::i18n::Text(L"确认清理/修复"),
                                                     MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
                 return true;
             }
@@ -224,7 +246,7 @@ bool MainWindow::HandleStartupClick(const HitRect& hit) {
             bool ok=FixRegistryDoctorItems(startupReport_.doctorItems, Engine::DefaultBackupDirectory(), backupFile, fixed, err);
             RecordOperation(L"注册表修复",L"自启与注册表",ok?L"完成":L"失败",fixed,0,0,err,backupFile);
             if(ok){
-                startupStatus_ = sysclean::i18n::Text(L"已修复 ") + std::to_wstring(fixed) + sysclean::i18n::Text(L" 项注册表异常") +
+                startupStatus_ = sysclean::i18n::Text(L"已清理/修复 ") + std::to_wstring(fixed) + sysclean::i18n::Text(L" 项注册表异常") +
                                  (backupFile.empty() ? L"" : sysclean::i18n::Text(L"（已备份 .reg）"));
             } else {
                 startupStatus_ = sysclean::i18n::Text(L"修复失败: ") + err;
@@ -325,14 +347,23 @@ void MainWindow::DrawStartupInspector(float w, float h) {
         DrawButton(pick, pickLbl, false, false, hoveredHit_ == idx, fmtBadge_);
         titleRight = pick.left - 12.0f;
     } else if (startupSub_ == StartupSubMode::RegistryDoctor) {
-        size_t selCnt = 0;
-        for (const auto& d : startupReport_.doctorItems) if (d.selected) ++selCnt;
-        std::wstring fixLbl = std::wstring(Text(L"修复选中 (")) + std::to_wstring(selCnt) + L")";
-        float fixW = std::clamp(MeasureTextWidth(dwriteFactory_, fmtBadge_, fixLbl.c_str()) + 28.0f, 132.0f, 220.0f);
+        size_t selPath = 0;
+        size_t selDelete = 0;
+        for (const auto& d : startupReport_.doctorItems) {
+            if (!d.selected || !CanCleanDoctorItem(d)) continue;
+            if (d.kind == DoctorItemKind::PathDeadOrDuplicate) ++selPath;
+            else ++selDelete;
+        }
+        size_t selCnt = selPath + selDelete;
+        const wchar_t* prefix = (selDelete > 0 && selPath == 0) ? Text(L"删除选中 (")
+                              : (selPath > 0 && selDelete == 0) ? Text(L"清理 PATH (")
+                                                                : Text(L"清理/修复选中 (");
+        std::wstring fixLbl = std::wstring(prefix) + std::to_wstring(selCnt) + L")";
+        float fixW = std::clamp(MeasureTextWidth(dwriteFactory_, fmtBadge_, fixLbl.c_str()) + 28.0f, 144.0f, 240.0f);
         D2D1_RECT_F fixBtn = D2D1::RectF(w - padX - fixW, tb.top + 10.0f, w - padX, tb.bottom - 10.0f);
         int fIdx = static_cast<int>(hits_.size());
         if (selCnt > 0) hits_.push_back({fixBtn, HitKind::DoctorFixSelected, -1, -1});
-        DrawButton(fixBtn, fixLbl.c_str(), true, false, selCnt > 0 && hoveredHit_ == fIdx, fmtBadge_, selCnt == 0);
+        DrawButton(fixBtn, fixLbl.c_str(), true, selDelete > 0, selCnt > 0 && hoveredHit_ == fIdx, fmtBadge_, selCnt == 0);
         titleRight = fixBtn.left - 12.0f;
     }
 
@@ -500,10 +531,11 @@ void MainWindow::DrawStartupInspector(float w, float h) {
             if (row.bottom >= view.top - 16.0f && row.top <= view.bottom + 16.0f) {
                 FillRounded(row, 8.0f, palette_.cardBg);
                 StrokeRounded(row, 8.0f, palette_.border, 1.0f);
+                const bool selectable = CanCleanDoctorItem(it);
                 D2D1_RECT_F cbHit = D2D1::RectF(row.left + 4.0f, row.top + 11.0f, row.left + 40.0f, row.top + 47.0f);
-                int ci = PushClippedHit(cbHit, view, HitKind::DoctorToggleItem, static_cast<int>(i), -1);
+                int ci = selectable ? PushClippedHit(cbHit, view, HitKind::DoctorToggleItem, static_cast<int>(i), -1) : -1;
                 D2D1_RECT_F cb = D2D1::RectF(row.left + 13.0f, row.top + 20.0f, row.left + 31.0f, row.top + 38.0f);
-                DrawCheckbox(cb, it.selected ? 2 : 0, false, ci >= 0 && hoveredHit_ == ci);
+                DrawCheckbox(cb, (selectable && it.selected) ? 2 : 0, !selectable, selectable && ci >= 0 && hoveredHit_ == ci);
 
                 float rightLimit = row.right - 14.0f;
                 if (it.kind == DoctorItemKind::ContextMenuHandler) {
@@ -515,6 +547,7 @@ void MainWindow::DrawStartupInspector(float w, float h) {
 
                 float px = rightLimit;
                 DrawPillBadge(px, row.top + 19.0f, DoctorKindLabel(it.kind), palette_.accent, palette_.accentSoft, false);
+                if (!selectable) DrawPillBadge(px, row.top + 19.0f, Text(L"仅可禁用"), palette_.locked, palette_.lockedSoft, false);
                 if (it.isDead) DrawPillBadge(px, row.top + 19.0f, Text(L"已失效"), palette_.deep, palette_.deepSoft, false);
                 if (it.isDuplicate) DrawPillBadge(px, row.top + 19.0f, Text(L"重复"), palette_.moderate, palette_.moderateSoft, false);
 

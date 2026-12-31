@@ -418,12 +418,20 @@ bool FixRegistryDoctorItems(
         return Trim(it.targetDetail);
     };
 
+    auto canCleanDoctorItem = [](const RegistryDoctorItem& it) -> bool {
+        return it.kind != DoctorItemKind::ContextMenuHandler || it.isDead;
+    };
+
     std::vector<CleanItem> backupTargets;
     size_t selectedCount = 0;
     std::unordered_set<std::wstring> userDeadKeys, userDupKeys;
     std::unordered_set<std::wstring> sysDeadKeys, sysDupKeys;
-    for (const auto& it : items) {
+    for (auto& it : items) {
         if (!it.selected) continue;
+        if (!canCleanDoctorItem(it)) {
+            it.selected = false;
+            continue;
+        }
         ++selectedCount;
         CleanItem ci;
         ci.path = it.regPath;
@@ -527,8 +535,14 @@ bool FixRegistryDoctorItems(
                             SMTO_ABORTIFHUNG, 1000, &resMsg);
     }
 
-    for (auto& it : items) {
+    std::vector<bool> fixedMask(items.size(), false);
+    for (size_t idx = 0; idx < items.size(); ++idx) {
+        auto& it = items[idx];
         if (!it.selected) continue;
+        if (!canCleanDoctorItem(it)) {
+            it.selected = false;
+            continue;
+        }
         if (it.kind == DoctorItemKind::PathDeadOrDuplicate) {
             std::wstring entry = extractPathEntry(it);
             std::wstring key = CanonicalKey(ExpandEnv(StripQuotes(entry)));
@@ -544,6 +558,7 @@ bool FixRegistryDoctorItems(
             if (fixed) {
                 ++outFixedCount;
                 it.selected = false;
+                fixedMask[idx] = true;
             }
             continue;
         }
@@ -556,14 +571,24 @@ bool FixRegistryDoctorItems(
                 if (RegDeleteValueW(hKey, it.valueName.c_str()) == ERROR_SUCCESS) {
                     ++outFixedCount;
                     it.selected = false;
+                    fixedMask[idx] = true;
                 }
             }
         } else {
             if (RegDeleteTreeW(root, sub.c_str()) == ERROR_SUCCESS) {
                 ++outFixedCount;
                 it.selected = false;
+                fixedMask[idx] = true;
             }
         }
+    }
+    if (outFixedCount > 0) {
+        std::vector<RegistryDoctorItem> remaining;
+        remaining.reserve(items.size() - outFixedCount);
+        for (size_t idx = 0; idx < items.size(); ++idx) {
+            if (!fixedMask[idx]) remaining.push_back(std::move(items[idx]));
+        }
+        items = std::move(remaining);
     }
     if (selectedCount > 0 && outFixedCount == 0) {
         outError = sysclean::i18n::Text(L"所选注册表异常项均未能修复");

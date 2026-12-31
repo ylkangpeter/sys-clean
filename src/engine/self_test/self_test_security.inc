@@ -338,7 +338,26 @@
                     !IsDirectoryRaw(root) || PathExistsRaw(nested)) return secFail("verified tree not cleaned");
             }
 
-            // 13. i18n catalog self-test
+            // 13. RegistryDoctor refuses to delete healthy ContextMenuHandler
+            {
+                std::vector<RegistryDoctorItem> docs;
+                RegistryDoctorItem healthyCtx;
+                healthyCtx.kind = DoctorItemKind::ContextMenuHandler;
+                healthyCtx.title = L"Healthy Handler";
+                healthyCtx.regPath = L"HKCU\\Software\\SysCleanTestNonExistent\\ContextMenu";
+                healthyCtx.valueName = L"{00000000-0000-0000-0000-000000000000}";
+                healthyCtx.isDead = false;
+                healthyCtx.selected = true;
+                docs.push_back(healthyCtx);
+                std::wstring bkp, err;
+                size_t fixed = 99;
+                if (!FixRegistryDoctorItems(docs, sandbox, bkp, fixed, err) ||
+                    fixed != 0 || !bkp.empty() || docs.size() != 1 || docs[0].selected) {
+                    return secFail("healthy context menu handler was not blocked from deletion");
+                }
+            }
+
+            // 14. i18n catalog self-test
             {
                 std::string i18nDiag;
                 if (!i18n::SelfTest(i18nDiag)) return secFail(i18nDiag);
