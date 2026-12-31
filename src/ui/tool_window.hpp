@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/i18n.hpp"
+#include "ui/theme.hpp"
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,28 +30,65 @@ public:
         s.resize(GetWindowTextW(h,s.data(),static_cast<int>(s.size())));return s;
     }
     void set(int id,const std::wstring& s){SetWindowTextW(ctl(id),s.c_str());}
-    HWND add(int id,LPCWSTR cls,const std::wstring& label,int x,int y,int w,int h,DWORD style=0) {
-        HWND c=CreateWindowExW(0,cls,label.c_str(),WS_CHILD|WS_VISIBLE|style,px(x),px(y),px(w),px(h),
+    const Palette& palette() const { return colors; }
+    bool isHighContrast() const { return highContrast_; }
+    HWND add(int id,LPCWSTR cls,const std::wstring& label,int x,int y,int w,int h,DWORD style=0,bool visible=true) {
+        HWND c=CreateWindowExW(0,cls,label.c_str(),WS_CHILD|(visible?WS_VISIBLE:0)|style,px(x),px(y),px(w),px(h),
                        hwnd,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
         if(!c)smokeOk=false;
-        SendMessageW(c,WM_SETFONT,(WPARAM)font,TRUE);
-        if(dark) SetWindowTheme(c,L"DarkMode_Explorer",nullptr);
+        SendMessageW(c,WM_SETFONT,(WPARAM)font,FALSE);
+        const bool isCombo=!lstrcmpiW(cls,L"COMBOBOX");
+        const bool isCheck=!lstrcmpiW(cls,L"BUTTON") && ((style&BS_TYPEMASK)==BS_AUTOCHECKBOX || (style&BS_TYPEMASK)==BS_CHECKBOX);
+        const bool isProgress=!lstrcmpiW(cls,PROGRESS_CLASSW);
+        const bool isEdit=!lstrcmpiW(cls,L"EDIT");
+        if(isProgress){
+            SetWindowTheme(c,L"",L"");
+            SendMessageW(c,PBM_SETBKCOLOR,0,colors.trackBg.ToColorRef());
+            SendMessageW(c,PBM_SETBARCOLOR,0,colors.accent.ToColorRef());
+        } else if(dark) {
+            SetWindowTheme(c,isCombo?L"DarkMode_CFD":L"DarkMode_Explorer",nullptr);
+        }
+        if(isEdit) SendMessageW(c,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(6),px(6)));
+        if(isCheck) attachCheckSubclass(c);
+        if(isCombo && (style&0x03L)==CBS_DROPDOWNLIST) attachComboSubclass(c);
+        if(embedded && (style&WS_TABSTOP))SetWindowSubclass(c,focusProc,1,reinterpret_cast<DWORD_PTR>(this));
+        controls.push_back({c, id, px(x), px(y), px(w), px(h)});
         return c;
     }
-    HWND button(int id,const std::wstring& label,int x,int y,int w,int h=32){
-        return add(id,L"BUTTON",label,x,y,w,h,WS_TABSTOP|BS_PUSHBUTTON);
+    struct PopupItem {
+        std::wstring label;
+        UINT id = 0;
+        bool enabled = true;
+        bool separator = false;
+        bool checked = false;
+    };
+    UINT popupMenu(const std::vector<PopupItem>& items, POINT pt);
+    void highlight(int id, bool active = true);
+    // Fractions of the client size change applied to position and size.
+    void anchor(std::initializer_list<int> ids, float x, float y, float width, float height);
+    void offset(std::initializer_list<int> ids,int x,int y);
+    HWND button(int id,const std::wstring& label,int x,int y,int w,int h=32,bool visible=true){
+        return add(id,L"BUTTON",label,x,y,w,h,WS_TABSTOP|BS_PUSHBUTTON,visible);
     }
-    HWND label(int id,const std::wstring& s,int x,int y,int w,int h=24){
-        return add(id,L"STATIC",s,x,y,w,h,SS_NOPREFIX);
+    HWND label(int id,const std::wstring& s,int x,int y,int w,int h=24,bool visible=true){
+        return add(id,L"STATIC",s,x,y,w,h,SS_NOPREFIX,visible);
     }
-    HWND edit(int id,const std::wstring& s,int x,int y,int w,int h=28){
-        return add(id,L"EDIT",s,x,y,w,h,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL);
+    HWND edit(int id,const std::wstring& s,int x,int y,int w,int h=28,bool visible=true){
+        return add(id,L"EDIT",s,x,y,w,h,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL,visible);
     }
-    HWND list(int id,int x,int y,int w,int h,const std::vector<std::pair<std::wstring,int>>& cols,bool checks=false){
-        auto c=add(id,WC_LISTVIEWW,L"",x,y,w,h,WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS);
-        ListView_SetExtendedListViewStyle(c,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|(checks?LVS_EX_CHECKBOXES:0));
-        if(dark){ListView_SetBkColor(c,RGB(29,35,45));ListView_SetTextBkColor(c,RGB(29,35,45));ListView_SetTextColor(c,RGB(232,237,245));}
-        int i=0;for(auto& [title,width]:cols){LVCOLUMNW col{};col.mask=LVCF_TEXT|LVCF_WIDTH;col.cx=px(width);col.pszText=const_cast<LPWSTR>(title.c_str());ListView_InsertColumn(c,i,&col);++i;}
+    void fitListColumns(HWND list, int flexCol = -1);
+    void setListFlexColumn(int id, int flexCol);
+    HWND list(int id,int x,int y,int w,int h,const std::vector<std::pair<std::wstring,int>>& cols,bool checks=false,bool visible=true,int flexCol=-1){
+        auto c=add(id,WC_LISTVIEWW,L"",x,y,w,h,WS_TABSTOP|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,visible);
+        attachHeaderSubclass(ListView_GetHeader(c));
+        setRowHeight(c);
+        ListView_SetExtendedListViewStyle(c,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_HEADERDRAGDROP|LVS_EX_LABELTIP|(checks?LVS_EX_CHECKBOXES:0));
+        ListView_SetBkColor(c,colors.cardBg.ToColorRef());
+        ListView_SetTextBkColor(c,colors.cardBg.ToColorRef());
+        ListView_SetTextColor(c,colors.textPrimary.ToColorRef());
+        SetWindowSubclass(c,listProc,1,reinterpret_cast<DWORD_PTR>(this));
+        controls.back().flexCol=flexCol;
+        int i=0;for(auto& [title,width]:cols){controls.back().defaultWidths.push_back(width);LVCOLUMNW col{};col.mask=LVCF_TEXT|LVCF_WIDTH;col.cx=px(width);col.pszText=const_cast<LPWSTR>(title.c_str());ListView_InsertColumn(c,i,&col);++i;}
         return c;
     }
     int row(int id,const std::vector<std::wstring>& values){
@@ -78,7 +117,13 @@ public:
     virtual void notify(NMHDR*){}
     virtual bool message(UINT,WPARAM,LPARAM,LRESULT&){return false;}
     virtual void onAsyncFailed(){}
+    virtual bool canLeave(){return true;}
+    virtual bool consumePolicyChanged(){return false;}
+    virtual void onLayout(){}
+    virtual bool layoutControls(){return false;}
+    virtual SIZE designSize() const {return {960,620};}
     bool isClosing() const {return closing.load();}
+    bool isEmbedded() const {return embedded;}
     bool busy() const {return worker.joinable();}
     // Only work() runs on background thread. done() runs on UI thread.
     void async(std::function<void()> work,std::function<void()> done){
@@ -92,13 +137,45 @@ public:
         });
     }
     void show(HWND parent,bool night,const wchar_t* title,int w=940,int h=600,bool smoke=false);
-    virtual ~ToolWindow()=default;
+    void embed(HWND parent,bool night,RECT bounds);
+    void place(RECT bounds,bool visible);
+    void setTheme(bool night);
+    void refreshLanguage();
+    virtual ~ToolWindow();
 private:
     static LRESULT CALLBACK proc(HWND,UINT,WPARAM,LPARAM);
     std::thread worker;
     std::function<void()> finish;
     std::atomic<bool> closing{false},failed{false};
     HFONT font{};
-    HBRUSH bg{};
+    Palette colors{};
+    bool highContrast_=false;
+    HBRUSH bg{}, field{};
+    struct Control {
+        HWND handle;
+        int id, x, y, width, height;
+        float dx=0, dy=0, dw=0, dh=0;
+        bool primary=false;
+        int flexCol=-1;
+        std::vector<int> defaultWidths{};
+    };
+    std::vector<Control> controls;
+    SIZE design{}, minimum{};
+    bool embedded=false;
+    bool inLayout_=false;
+    int scrollX=0,scrollY=0;
+    void updatePalette(bool night);
+    void initializeResources(bool night);
+    void setRowHeight(HWND list);
+    void attachHeaderSubclass(HWND header);
+    void attachComboSubclass(HWND combo);
+    void attachCheckSubclass(HWND check);
+    static LRESULT CALLBACK headerProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+    static LRESULT CALLBACK comboProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+    static LRESULT CALLBACK checkProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+    static LRESULT CALLBACK focusProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+    void layout();
+    LRESULT drawButton(NMCUSTOMDRAW& draw);
+    static LRESULT CALLBACK listProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 };
 }

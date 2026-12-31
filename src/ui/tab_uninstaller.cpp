@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 
@@ -81,6 +82,57 @@ void RecomputeFamilyCounts(AppInventoryReport& rep) {
     }
     for (auto& x : rep.apps) x.siblingVersionCount = fams[x.familyKey];
     rep.multiVersionAppCount = mv;
+}
+
+float MeasureTextWidth(IDWriteFactory* factory, IDWriteTextFormat* fmt, const wchar_t* text) {
+    if (!text || !*text) return 0.0f;
+    const size_t len = wcslen(text);
+    if (!factory || !fmt) return static_cast<float>(len) * 8.0f;
+    IDWriteTextLayout* layout = nullptr;
+    float w = static_cast<float>(len) * 8.0f;
+    if (SUCCEEDED(factory->CreateTextLayout(text, static_cast<UINT32>(len), fmt, 800.0f, 32.0f, &layout)) && layout) {
+        DWRITE_TEXT_METRICS m = {};
+        if (SUCCEEDED(layout->GetMetrics(&m))) w = m.widthIncludingTrailingWhitespace;
+        layout->Release();
+    }
+    return w;
+}
+
+std::vector<float> AllocateTabWidths(IDWriteFactory* factory, IDWriteTextFormat* fmt,
+                                     const std::vector<const wchar_t*>& labels, float totalW) {
+    std::vector<float> ideal;
+    ideal.reserve(labels.size());
+    float sum = 0.0f;
+    for (const wchar_t* s : labels) {
+        float iw = std::max(68.0f, MeasureTextWidth(factory, fmt, s) + 26.0f);
+        ideal.push_back(iw);
+        sum += iw;
+    }
+    std::vector<float> out(labels.size(), 0.0f);
+    if (sum <= totalW && sum > 0.0f) {
+        float extra = (totalW - sum) / static_cast<float>(labels.size());
+        for (size_t i = 0; i < labels.size(); ++i) out[i] = ideal[i] + extra;
+    } else if (sum > 0.0f) {
+        float scale = totalW / sum;
+        for (size_t i = 0; i < labels.size(); ++i) out[i] = ideal[i] * scale;
+    }
+    return out;
+}
+
+void CopyTextToClipboard(HWND hwnd, const std::wstring& text) {
+    if (text.empty()) return;
+    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!data) return;
+    if (void* dest = GlobalLock(data)) {
+        memcpy(dest, text.c_str(), bytes);
+        GlobalUnlock(data);
+        if (OpenClipboard(hwnd)) {
+            if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, data)) data = nullptr;
+            CloseClipboard();
+        }
+    }
+    if (data) GlobalFree(data);
 }
 } // namespace
 
@@ -251,6 +303,7 @@ void MainWindow::OnUninstScanDone() {
     if (uninstWorker_.joinable()) uninstWorker_.join();
     uninstScanning_ = false;
     uninstReport_ = std::move(pendingUninstReport_);
+    ++uninstReportVersion_;
     ClampScroll();
     wchar_t buf[180] = {};
     swprintf(buf, 180, sysclean::i18n::Text(L"应用盘点完成 · 共 %zu 项 · 多版本并存系列 %zu 组 · 用时 %.2f 秒"),
@@ -278,6 +331,7 @@ void MainWindow::OnUninstActionDone() {
             }),
             uninstReport_.apps.end());
         RecomputeFamilyCounts(uninstReport_);
+        ++uninstReportVersion_;
         ClampScroll();
 
         size_t attempted = 0, abPreflight = 0, abBackup = 0, failedOther = 0, bkpOk = 0, bkpFail = 0, guardedSk = 0;
@@ -363,9 +417,11 @@ void MainWindow::OnUninstActionDone() {
             std::wstring msg = sysclean::i18n::Text(L"官方卸载未完成或已失效：\n") + res.message +
                                sysclean::i18n::Text(L"\n\n目标：") + activeUninstApp_.displayName +
                                (activeUninstApp_.displayVersion.empty() ? L"" : (L" v" + activeUninstApp_.displayVersion)) +
+                               (activeUninstApp_.installLocation.empty() ? L"" : (sysclean::i18n::Text(L"\n路径：") + activeUninstApp_.installLocation)) +
+                               sysclean::i18n::Text(L"\n多版本共享配置默认保留。") +
                                sysclean::i18n::Text(L"\n\n是否立即对该版本执行「强力手动删除」？\n（将先进行安全冲突预检与 .reg 备份，再结束占用进程并删除目标）");
             if (sysclean::i18n::LocalizedMessageBox(hwnd_, msg.c_str(), sysclean::i18n::Text(L"SysClean — 转入强力手动删除"),
-                            MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON1) == IDYES) {
+                            MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES) {
                 auto it = std::find_if(uninstReport_.apps.begin(), uninstReport_.apps.end(),
                                        [&](const InstalledAppInfo& x) { return x.uniqueId == activeUninstApp_.uniqueId; });
                 if (it != uninstReport_.apps.end()) {
@@ -438,6 +494,7 @@ void MainWindow::OnUninstActionDone() {
             if (kv.second >= 2) ++mv;
         }
         uninstReport_.multiVersionAppCount = mv;
+        ++uninstReportVersion_;
     }
     ClampScroll();
 
@@ -504,6 +561,25 @@ bool MainWindow::HandleUninstallerClick(const HitRect& hit) {
             uninstScroll_ = 0.0f;
             InvalidateRect(hwnd_, nullptr, FALSE);
             return true;
+        case HitKind::UninstSortMenu: {
+            using sysclean::i18n::Text;
+            POINT pt{};
+            if (hit.rect.right > hit.rect.left && hit.rect.bottom > hit.rect.top) {
+                pt.x = MulDiv(static_cast<int>(hit.rect.left + 0.5f), dpi_, 96);
+                pt.y = MulDiv(static_cast<int>(hit.rect.bottom + 2.5f), dpi_, 96);
+                ClientToScreen(hwnd_, &pt);
+            } else {
+                GetCursorPos(&pt);
+            }
+            std::vector<std::wstring> labels{Text(L"多版本优先"), Text(L"按大小"), Text(L"按名称")};
+            int picked = Popup(labels, static_cast<int>(uninstSort_), pt);
+            if (picked >= 1 && picked <= 3) {
+                uninstSort_ = static_cast<UninstSort>(picked - 1);
+                uninstScroll_ = 0.0f;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return true;
+        }
         case HitKind::UninstToggleGroup:
             if (hit.indexA >= 0 && hit.indexA < static_cast<int>(renderedGroupKeys_.size())) {
                 const std::wstring key = renderedGroupKeys_[hit.indexA];
@@ -534,9 +610,47 @@ bool MainWindow::HandleUninstallerClick(const HitRect& hit) {
                 }
             }
             return true;
-        case HitKind::UninstForceDelete:
-            if (hit.indexA >= 0 && hit.indexA < static_cast<int>(uninstReport_.apps.size())) {
-                const auto& app = uninstReport_.apps[hit.indexA];
+        case HitKind::UninstForceDelete: {
+            const int appIndex = hit.indexA;
+            if (appIndex < 0 || appIndex >= static_cast<int>(uninstReport_.apps.size())) return true;
+            const auto appSnapshot = uninstReport_.apps[appIndex];
+            const std::wstring targetPath = appSnapshot.installLocation.empty() ? appSnapshot.packageId : appSnapshot.installLocation;
+            const bool hasDir = !appSnapshot.installLocation.empty();
+            std::vector<std::wstring> labels;
+            std::vector<int> actions;
+            if (!targetPath.empty()) {
+                labels.push_back(sysclean::i18n::Text(L"复制完整路径"));
+                actions.push_back(2);
+            }
+            if (hasDir) {
+                labels.push_back(sysclean::i18n::Text(L"打开所在目录"));
+                actions.push_back(3);
+            }
+            labels.push_back(sysclean::i18n::Text(L"强力删除"));
+            actions.push_back(1);
+            POINT pt{};
+            if (hit.rect.right > hit.rect.left && hit.rect.bottom > hit.rect.top) {
+                pt.x = MulDiv(static_cast<int>(hit.rect.left + 0.5f), dpi_, 96);
+                pt.y = MulDiv(static_cast<int>(hit.rect.bottom + 2.5f), dpi_, 96);
+                ClientToScreen(hwnd_, &pt);
+            } else {
+                GetCursorPos(&pt);
+            }
+            int picked = Popup(labels, -1, pt);
+            if (picked <= 0 || picked > static_cast<int>(actions.size())) return true;
+            int action = actions[picked - 1];
+            if (action == 2) {
+                CopyTextToClipboard(hwnd_, targetPath);
+                uninstStatus_ = sysclean::i18n::Text(L"已复制路径到剪贴板");
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return true;
+            }
+            if (action == 3) {
+                OpenPathInExplorer(appSnapshot.installLocation, false);
+                return true;
+            }
+            if (appIndex >= 0 && appIndex < static_cast<int>(uninstReport_.apps.size())) {
+                const auto& app = uninstReport_.apps[appIndex];
                 std::wstring msg;
                 if (app.source == AppSourceKind::MsixAppx) {
                     msg = sysclean::i18n::Text(L"确认通过系统包管理器卸载该 MSIX 应用？\n\n"
@@ -550,6 +664,7 @@ bool MainWindow::HandleUninstallerClick(const HitRect& hit) {
                           L"目标：") + app.displayName +
                           (app.displayVersion.empty() ? L"" : (L" (v" + app.displayVersion + L")")) +
                           sysclean::i18n::Text(L"\n路径：") + (app.installLocation.empty() ? app.packageId : app.installLocation) +
+                          sysclean::i18n::Text(L"\n多版本共享配置默认保留。") +
                           sysclean::i18n::Text(L"\n\n将依次执行：\n"
                           L"1. 全量盘点安全预检（检测路径/重解析点/注册表冲突）\n"
                           L"2. 自动导出卸载注册表 .reg 备份（失败将自动中止）\n"
@@ -558,91 +673,54 @@ bool MainWindow::HandleUninstallerClick(const HitRect& hit) {
                 }
                 if (sysclean::i18n::LocalizedMessageBox(hwnd_, msg.c_str(), sysclean::i18n::Text(L"SysClean — 强力删除确认"),
                                 MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES) {
-                    StartUninstallerAction(static_cast<size_t>(hit.indexA), true);
+                    StartUninstallerAction(static_cast<size_t>(appIndex), true);
                 }
             }
             return true;
+        }
         default:
             return false;
     }
 }
 
 void MainWindow::DrawUninstallerHeader(float w, float centerLeft, float centerRight) {
-    if (uninstScanning_ || uninstBusy_) {
-        DrawTextLine(uninstScanning_ ? sysclean::i18n::Text(L"正在全量盘点多版本软件与残留...") : (sysclean::i18n::Text(L"正在处理: ") + activeUninstApp_.displayName),
-                     D2D1::RectF(centerLeft, 24.0f, centerRight, 48.0f), fmtTitle_, palette_.textPrimary);
-        D2D1_RECT_F track = D2D1::RectF(centerLeft, 68.0f, centerRight, 76.0f);
-        FillRounded(track, 4.0f, palette_.trackBg);
-        FillRounded(D2D1::RectF(track.left, track.top, track.left + (track.right - track.left) * 0.55f, track.bottom), 4.0f, palette_.accent);
-    } else {
-        std::wstring hero = std::to_wstring(uninstReport_.apps.size()) + sysclean::i18n::Text(L" 应用 · ") +
-                            std::to_wstring(uninstReport_.multiVersionAppCount) + sysclean::i18n::Text(L" 组多版本");
-        DrawTextLine(hero, D2D1::RectF(centerLeft, 18.0f, centerRight, 52.0f), fmtHero_, palette_.accent);
-        DrawTextLine(sysclean::i18n::Text(L"覆盖 Win32/MSI、MSIX 商店/运行库、npm CLI 与旧版本残留 · 官方卸载失效可自动转强力删除"),
-                     D2D1::RectF(centerLeft, 55.0f, centerRight, 76.0f), fmtCaption_, palette_.textSecondary);
-    }
-
-    D2D1_RECT_F cta = D2D1::RectF(w - 22.0f - 192.0f, 22.0f, w - 22.0f, 62.0f);
-    int idx = static_cast<int>(hits_.size());
+    (void)centerRight;
+    float pad = DipWidth() < 1000.0f ? 16.0f : 24.0f;
     bool busy = uninstScanning_ || uninstBusy_;
+    const wchar_t* ctaLabel = busy ? sysclean::i18n::Text(L"正在处理...") : sysclean::i18n::Text(L"刷新应用列表");
+    float ctaW = std::clamp(MeasureTextWidth(dwriteFactory_, fmtCenterBtn_, ctaLabel) + 32.0f, 148.0f, 240.0f);
+    D2D1_RECT_F cta = D2D1::RectF(w - pad - ctaW, 20.0f, w - pad, 56.0f);
+    DrawTextLine(sysclean::i18n::Text(L"应用卸载"), D2D1::RectF(centerLeft, 20.0f, cta.left - 16.0f, 56.0f), fmtPage_, palette_.textPrimary);
+    int idx = static_cast<int>(hits_.size());
     if (!busy) hits_.push_back({cta, HitKind::UninstRefresh, -1, -1});
-    DrawButton(cta, busy ? sysclean::i18n::Text(L"正在处理...") : sysclean::i18n::Text(L"刷新应用列表"), true, false, hoveredHit_ == idx, fmtCenterBtn_, busy);
+    DrawButton(cta, ctaLabel, true, false, !busy && hoveredHit_ == idx, fmtCenterBtn_, busy);
 }
 
-void MainWindow::DrawUninstallerSidebar(float h) {
-    D2D1_RECT_F sb = D2D1::RectF(0.0f, kHeaderHeight + 1.0f, kSidebarWidth, h - kStatusBarHeight);
-    brush_->SetColor(palette_.sidebarBg.ToD2D());
-    rt_->FillRectangle(sb, brush_);
-    brush_->SetColor(palette_.divider.ToD2D());
-    rt_->DrawLine(D2D1::Point2F(kSidebarWidth, kHeaderHeight), D2D1::Point2F(kSidebarWidth, h - kStatusBarHeight), brush_, 1.0f);
-
-    size_t cntAll = uninstReport_.apps.size();
-    size_t cntMulti = 0, cntWin32 = 0, cntMsix = 0, cntCliOrph = 0;
-    for (const auto& a : uninstReport_.apps) {
-        if (a.siblingVersionCount >= 2) ++cntMulti;
-        if (a.source == AppSourceKind::Win32Msi) ++cntWin32;
-        else if (a.source == AppSourceKind::MsixAppx) ++cntMsix;
-        else ++cntCliOrph;
-    }
-
-    struct FilterSpec { UninstFilter f; const wchar_t* title; size_t cnt; };
-    const FilterSpec specs[5] = {
-        {UninstFilter::All, sysclean::i18n::Text(L"全部应用与组件"), cntAll},
-        {UninstFilter::MultiVersion, sysclean::i18n::Text(L"多版本并存"), cntMulti},
-        {UninstFilter::Win32Msi, sysclean::i18n::Text(L"桌面软件 (Win32/MSI)"), cntWin32},
-        {UninstFilter::MsixAppx, sysclean::i18n::Text(L"商店与运行库 (MSIX)"), cntMsix},
-        {UninstFilter::CliOrphan, sysclean::i18n::Text(L"CLI 与旧版本残留"), cntCliOrph}
-    };
-
-    float y = kHeaderHeight + 16.0f;
-    for (int i = 0; i < 5; ++i) {
-        D2D1_RECT_F card = D2D1::RectF(12.0f, y, kSidebarWidth - 12.0f, y + 48.0f);
-        bool active = (uninstFilter_ == specs[i].f);
-        int idx = static_cast<int>(hits_.size());
-        hits_.push_back({card, HitKind::UninstFilterSelect, static_cast<int>(specs[i].f), -1});
-        FillRounded(card, 8.0f, active ? palette_.cardActiveBg : (hoveredHit_ == idx ? palette_.cardHoverBg : palette_.cardBg));
-        if (active) FillRounded(D2D1::RectF(card.left + 2, card.top + 10, card.left + 5.5f, card.bottom - 10), 2.0f, palette_.accent);
-        DrawTextLine(specs[i].title, D2D1::RectF(card.left + 16, card.top, card.right - 56, card.bottom),
-                     fmtBodyBold_, (i == 1 && cntMulti > 0) ? palette_.moderate : palette_.textPrimary);
-        DrawTextLine(std::to_wstring(specs[i].cnt), D2D1::RectF(card.right - 56, card.top, card.right - 12, card.bottom),
-                     fmtRightBody_, active ? palette_.accent : palette_.textMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        y += 54.0f;
-    }
-
-    y += 14.0f;
-    DrawTextLine(sysclean::i18n::Text(L"安全策略提示"), D2D1::RectF(16.0f, y, kSidebarWidth - 16.0f, y + 20.0f), fmtBodyBold_, palette_.textSecondary);
-    y += 22.0f;
-    DrawTextLine(sysclean::i18n::Text(L"1. 优先调用官方卸载程序"), D2D1::RectF(16.0f, y, kSidebarWidth - 16.0f, y + 18.0f), fmtCaption_, palette_.textMuted);
-    y += 18.0f;
-    DrawTextLine(sysclean::i18n::Text(L"2. 失效/残留时可转强力删除"), D2D1::RectF(16.0f, y, kSidebarWidth - 16.0f, y + 18.0f), fmtCaption_, palette_.textMuted);
-    y += 18.0f;
-    DrawTextLine(sysclean::i18n::Text(L"3. 多版本共享配置默认保留"), D2D1::RectF(16.0f, y, kSidebarWidth - 16.0f, y + 18.0f), fmtCaption_, palette_.textMuted);
-}
+void MainWindow::DrawUninstallerSidebar(float h) { (void)h; }
 
 void MainWindow::DrawUninstallerInspector(float w, float h) {
-    float left = kSidebarWidth + 1.0f;
+    using sysclean::i18n::Text;
+    float left = 0.0f;
+    float padX = DipWidth() < 1000.0f ? 16.0f : 24.0f;
     float top = kHeaderHeight + 1.0f;
     float bottom = h - kStatusBarHeight;
+
+    const struct { UninstFilter value; const wchar_t* label; } tabs[] = {
+        {UninstFilter::All, L"全部"}, {UninstFilter::MultiVersion, L"多版本"},
+        {UninstFilter::Win32Msi, L"Win32/MSI"}, {UninstFilter::MsixAppx, L"MSIX"},
+        {UninstFilter::CliOrphan, L"CLI 与旧版残留"}};
+    std::vector<const wchar_t*> tabLabels;
+    for (const auto& t : tabs) tabLabels.push_back(Text(t.label));
+    std::vector<float> tabWidths = AllocateTabWidths(dwriteFactory_, fmtBadge_, tabLabels, std::max(260.0f, w - padX * 2.0f));
+    float tabX = padX;
+    for (size_t ti = 0; ti < 5; ++ti) {
+        D2D1_RECT_F rect = D2D1::RectF(tabX, top, tabX + tabWidths[ti], top + 40.0f);
+        int idx = static_cast<int>(hits_.size());
+        hits_.push_back({rect, HitKind::UninstFilterSelect, static_cast<int>(tabs[ti].value), -1});
+        DrawTab(rect, tabLabels[ti], uninstFilter_ == tabs[ti].value, hoveredHit_ == idx);
+        tabX += tabWidths[ti];
+    }
+    top += 40.0f;
 
     D2D1_RECT_F tb = D2D1::RectF(left, top, w, top + kToolbarHeight);
     brush_->SetColor(palette_.windowBg.ToD2D());
@@ -650,17 +728,48 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
     brush_->SetColor(palette_.divider.ToD2D());
     rt_->DrawLine(D2D1::Point2F(left, tb.bottom), D2D1::Point2F(w, tb.bottom), brush_, 1.0f);
 
-    DrawTextLine(sysclean::i18n::Text(L"多版本应用卸载"), D2D1::RectF(left + 18.0f, tb.top, left + 148.0f, tb.bottom), fmtTitle_, palette_.textPrimary);
+    // Measure sort buttons dynamically; collapse into dropdown when narrow
+    const wchar_t* lblMulti = Text(L"多版本优先");
+    const wchar_t* lblSize = Text(L"按大小");
+    const wchar_t* lblName = Text(L"按名称");
+    float wMulti = std::clamp(MeasureTextWidth(dwriteFactory_, fmtBadge_, lblMulti) + 24.0f, 78.0f, 168.0f);
+    float wSize = std::clamp(MeasureTextWidth(dwriteFactory_, fmtBadge_, lblSize) + 24.0f, 68.0f, 124.0f);
+    float wName = std::clamp(MeasureTextWidth(dwriteFactory_, fmtBadge_, lblName) + 24.0f, 68.0f, 124.0f);
+    float totalSortW = wMulti + 6.0f + wSize + 6.0f + wName;
+    float searchLeft = left + padX;
+    bool compactSort = (w - padX * 2.0f - totalSortW - 16.0f) < 230.0f;
 
-    // Search box (shared focus/caret with Cleaner search)
-    float searchLeft = left + 150.0f;
-    float sortAreaW = 248.0f;
-    float searchRight = std::min(searchLeft + 290.0f, w - sortAreaW - 14.0f);
+    float sortLeft = w - padX;
+    if (compactSort) {
+        const wchar_t* curSortLbl = (uninstSort_ == UninstSort::MultiThenSize) ? lblMulti
+                                  : (uninstSort_ == UninstSort::SizeDesc) ? lblSize : lblName;
+        std::wstring dropLbl = std::wstring(Text(L"排序: ")) + curSortLbl + L" ▾";
+        float dropW = std::clamp(MeasureTextWidth(dwriteFactory_, fmtBadge_, dropLbl.c_str()) + 26.0f, 120.0f, 220.0f);
+        D2D1_RECT_F sDrop = D2D1::RectF(w - padX - dropW, tb.top + 10.0f, w - padX, tb.bottom - 10.0f);
+        int iD = static_cast<int>(hits_.size());
+        hits_.push_back({sDrop, HitKind::UninstSortMenu, -1, -1});
+        DrawButton(sDrop, dropLbl.c_str(), false, false, hoveredHit_ == iD, fmtBadge_);
+        sortLeft = sDrop.left;
+    } else {
+        D2D1_RECT_F sName = D2D1::RectF(w - padX - wName, tb.top + 10.0f, w - padX, tb.bottom - 10.0f);
+        D2D1_RECT_F sSize = D2D1::RectF(sName.left - 6.0f - wSize, tb.top + 10.0f, sName.left - 6.0f, tb.bottom - 10.0f);
+        D2D1_RECT_F sMulti = D2D1::RectF(sSize.left - 6.0f - wMulti, tb.top + 10.0f, sSize.left - 6.0f, tb.bottom - 10.0f);
+        int iN = static_cast<int>(hits_.size()); hits_.push_back({sName, HitKind::UninstSortSelect, static_cast<int>(UninstSort::NameAsc), -1});
+        int iS = static_cast<int>(hits_.size()); hits_.push_back({sSize, HitKind::UninstSortSelect, static_cast<int>(UninstSort::SizeDesc), -1});
+        int iM = static_cast<int>(hits_.size()); hits_.push_back({sMulti, HitKind::UninstSortSelect, static_cast<int>(UninstSort::MultiThenSize), -1});
+        DrawButton(sMulti, lblMulti, uninstSort_ == UninstSort::MultiThenSize, false, hoveredHit_ == iM, fmtBadge_);
+        DrawButton(sSize, lblSize, uninstSort_ == UninstSort::SizeDesc, false, hoveredHit_ == iS, fmtBadge_);
+        DrawButton(sName, lblName, uninstSort_ == UninstSort::NameAsc, false, hoveredHit_ == iN, fmtBadge_);
+        sortLeft = sMulti.left;
+    }
+
+    // Search box (left-aligned, 240-360 DIP ideal per Doc 03)
+    float searchRight = std::min(searchLeft + 360.0f, sortLeft - 14.0f);
     if (searchRight - searchLeft >= 110.0f) {
-        D2D1_RECT_F sbox = D2D1::RectF(searchLeft, tb.top + 10.0f, searchRight, tb.bottom - 10.0f);
+        D2D1_RECT_F sbox = D2D1::RectF(searchLeft, tb.top + 9.0f, searchRight, tb.bottom - 9.0f);
         hits_.push_back({sbox, HitKind::SearchBox, -1, -1});
-        FillRounded(sbox, 7.0f, palette_.cardBg);
-        StrokeRounded(sbox, 7.0f, searchFocused_ ? palette_.accent : palette_.borderStrong, searchFocused_ ? 1.5f : 1.0f);
+        FillRounded(sbox, 6.0f, palette_.cardBg);
+        StrokeRounded(sbox, 6.0f, searchFocused_ ? palette_.accent : palette_.borderStrong, searchFocused_ ? 1.5f : 1.0f);
 
         float mx = sbox.left + 14.0f;
         float my = (sbox.top + sbox.bottom) * 0.5f;
@@ -671,7 +780,7 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
         float textRight = uninstSearchQuery_.empty() ? (sbox.right - 10.0f) : (sbox.right - 26.0f);
         D2D1_RECT_F textRect = D2D1::RectF(sbox.left + 26.0f, sbox.top, textRight, sbox.bottom);
         if (uninstSearchQuery_.empty()) {
-            DrawTextLine(sysclean::i18n::Text(L"搜索应用 / 包名 / 版本，如 codex"), textRect, fmtCaption_, palette_.textMuted);
+            DrawTextLine(Text(L"搜索应用 / 包名 / 版本，如 codex"), textRect, fmtCaption_, palette_.textMuted);
         } else {
             DrawTextLine(uninstSearchQuery_, textRect, fmtBody_, palette_.textPrimary);
             D2D1_RECT_F clrBtn = D2D1::RectF(sbox.right - 24.0f, sbox.top + 3.0f, sbox.right - 3.0f, sbox.bottom - 3.0f);
@@ -697,27 +806,15 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
         }
     }
 
-    // Sort buttons
-    D2D1_RECT_F sName = D2D1::RectF(w - 72.0f, tb.top + 12.0f, w - 18.0f, tb.bottom - 12.0f);
-    D2D1_RECT_F sSize = D2D1::RectF(sName.left - 80.0f, tb.top + 12.0f, sName.left - 6.0f, tb.bottom - 12.0f);
-    D2D1_RECT_F sMulti = D2D1::RectF(sSize.left - 86.0f, tb.top + 12.0f, sSize.left - 6.0f, tb.bottom - 12.0f);
-    int iN = static_cast<int>(hits_.size()); hits_.push_back({sName, HitKind::UninstSortSelect, static_cast<int>(UninstSort::NameAsc), -1});
-    int iS = static_cast<int>(hits_.size()); hits_.push_back({sSize, HitKind::UninstSortSelect, static_cast<int>(UninstSort::SizeDesc), -1});
-    int iM = static_cast<int>(hits_.size()); hits_.push_back({sMulti, HitKind::UninstSortSelect, static_cast<int>(UninstSort::MultiThenSize), -1});
-    DrawButton(sMulti, sysclean::i18n::Text(L"多版本优先"), uninstSort_ == UninstSort::MultiThenSize, false, hoveredHit_ == iM, fmtBadge_);
-    DrawButton(sSize, sysclean::i18n::Text(L"按大小"), uninstSort_ == UninstSort::SizeDesc, false, hoveredHit_ == iS, fmtBadge_);
-    DrawButton(sName, sysclean::i18n::Text(L"按名称"), uninstSort_ == UninstSort::NameAsc, false, hoveredHit_ == iN, fmtBadge_);
-
-    // Build visual groups (all versions of a matching family are always shown together)
+    // Build visual groups (all versions of a matching family are always shown together), cached until inputs change.
     std::wstring qLower = ToLowerTrim(uninstSearchQuery_);
-    struct VisualGroup {
-        std::wstring key;
-        std::wstring title;
-        std::vector<size_t> idx;
-        uint64_t total = 0;
-    };
-    std::vector<VisualGroup> groups;
-    {
+    if (!uninstGroupsValid_ ||
+        uninstGroupsVersion_ != uninstReportVersion_ ||
+        uninstGroupsAppCount_ != uninstReport_.apps.size() ||
+        uninstGroupsFilter_ != uninstFilter_ ||
+        uninstGroupsSort_ != uninstSort_ ||
+        uninstGroupsQueryLower_ != qLower) {
+        uninstGroupsCache_.clear();
         std::unordered_map<std::wstring, size_t> keyToGroup;
         std::unordered_map<std::wstring, bool> famMatch;
         for (const auto& a : uninstReport_.apps) {
@@ -728,17 +825,17 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
             if (!famMatch.count(a.familyKey)) continue;
             auto it = keyToGroup.find(a.familyKey);
             if (it == keyToGroup.end()) {
-                keyToGroup[a.familyKey] = groups.size();
-                VisualGroup g;
+                keyToGroup[a.familyKey] = uninstGroupsCache_.size();
+                UninstVisualGroup g;
                 g.key = a.familyKey;
                 g.title = a.groupDisplayName.empty() ? a.displayName : a.groupDisplayName;
-                groups.push_back(std::move(g));
+                uninstGroupsCache_.push_back(std::move(g));
                 it = keyToGroup.find(a.familyKey);
             }
-            groups[it->second].idx.push_back(i);
-            groups[it->second].total += a.estimatedBytes;
+            uninstGroupsCache_[it->second].idx.push_back(i);
+            uninstGroupsCache_[it->second].total += a.estimatedBytes;
         }
-        for (auto& g : groups) {
+        for (auto& g : uninstGroupsCache_) {
             std::stable_sort(g.idx.begin(), g.idx.end(), [&](size_t x, size_t y) {
                 const auto& ax = uninstReport_.apps[x];
                 const auto& ay = uninstReport_.apps[y];
@@ -747,7 +844,7 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
                 return (ax.source == AppSourceKind::OrphanVersion) < (ay.source == AppSourceKind::OrphanVersion);
             });
         }
-        std::sort(groups.begin(), groups.end(), [&](const VisualGroup& a, const VisualGroup& b) {
+        std::sort(uninstGroupsCache_.begin(), uninstGroupsCache_.end(), [&](const UninstVisualGroup& a, const UninstVisualGroup& b) {
             if (uninstSort_ == UninstSort::NameAsc) return ToLower(a.title) < ToLower(b.title);
             if (uninstSort_ == UninstSort::MultiThenSize) {
                 bool am = a.idx.size() >= 2, bm = b.idx.size() >= 2;
@@ -755,28 +852,42 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
             }
             return a.total > b.total;
         });
+        uninstGroupsValid_ = true;
+        uninstGroupsVersion_ = uninstReportVersion_;
+        uninstGroupsAppCount_ = uninstReport_.apps.size();
+        uninstGroupsFilter_ = uninstFilter_;
+        uninstGroupsSort_ = uninstSort_;
+        uninstGroupsQueryLower_ = qLower;
     }
+    const auto& groups = uninstGroupsCache_;
     renderedGroupKeys_.clear();
 
     D2D1_RECT_F view = D2D1::RectF(left, tb.bottom, w, bottom);
     rt_->PushAxisAlignedClip(view, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-    float padX = 20.0f;
-    float cardW = (w - left) - padX * 2.0f - 8.0f;
+    float cardW = (w - left) - padX * 2.0f - 10.0f;
     float startY = view.top + 14.0f;
     float y = startY - uninstScroll_;
     bool busy = uninstScanning_ || uninstBusy_;
 
+    const wchar_t* offLbl = Text(L"标准卸载");
+    const wchar_t* moreLbl = Text(L"更多");
+    float offBtnW = std::clamp(MeasureTextWidth(dwriteFactory_, fmtBadge_, offLbl) + 24.0f, 80.0f, 160.0f);
+    float moreBtnW = std::clamp(MeasureTextWidth(dwriteFactory_, fmtBadge_, moreLbl) + 22.0f, 58.0f, 92.0f);
+    float sizeColW = 86.0f;
+    float actionsTotalW = offBtnW + 8.0f + moreBtnW + 12.0f;
+
     auto drawActionButtons = [&](const D2D1_RECT_F& row, size_t idx, const InstalledAppInfo& app) {
-        D2D1_RECT_F bOff = D2D1::RectF(row.right - 166, row.top + (row.bottom - row.top) * 0.5f - 15, row.right - 92, row.top + (row.bottom - row.top) * 0.5f + 15);
-        D2D1_RECT_F bFrc = D2D1::RectF(row.right - 84, bOff.top, row.right - 12, bOff.bottom);
+        float cy = (row.top + row.bottom) * 0.5f;
+        D2D1_RECT_F bFrc = D2D1::RectF(row.right - 12.0f - moreBtnW, cy - 15.0f, row.right - 12.0f, cy + 15.0f);
+        D2D1_RECT_F bOff = D2D1::RectF(bFrc.left - 8.0f - offBtnW, cy - 15.0f, bFrc.left - 8.0f, cy + 15.0f);
         bool offDisabled = busy || (app.source == AppSourceKind::OrphanVersion && app.uninstallCommand.empty());
         int iOff = -1;
         if (!offDisabled) iOff = PushClippedHit(bOff, view, HitKind::UninstOfficialRun, static_cast<int>(idx), -1);
         int iFrc = -1;
         if (!busy) iFrc = PushClippedHit(bFrc, view, HitKind::UninstForceDelete, static_cast<int>(idx), -1);
-        DrawButton(bOff, sysclean::i18n::Text(L"标准卸载"), false, false, iOff >= 0 && hoveredHit_ == iOff, fmtBadge_, offDisabled);
-        DrawButton(bFrc, sysclean::i18n::Text(L"强力删除"), false, true, iFrc >= 0 && hoveredHit_ == iFrc, fmtBadge_, busy);
+        DrawButton(bOff, offLbl, false, false, iOff >= 0 && hoveredHit_ == iOff, fmtBadge_, offDisabled);
+        DrawButton(bFrc, moreLbl, false, false, iFrc >= 0 && hoveredHit_ == iFrc, fmtBadge_, busy);
     };
 
     for (const auto& g : groups) {
@@ -790,17 +901,25 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
                 bool showVer = !app.displayVersion.empty() &&
                                ToLower(app.displayName).find(ToLower(app.displayVersion)) == std::wstring::npos;
                 std::wstring title = app.displayName + (showVer ? (L"  v" + app.displayVersion) : L"");
-                DrawTextLine(title, D2D1::RectF(row.left + 14, row.top + 6, row.right - 340, row.top + 28), fmtBodyBold_, palette_.textPrimary);
-                float px = row.right - 252.0f;
-                DrawPillBadge(px, row.top + 17.0f, SourceBadgeText(app.source, app.isMsi), palette_.accent, palette_.accentSoft, false);
-                if (app.uninstallerMissing) DrawPillBadge(px, row.top + 17.0f, sysclean::i18n::Text(L"卸载器失效"), palette_.deep, palette_.deepSoft, false);
-                std::wstring sub = (app.publisher.empty() ? sysclean::i18n::Text(L"未知厂商") : app.publisher) + L" · " +
-                                   (app.installLocation.empty() ? app.packageId : app.installLocation);
-                DrawTextLine(sub, D2D1::RectF(row.left + 14, row.top + 31, row.right - 252, row.top + 51), fmtMono_, palette_.textMuted);
+
+                float rightLimit = row.right - actionsTotalW;
                 if (app.estimatedBytes > 0) {
-                    DrawTextLine(FormatBytes(app.estimatedBytes), D2D1::RectF(row.right - 256, row.top + 30, row.right - 172, row.top + 52),
-                                 fmtCaption_, palette_.textSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    DrawTextLine(FormatBytes(app.estimatedBytes),
+                                 D2D1::RectF(rightLimit - sizeColW, row.top, rightLimit - 10.0f, row.bottom),
+                                 fmtRightBody_, palette_.textSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    rightLimit -= sizeColW + 6.0f;
                 }
+
+                float px = rightLimit;
+                DrawPillBadge(px, row.top + 18.0f, SourceBadgeText(app.source, app.isMsi), palette_.accent, palette_.accentSoft, false);
+                if (app.uninstallerMissing) DrawPillBadge(px, row.top + 18.0f, Text(L"卸载器失效"), palette_.deep, palette_.deepSoft, false);
+
+                float titleRight = std::max(row.left + 80.0f, px - 6.0f);
+                DrawTextLine(title, D2D1::RectF(row.left + 14.0f, row.top + 7.0f, titleRight, row.top + 28.0f), fmtBodyBold_, palette_.textPrimary);
+
+                std::wstring sub = (app.publisher.empty() ? Text(L"未知厂商") : app.publisher) + L" · " +
+                                   (app.installLocation.empty() ? app.packageId : app.installLocation);
+                DrawTextLine(sub, D2D1::RectF(row.left + 14.0f, row.top + 31.0f, rightLimit - 6.0f, row.top + 51.0f), fmtMono_, palette_.textMuted);
                 drawActionButtons(row, idx, app);
             }
             y += 66.0f;
@@ -809,13 +928,12 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
 
         // Multi-version group card
         bool collapsed = std::find(uninstCollapsedFamilies_.begin(), uninstCollapsedFamilies_.end(), g.key) != uninstCollapsedFamilies_.end();
-        const float kHdrH = 54.0f, kSubH = 52.0f;
+        const float kHdrH = 56.0f, kSubH = 56.0f;
         float cardH = kHdrH + (collapsed ? 0.0f : (g.idx.size() * kSubH + 8.0f));
         D2D1_RECT_F card = D2D1::RectF(left + padX, y, left + padX + cardW, y + cardH);
         if (card.bottom >= view.top - 16.0f && card.top <= view.bottom + 16.0f) {
-            FillRounded(card, 10.0f, palette_.cardBg);
-            StrokeRounded(card, 10.0f, palette_.moderate, 1.2f);
-            FillRounded(D2D1::RectF(card.left + 1.0f, card.top + 10.0f, card.left + 5.0f, card.bottom - 10.0f), 2.0f, palette_.moderate);
+            FillRounded(card, 8.0f, palette_.cardBg);
+            StrokeRounded(card, 8.0f, palette_.border, 1.0f);
 
             std::vector<InstalledAppInfo> members;
             members.reserve(g.idx.size());
@@ -833,65 +951,78 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
             int groupSlot = static_cast<int>(renderedGroupKeys_.size());
             renderedGroupKeys_.push_back(g.key);
             int iHdr = PushClippedHit(hdr, view, HitKind::UninstToggleGroup, groupSlot, -1);
-            if (iHdr >= 0 && hoveredHit_ == iHdr) FillRounded(hdr, 10.0f, palette_.cardHoverBg);
+            if (iHdr >= 0 && hoveredHit_ == iHdr) FillRounded(hdr, 8.0f, palette_.cardHoverBg);
 
-            DrawTextLine(collapsed ? L"▸" : L"▾", D2D1::RectF(card.left + 12, hdr.top, card.left + 30, hdr.bottom),
-                         fmtCenterBtn_, palette_.moderate, DWRITE_TEXT_ALIGNMENT_CENTER);
-            DrawTextLine(g.title, D2D1::RectF(card.left + 36, hdr.top + 6, hdr.right - 300, hdr.top + 29), fmtBodyBold_, palette_.textPrimary);
-            std::wstring newestLabel = plan.hasKnownNewest ? (L"v" + plan.newestVersion) : sysclean::i18n::Text(L"版本未知");
-            std::wstring subt = sysclean::i18n::Text(L"本机并存 ") + std::to_wstring(g.idx.size()) + sysclean::i18n::Text(L" 个版本 · 最新 ") + newestLabel +
-                                sysclean::i18n::Text(L" · 共占用 ") + FormatBytes(g.total);
-            DrawTextLine(subt, D2D1::RectF(card.left + 36, hdr.top + 29, hdr.right - 300, hdr.top + 49), fmtCaption_, palette_.textSecondary);
-
-            float hpx = hdr.right - 16.0f;
+            float hpx = hdr.right - 14.0f;
             if (allCleanableOrphan && !busy) {
-                D2D1_RECT_F bb = D2D1::RectF(hdr.right - 150, hdr.top + 12, hdr.right - 14, hdr.bottom - 12);
+                std::wstring lbl = plan.cleanableIndices.size()==1 ? Text(L"清理 1 个旧版") :
+                    std::wstring(Text(L"清理 ")) + std::to_wstring(plan.cleanableIndices.size()) + Text(L" 个旧版");
+                float bbW = std::clamp(MeasureTextWidth(dwriteFactory_, fmtBadge_, lbl.c_str()) + 26.0f, 108.0f, 196.0f);
+                D2D1_RECT_F bb = D2D1::RectF(hdr.right - 14.0f - bbW, hdr.top + 13.0f, hdr.right - 14.0f, hdr.bottom - 13.0f);
                 int iB = PushClippedHit(bb, view, HitKind::UninstBatchCleanOld, groupSlot, -1);
-                std::wstring lbl = sysclean::i18n::Text(L"清理 ") + std::to_wstring(plan.cleanableIndices.size()) + sysclean::i18n::Text(L" 个旧版");
                 DrawButton(bb, lbl.c_str(), true, true, iB >= 0 && hoveredHit_ == iB, fmtBadge_);
                 hpx = bb.left - 10.0f;
             }
-            std::wstring pill = sysclean::i18n::Text(L"并存 ") + std::to_wstring(g.idx.size()) + sysclean::i18n::Text(L" 个版本");
-            DrawPillBadge(hpx, hdr.top + 27.0f, pill.c_str(), palette_.moderate, palette_.moderateSoft, false);
+            std::wstring pill = std::wstring(Text(L"并存 ")) + std::to_wstring(g.idx.size()) + Text(L" 个版本");
+            DrawPillBadge(hpx, hdr.top + kHdrH * 0.5f, pill.c_str(), palette_.moderate, palette_.moderateSoft, false);
+            float hdrTextRight = std::max(card.left + 110.0f, hpx - 6.0f);
+
+            DrawTextLine(collapsed ? L"▸" : L"▾", D2D1::RectF(card.left + 12.0f, hdr.top, card.left + 30.0f, hdr.bottom),
+                         fmtCenterBtn_, palette_.textSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+            DrawTextLine(g.title, D2D1::RectF(card.left + 36.0f, hdr.top + 7.0f, hdrTextRight, hdr.top + 29.0f), fmtBodyBold_, palette_.textPrimary);
+            std::wstring newestLabel = plan.hasKnownNewest ? (L"v" + plan.newestVersion) : Text(L"版本未知");
+            std::wstring subt = std::wstring(Text(L"本机并存 ")) + std::to_wstring(g.idx.size()) + Text(L" 个版本 · 最新 ") + newestLabel +
+                                Text(L" · 共占用 ") + FormatBytes(g.total);
+            DrawTextLine(subt, D2D1::RectF(card.left + 36.0f, hdr.top + 30.0f, hdrTextRight, hdr.top + 50.0f), fmtCaption_, palette_.textSecondary);
 
             if (!collapsed) {
                 brush_->SetColor(palette_.divider.ToD2D());
-                rt_->DrawLine(D2D1::Point2F(card.left + 14, hdr.bottom), D2D1::Point2F(card.right - 14, hdr.bottom), brush_, 1.0f);
+                rt_->DrawLine(D2D1::Point2F(card.left + 14.0f, hdr.bottom), D2D1::Point2F(card.right - 14.0f, hdr.bottom), brush_, 1.0f);
+                if (card.bottom - 8.0f > hdr.bottom + 6.0f) {
+                    rt_->DrawLine(D2D1::Point2F(card.left + 21.0f, hdr.bottom + 6.0f),
+                                  D2D1::Point2F(card.left + 21.0f, card.bottom - 8.0f), brush_, 1.5f);
+                }
                 float sy = hdr.bottom + 4.0f;
                 for (size_t k = 0; k < g.idx.size(); ++k) {
                     size_t idx = g.idx[k];
                     const auto& app = uninstReport_.apps[idx];
-                    D2D1_RECT_F row = D2D1::RectF(card.left + 16, sy, card.right - 8, sy + kSubH - 4.0f);
-                    FillRounded(row, 7.0f, palette_.itemRowBg);
+                    D2D1_RECT_F row = D2D1::RectF(card.left + 32.0f, sy, card.right - 10.0f, sy + kSubH - 4.0f);
+                    FillRounded(row, 6.0f, palette_.itemRowBg);
+
+                    float rightLimit = row.right - actionsTotalW;
+                    if (app.estimatedBytes > 0) {
+                        DrawTextLine(FormatBytes(app.estimatedBytes),
+                                     D2D1::RectF(rightLimit - sizeColW, row.top, rightLimit - 10.0f, row.bottom),
+                                     fmtRightBody_, palette_.textSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                        rightLimit -= sizeColW + 6.0f;
+                    }
+
+                    float px = rightLimit;
+                    VersionRole role = (k < plan.roles.size()) ? plan.roles[k] : VersionRole::Unknown;
+                    if (role == VersionRole::Newest) {
+                        DrawPillBadge(px, row.top + 15.0f, Text(L"最新当前版"), palette_.safe, palette_.safeSoft, false);
+                    } else if (role == VersionRole::TiedNewest) {
+                        DrawPillBadge(px, row.top + 15.0f, Text(L"同版并存·保护"), palette_.safe, palette_.safeSoft, false);
+                    } else if (role == VersionRole::Unknown) {
+                        DrawPillBadge(px, row.top + 15.0f, Text(L"版本未知·保护"), palette_.moderate, palette_.moderateSoft, false);
+                    } else {
+                        DrawPillBadge(px, row.top + 15.0f, Text(L"历史旧版本"), palette_.moderate, palette_.moderateSoft, false);
+                    }
+                    if (app.source != AppSourceKind::OrphanVersion)
+                        DrawPillBadge(px, row.top + 15.0f, SourceBadgeText(app.source, app.isMsi), palette_.accent, palette_.accentSoft, false);
+                    if (app.uninstallerMissing) DrawPillBadge(px, row.top + 15.0f, Text(L"卸载器失效"), palette_.deep, palette_.deepSoft, false);
 
                     std::wstring vt = L"v" + (app.displayVersion.empty() ? std::wstring(L"?") : app.displayVersion);
                     if (app.displayName != g.title && app.source != AppSourceKind::OrphanVersion &&
                         ToLower(app.displayName).find(ToLower(g.title)) == std::wstring::npos) {
                         vt += L"  (" + app.displayName + L")";
                     }
-                    DrawTextLine(vt, D2D1::RectF(row.left + 12, row.top + 4, std::max(row.left + 150.0f, row.right - 560.0f), row.top + 24),
+                    float vtRight = std::max(row.left + 80.0f, px - 6.0f);
+                    DrawTextLine(vt, D2D1::RectF(row.left + 12.0f, row.top + 5.0f, vtRight, row.top + 26.0f),
                                  fmtBodyBold_, palette_.textPrimary);
 
-                    float px = row.right - 264.0f;
-                    VersionRole role = (k < plan.roles.size()) ? plan.roles[k] : VersionRole::Unknown;
-                    if (role == VersionRole::Newest) {
-                        DrawPillBadge(px, row.top + 14.0f, sysclean::i18n::Text(L"最新当前版"), palette_.safe, palette_.safeSoft, false);
-                    } else if (role == VersionRole::TiedNewest) {
-                        DrawPillBadge(px, row.top + 14.0f, sysclean::i18n::Text(L"同版并存·保护"), palette_.safe, palette_.safeSoft, false);
-                    } else if (role == VersionRole::Unknown) {
-                        DrawPillBadge(px, row.top + 14.0f, sysclean::i18n::Text(L"版本未知·保护"), palette_.moderate, palette_.moderateSoft, false);
-                    } else {
-                        DrawPillBadge(px, row.top + 14.0f, sysclean::i18n::Text(L"历史旧版本"), palette_.moderate, palette_.moderateSoft, false);
-                    }
-                    DrawPillBadge(px, row.top + 14.0f, SourceBadgeText(app.source, app.isMsi), palette_.accent, palette_.accentSoft, false);
-                    if (app.uninstallerMissing) DrawPillBadge(px, row.top + 14.0f, sysclean::i18n::Text(L"卸载器失效"), palette_.deep, palette_.deepSoft, false);
-
                     DrawTextLine(app.installLocation.empty() ? app.packageId : app.installLocation,
-                                 D2D1::RectF(row.left + 12, row.top + 25, row.right - 264, row.bottom - 2), fmtMono_, palette_.textMuted);
-                    if (app.estimatedBytes > 0) {
-                        DrawTextLine(FormatBytes(app.estimatedBytes), D2D1::RectF(row.right - 262, row.top + 20, row.right - 172, row.bottom),
-                                     fmtCaption_, palette_.textSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING);
-                    }
+                                 D2D1::RectF(row.left + 12.0f, row.top + 27.0f, rightLimit - 6.0f, row.bottom - 3.0f), fmtMono_, palette_.textMuted);
                     drawActionButtons(row, idx, app);
                     sy += kSubH;
                 }
@@ -900,10 +1031,23 @@ void MainWindow::DrawUninstallerInspector(float w, float h) {
         y += cardH + 12.0f;
     }
 
-    if (groups.empty() && !uninstScanning_) {
-        std::wstring empty = !qLower.empty() ? (sysclean::i18n::Text(L"未找到匹配 \"") + uninstSearchQuery_ + sysclean::i18n::Text(L"\" 的应用或版本")) : sysclean::i18n::Text(L"当前筛选条件下暂无条目");
-        DrawTextLine(empty, D2D1::RectF(view.left + 20, view.top + 110, view.right - 20, view.top + 146),
+    if (uninstScanning_ && groups.empty()) {
+        DrawTextLine(Text(L"正在扫描..."), D2D1::RectF(view.left + padX, view.top + 110.0f, view.right - padX, view.top + 146.0f),
+                     fmtTitle_, palette_.textSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+        y += 160.0f;
+    } else if (groups.empty()) {
+        std::wstring empty = !qLower.empty() ? (Text(L"未找到匹配 \"") + uninstSearchQuery_ + Text(L"\" 的应用或版本")) : Text(L"当前筛选条件下暂无条目");
+        DrawTextLine(empty, D2D1::RectF(view.left + padX, view.top + 100.0f, view.right - padX, view.top + 136.0f),
                      fmtTitle_, palette_.textMuted, DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (!qLower.empty() || uninstFilter_ != UninstFilter::All) {
+            const wchar_t* clrLbl = !qLower.empty() ? Text(L"清空筛选") : Text(L"显示全部");
+            float bw = std::clamp(MeasureTextWidth(dwriteFactory_, fmtBadge_, clrLbl) + 28.0f, 96.0f, 160.0f);
+            float cx = (view.left + view.right) * 0.5f;
+            D2D1_RECT_F clrBtn = D2D1::RectF(cx - bw * 0.5f, view.top + 144.0f, cx + bw * 0.5f, view.top + 176.0f);
+            int ci = PushClippedHit(clrBtn, view, !qLower.empty() ? HitKind::SearchClearButton : HitKind::UninstFilterSelect, 0, -1);
+            DrawButton(clrBtn, clrLbl, false, false, ci >= 0 && hoveredHit_ == ci, fmtBadge_);
+        }
+        y += 186.0f;
     }
 
     uninstContentH_ = (y + uninstScroll_) - startY;

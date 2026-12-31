@@ -29,6 +29,7 @@ LANGID DialogLanguage() noexcept;
 // Never pass user-entered names, filesystem paths, commands, registry keys or
 // IDs to these functions. Concatenate literals with opaque data afterwards.
 const wchar_t* Text(const wchar_t* source) noexcept;
+std::wstring Retranslate(std::wstring_view existing);
 std::wstring Display(std::wstring_view source);
 std::wstring Diagnostic(std::wstring_view source);
 int LocalizedMessageBox(HWND parent, LPCWSTR message, LPCWSTR caption, UINT flags);

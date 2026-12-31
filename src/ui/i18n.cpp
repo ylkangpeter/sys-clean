@@ -12,6 +12,22 @@ namespace {
 struct Entry { const wchar_t* source; const wchar_t* english; };
 constexpr Entry entries[] = {
 #include "ui/i18n/strings.inc"
+#if __has_include("ui/i18n/history_migration.inc")
+#include "ui/i18n/history_migration.inc"
+#endif
+#if __has_include("ui/i18n/tools.inc")
+#include "ui/i18n/tools.inc"
+#endif
+#if __has_include("ui/i18n/tabs.inc")
+#include "ui/i18n/tabs.inc"
+#endif
+#if __has_include("ui/i18n/space.inc")
+#include "ui/i18n/space.inc"
+#endif
+#if __has_include("ui/i18n/shell.inc")
+#include "ui/i18n/shell.inc"
+#endif
+
 
 };
 using Map = std::map<std::wstring_view,const wchar_t*,std::less<>>;
@@ -85,6 +101,21 @@ const wchar_t* Text(const wchar_t* source) noexcept {
     if(!IsEnglish())return source;
     try {if(const auto* value=Lookup(source))return value;}catch(...){}
     return source;
+}
+std::wstring Retranslate(std::wstring_view existing) {
+    if (!existing.empty()) {
+        static const Map reverse = [] {
+            Map m;
+            for (const auto& e : entries) {
+                m.emplace(e.source, e.source);
+                m.emplace(e.english, e.source);
+            }
+            return m;
+        }();
+        auto it = reverse.find(existing);
+        if (it != reverse.end()) return Text(it->second);
+    }
+    return std::wstring(existing);
 }
 std::wstring Display(std::wstring_view source) {
     if(IsEnglish())if(const auto* value=Lookup(source))return value;

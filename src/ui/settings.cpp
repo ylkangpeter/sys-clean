@@ -63,6 +63,7 @@ enum CtrlId : int {
     kBtnBrowseDir,
     kLblProtectTip,
     kBtnProtectSave,
+    kBtnProtectCancel,
     kLblProtectMsg,
 
     // Rules view
@@ -96,6 +97,10 @@ enum CtrlId : int {
     kBtnPrevClear,
     kBtnPrevExec,
     kListPreview,
+    kBtnRuleBack,
+    kLblRuleSteps,
+    kBtnRuleConditions,
+    kLblRuleConditionsSummary,
 
     // Footer
     kLblStatus = 1301,
@@ -592,120 +597,76 @@ std::wstring FormatPreviewSummaryText(const PreviewSummary& s, bool hasPreview) 
 class SettingsWindow final : public ToolWindow {
 public:
     explicit SettingsWindow(bool smoke) : smoke_(smoke) {}
-
-    ~SettingsWindow() override {
-        if (darkBgBrush_) DeleteObject(darkBgBrush_);
-        if (darkEditBrush_) DeleteObject(darkEditBrush_);
+    SIZE designSize() const override {return {1000,648};}
+    bool consumePolicyChanged() override {
+        bool changed = policyModified_;
+        policyModified_ = false;
+        return changed;
+    }
+    void onLayout() override {
+        if (ctl(kListProtect)) ResizeLists();
+    }
+    bool canLeave() override {
+        if(!protectDirty_ && !ruleDirty_) return true;
+        if(!confirm(sysclean::i18n::Text(L"有未保存的编辑。放弃更改并离开？"))) return false;
+        if(protectDirty_) { ResetProtectEditor(); protectEditorVisible_=false; UpdateProtectKindControls(); }
+        if(ruleDirty_ && rulesViewCreated_) { ResetRuleEditor(); ruleEditorVisible_=false; UpdateRuleVisibility(); }
+        protectDirty_=ruleDirty_=false;
+        return true;
     }
 
     void init() override {
-        if (dark) {
-            darkBgBrush_ = CreateSolidBrush(RGB(24, 29, 38));
-            darkEditBrush_ = CreateSolidBrush(RGB(34, 41, 52));
-        }
-
         // Top mode switch bar
-        button(kBtnTabProtect, sysclean::i18n::Text(L"白名单（保护项）"), 16, 12, 168, 30);
-        button(kBtnTabRules, sysclean::i18n::Text(L"自定义清理规则"), 192, 12, 168, 30);
-        label(kLblModeHint, L"", 376, 17, 580, 22);
+        button(kBtnTabProtect, sysclean::i18n::Text(L"白名单（保护项）"), 16, 12, 190, 32);
+        button(kBtnTabRules, sysclean::i18n::Text(L"自定义清理规则"), 214, 12, 190, 32);
+        label(kLblModeHint, L"", 418, 19, 566, 22);
 
         // --- View 1: 白名单 ---
-        label(kLblSearch, sysclean::i18n::Text(L"搜索："), 16, 58, 48, 22);
-        edit(kEdtSearch, L"", 66, 54, 280, 26);
-        label(kLblProtectCount, sysclean::i18n::Text(L"共 0 项"), 360, 58, 300, 22);
-        button(kBtnProtectNew, sysclean::i18n::Text(L"新建"), 676, 52, 84, 28);
-        button(kBtnProtectToggle, sysclean::i18n::Text(L"启用/停用"), 768, 52, 96, 28);
-        button(kBtnProtectDelete, sysclean::i18n::Text(L"删除"), 872, 52, 84, 28);
+        label(kLblSearch, sysclean::i18n::Text(L"搜索："), 16, 61, 58, 22);
+        edit(kEdtSearch, L"", 76, 56, 280, 32);
+        SendMessageW(ctl(kEdtSearch), EM_SETCUEBANNER, TRUE,
+                     reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"搜索路径、类型、发行版或状态")));
+        label(kLblProtectCount, sysclean::i18n::Text(L"共 0 项"), 368, 61, 300, 22);
+        button(kBtnProtectNew, sysclean::i18n::Text(L"新建"), 688, 56, 84, 32);
+        button(kBtnProtectToggle, sysclean::i18n::Text(L"启用/停用"), 780, 56, 112, 32);
+        button(kBtnProtectDelete, sysclean::i18n::Text(L"删除"), 900, 56, 84, 32);
 
-        list(kListProtect, 16, 90, 940, 310, {
-            {sysclean::i18n::Text(L"状态"), 80},
+        list(kListProtect, 16, 98, 552, 484, {
+            {sysclean::i18n::Text(L"状态"), 88},
             {sysclean::i18n::Text(L"类型"), 90},
-            {sysclean::i18n::Text(L"路径 / 扩展名"), 540},
-            {sysclean::i18n::Text(L"WSL 发行版"), 200}
-        }, false);
+            {sysclean::i18n::Text(L"路径 / 扩展名"), 260},
+            {sysclean::i18n::Text(L"WSL 发行版"), 140}
+        }, false, true, 2);
 
-        label(kLblProtectEditorTitle, sysclean::i18n::Text(L"新增保护项"), 16, 414, 420, 22);
-        label(kLblKind, sysclean::i18n::Text(L"保护类型："), 16, 448, 76, 22);
-        HWND cmb = add(kCmbKind, L"COMBOBOX", L"", 96, 444, 140, 120, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
+        // Initially hidden right-side Whitelist editor controls
+        label(kLblProtectEditorTitle, sysclean::i18n::Text(L"新增保护项"), 584, 98, 400, 24, false);
+        label(kLblKind, sysclean::i18n::Text(L"保护类型："), 584, 130, 400, 20, false);
+        HWND cmb = add(kCmbKind, L"COMBOBOX", L"", 584, 152, 400, 160, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, false);
         SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"文件")));
         SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"目录")));
         SendMessageW(cmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"扩展名")));
         SendMessageW(cmb, CB_SETCURSEL, 0, 0);
 
-        label(kLblDistro, sysclean::i18n::Text(L"WSL 发行版（可选）："), 258, 448, 128, 22);
-        edit(kEdtDistro, L"", 388, 444, 200, 26);
-        add(kChkProtectEnabled, L"BUTTON", sysclean::i18n::Text(L"启用此保护"), 612, 446, 130, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
+        label(kLblPath, sysclean::i18n::Text(L"文件路径："), 584, 194, 400, 20, false);
+        edit(kEdtPath, L"", 584, 216, 280, 34, false);
+        button(kBtnBrowseFile, sysclean::i18n::Text(L"浏览文件"), 872, 216, 112, 34, false);
+        button(kBtnBrowseDir, sysclean::i18n::Text(L"浏览目录"), 872, 216, 112, 34, false);
+
+        label(kLblDistro, sysclean::i18n::Text(L"WSL 发行版（可选）："), 584, 266, 400, 20, false);
+        edit(kEdtDistro, L"", 584, 288, 400, 34, false);
+        SendMessageW(ctl(kEdtDistro), EM_SETCUEBANNER, TRUE,
+                     reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"示例：Ubuntu（可选）")));
+        add(kChkProtectEnabled, L"BUTTON", sysclean::i18n::Text(L"启用此保护"), 584, 336, 240, 24, WS_TABSTOP | BS_AUTOCHECKBOX, false);
         SendMessageW(ctl(kChkProtectEnabled), BM_SETCHECK, BST_CHECKED, 0);
 
-        label(kLblPath, sysclean::i18n::Text(L"路径/后缀："), 16, 488, 76, 22);
-        edit(kEdtPath, L"", 96, 484, 656, 26);
-        button(kBtnBrowseFile, sysclean::i18n::Text(L"浏览文件"), 762, 482, 92, 30);
-        button(kBtnBrowseDir, sysclean::i18n::Text(L"浏览目录"), 862, 482, 94, 30);
-
-        label(kLblProtectTip, sysclean::i18n::Text(L"提示：文件/目录需为绝对路径（WSL 项可填 / 开头路径）；扩展名示例：.log 或 log。"), 96, 524, 650, 22);
-        button(kBtnProtectSave, sysclean::i18n::Text(L"保存保护项"), 762, 520, 194, 32);
-        label(kLblProtectMsg, L"", 16, 558, 940, 24);
-
-        // --- View 2: 自定义规则 ---
-        label(kLblRuleCount, sysclean::i18n::Text(L"共 0 条规则（不会自动运行）"), 16, 57, 460, 22);
-        button(kBtnRuleNew, sysclean::i18n::Text(L"新建"), 512, 52, 80, 28);
-        button(kBtnRuleDup, sysclean::i18n::Text(L"复制"), 600, 52, 80, 28);
-        button(kBtnRuleToggle, sysclean::i18n::Text(L"启用/停用"), 688, 52, 96, 28);
-        button(kBtnRuleDelete, sysclean::i18n::Text(L"删除"), 792, 52, 76, 28);
-        button(kBtnRuleReload, sysclean::i18n::Text(L"重载"), 876, 52, 80, 28);
-
-        list(kListRules, 16, 88, 940, 132, {
-            {sysclean::i18n::Text(L"状态"), 68},
-            {sysclean::i18n::Text(L"规则名称"), 175},
-            {sysclean::i18n::Text(L"根目录"), 320},
-            {sysclean::i18n::Text(L"包含"), 115},
-            {sysclean::i18n::Text(L"排除"), 95},
-            {sysclean::i18n::Text(L"条件"), 145}
-        }, false);
-
-        label(kLblRuleName, sysclean::i18n::Text(L"规则名称："), 16, 234, 68, 22);
-        edit(kEdtRuleName, L"", 88, 230, 230, 26);
-        label(kLblRuleRoot, sysclean::i18n::Text(L"根目录："), 332, 234, 56, 22);
-        edit(kEdtRuleRoot, L"", 392, 230, 464, 26);
-        button(kBtnRuleBrowse, sysclean::i18n::Text(L"浏览目录"), 864, 228, 92, 28);
-
-        label(kLblRuleInc, sysclean::i18n::Text(L"包含通配："), 16, 270, 68, 22);
-        edit(kEdtRuleInc, L"*", 88, 266, 230, 26);
-        label(kLblRuleExc, sysclean::i18n::Text(L"排除通配："), 332, 270, 68, 22);
-        edit(kEdtRuleExc, L"", 404, 266, 230, 26);
-        label(kLblRuleDays, sysclean::i18n::Text(L"天数>="), 648, 270, 56, 22);
-        edit(kEdtRuleDays, L"30", 706, 266, 56, 26);
-        label(kLblRuleMin, sysclean::i18n::Text(L"大小>="), 774, 270, 56, 22);
-        edit(kEdtRuleMin, L"0", 834, 266, 122, 26);
-
-        add(kChkRuleRecursive, L"BUTTON", sysclean::i18n::Text(L"递归子目录"), 16, 304, 120, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
-        SendMessageW(ctl(kChkRuleRecursive), BM_SETCHECK, BST_CHECKED, 0);
-        add(kChkRuleEnabled, L"BUTTON", sysclean::i18n::Text(L"启用规则"), 144, 304, 100, 24, WS_TABSTOP | BS_AUTOCHECKBOX);
-        SendMessageW(ctl(kChkRuleEnabled), BM_SETCHECK, BST_CHECKED, 0);
-        label(kLblRuleHint, sysclean::i18n::Text(L"修改匹配条件后须重新预览方可保存。"), 252, 305, 320, 22);
-        button(kBtnRulePreview, sysclean::i18n::Text(L"预览匹配文件"), 582, 300, 118, 30);
-        button(kBtnRuleCancel, sysclean::i18n::Text(L"取消"), 708, 300, 76, 30);
-        button(kBtnRuleSave, sysclean::i18n::Text(L"保存规则（需预览）"), 792, 300, 164, 30);
-
-        label(kLblPreviewSummary, FormatPreviewSummaryText({}, false), 16, 346, 640, 22);
-        button(kBtnPrevClear, sysclean::i18n::Text(L"清空勾选"), 666, 340, 88, 28);
-        button(kBtnPrevExec, sysclean::i18n::Text(L"移入回收站（已选 0）"), 762, 340, 194, 28);
-
-        list(kListPreview, 16, 376, 940, 208, {
-            {sysclean::i18n::Text(L"文件路径"), 430},
-            {sysclean::i18n::Text(L"状态"), 88},
-            {sysclean::i18n::Text(L"大小"), 88},
-            {sysclean::i18n::Text(L"修改时间"), 138},
-            {sysclean::i18n::Text(L"校验 / 跳过原因"), 172}
-        }, true);
+        label(kLblProtectTip, sysclean::i18n::Text(L"提示：文件/目录需为绝对路径（WSL 项可填 / 开头路径）；扩展名示例：.log 或 log。"), 584, 372, 400, 68, false);
+        button(kBtnProtectSave, sysclean::i18n::Text(L"保存保护项"), 584, 456, 194, 34, false);
+        button(kBtnProtectCancel, sysclean::i18n::Text(L"取消编辑"), 790, 456, 194, 34, false);
+        label(kLblProtectMsg, L"", 584, 502, 400, 76, false);
 
         // --- Footer ---
-        label(kLblStatus, sysclean::i18n::Text(L"就绪。"), 16, 600, 836, 24);
-        button(kBtnClose, sysclean::i18n::Text(L"关闭"), 864, 596, 92, 30);
-
-        EnableWindow(ctl(kBtnRuleCancel), FALSE);
-        EnableWindow(ctl(kBtnRuleSave), FALSE);
-        EnableWindow(ctl(kBtnPrevExec), FALSE);
+        label(kLblStatus, sysclean::i18n::Text(L"就绪。"), 16, 602, isEmbedded() ? 968 : 864, 24);
+        button(kBtnClose, sysclean::i18n::Text(L"关闭"), 892, 598, 92, 32, !isEmbedded());
 
         // Load policy safely (skip disk I/O in smoke mode)
         if (!smoke_) {
@@ -715,10 +676,102 @@ public:
         }
 
         RefreshProtectList();
-        RefreshRuleList();
         ResetProtectEditor();
-        ResetRuleEditor();
+        anchor({kListProtect}, 0, 0, 0, 1);
+        anchor({kLblModeHint, kLblProtectCount}, 0, 0, 1, 0);
+        anchor({kBtnProtectNew, kBtnProtectToggle, kBtnProtectDelete}, 1, 0, 0, 0);
+        anchor({kLblProtectEditorTitle, kLblKind, kCmbKind, kLblDistro, kEdtDistro, kChkProtectEnabled,
+                kLblPath, kEdtPath, kLblProtectTip, kLblProtectMsg, kBtnBrowseFile, kBtnBrowseDir, kBtnProtectSave, kBtnProtectCancel}, 1, 0, 0, 0);
+        anchor({kLblStatus}, 0, 1, 1, 0);
+        anchor({kBtnClose}, 1, 1, 0, 0);
+        highlight(kBtnProtectSave);
         SwitchView(0);
+    }
+
+    void EnsureRulesViewCreated() {
+        if (rulesViewCreated_) return;
+        rulesViewCreated_ = true;
+
+        // --- View 2: 自定义规则 (lazily created on first SwitchView(1)) ---
+        label(kLblRuleCount, sysclean::i18n::Text(L"共 0 条规则（不会自动运行）"), 16, 61, 450, 22, false);
+        button(kBtnRuleNew, sysclean::i18n::Text(L"新建"), 488, 56, 80, 32, false);
+        button(kBtnRuleDup, sysclean::i18n::Text(L"复制"), 576, 56, 80, 32, false);
+        button(kBtnRuleToggle, sysclean::i18n::Text(L"启用/停用"), 664, 56, 112, 32, false);
+        button(kBtnRuleDelete, sysclean::i18n::Text(L"删除"), 784, 56, 80, 32, false);
+        button(kBtnRuleReload, sysclean::i18n::Text(L"重载"), 872, 56, 112, 32, false);
+
+        list(kListRules, 16, 98, 968, 484, {
+            {sysclean::i18n::Text(L"状态"), 80},
+            {sysclean::i18n::Text(L"规则名称"), 172},
+            {sysclean::i18n::Text(L"根目录"), 336},
+            {sysclean::i18n::Text(L"包含"), 110},
+            {sysclean::i18n::Text(L"排除"), 100},
+            {sysclean::i18n::Text(L"条件"), 160}
+        }, false, false, 2);
+
+        // Rule editor header (shared by Stage 0 and Stage 1)
+        button(kBtnRuleBack, sysclean::i18n::Text(L"返回规则列表"), 16, 56, 148, 32, false);
+        label(kLblRuleSteps, sysclean::i18n::Text(L"① 设置条件（当前）  →  ② 预览匹配文件  →  ③ 保存"), 178, 62, 806, 22, false);
+
+        // Rule editor Stage 0: Conditions
+        label(kLblRuleName, sysclean::i18n::Text(L"规则名称："), 16, 108, 280, 20, false);
+        edit(kEdtRuleName, L"", 16, 130, 280, 34, false);
+        label(kLblRuleRoot, sysclean::i18n::Text(L"根目录："), 312, 108, 544, 20, false);
+        edit(kEdtRuleRoot, L"", 312, 130, 552, 34, false);
+        button(kBtnRuleBrowse, sysclean::i18n::Text(L"浏览目录"), 872, 130, 112, 34, false);
+
+        label(kLblRuleInc, sysclean::i18n::Text(L"包含通配："), 16, 180, 260, 20, false);
+        edit(kEdtRuleInc, L"*", 16, 202, 260, 34, false);
+        label(kLblRuleExc, sysclean::i18n::Text(L"排除通配："), 292, 180, 260, 20, false);
+        edit(kEdtRuleExc, L"", 292, 202, 260, 34, false);
+        SendMessageW(ctl(kEdtRuleExc), EM_SETCUEBANNER, TRUE,
+                     reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"示例：archive*")));
+        label(kLblRuleDays, sysclean::i18n::Text(L"天数>="), 568, 180, 160, 20, false);
+        edit(kEdtRuleDays, L"30", 568, 202, 160, 34, false);
+        label(kLblRuleMin, sysclean::i18n::Text(L"大小>="), 744, 180, 240, 20, false);
+        edit(kEdtRuleMin, L"0", 744, 202, 240, 34, false);
+        SendMessageW(ctl(kEdtRuleMin), EM_SETCUEBANNER, TRUE,
+                     reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"示例：0 / 512KB / 10MB")));
+
+        add(kChkRuleRecursive, L"BUTTON", sysclean::i18n::Text(L"递归子目录"), 16, 256, 168, 24, WS_TABSTOP | BS_AUTOCHECKBOX, false);
+        SendMessageW(ctl(kChkRuleRecursive), BM_SETCHECK, BST_CHECKED, 0);
+        add(kChkRuleEnabled, L"BUTTON", sysclean::i18n::Text(L"启用规则"), 196, 256, 132, 24, WS_TABSTOP | BS_AUTOCHECKBOX, false);
+        SendMessageW(ctl(kChkRuleEnabled), BM_SETCHECK, BST_CHECKED, 0);
+        label(kLblRuleHint, sysclean::i18n::Text(L"修改匹配条件后须重新预览方可保存。"), 16, 294, 720, 32, false);
+        button(kBtnRulePreview, sysclean::i18n::Text(L"预览匹配文件"), 824, 252, 160, 36, false);
+
+        // Rule editor Stage 1: Preview & Save
+        button(kBtnRuleConditions, sysclean::i18n::Text(L"修改条件"), 16, 98, 140, 32, false);
+        label(kLblRuleConditionsSummary, L"", 168, 104, 816, 22, false);
+        label(kLblPreviewSummary, FormatPreviewSummaryText({}, false), 16, 142, 636, 22, false);
+        button(kBtnPrevClear, sysclean::i18n::Text(L"清空勾选"), 660, 136, 112, 32, false);
+        button(kBtnPrevExec, sysclean::i18n::Text(L"移入回收站（已选 0）"), 780, 136, 204, 32, false);
+
+        list(kListPreview, 16, 176, 968, 360, {
+            {sysclean::i18n::Text(L"文件路径"), 420},
+            {sysclean::i18n::Text(L"状态"), 88},
+            {sysclean::i18n::Text(L"大小"), 96},
+            {sysclean::i18n::Text(L"修改时间"), 152},
+            {sysclean::i18n::Text(L"校验 / 跳过原因"), 200}
+        }, true, false, 0);
+        button(kBtnRuleCancel, sysclean::i18n::Text(L"取消预览"), 656, 548, 112, 34, false);
+        button(kBtnRuleSave, sysclean::i18n::Text(L"保存规则（需预览）"), 776, 548, 208, 34, false);
+
+        EnableWindow(ctl(kBtnRuleCancel), FALSE);
+        EnableWindow(ctl(kBtnRuleSave), FALSE);
+        EnableWindow(ctl(kBtnPrevExec), FALSE);
+
+        anchor({kListRules, kListPreview}, 0, 0, 1, 1);
+        anchor({kLblRuleCount, kLblRuleSteps, kLblRuleConditionsSummary, kLblPreviewSummary, kLblRuleHint, kEdtRuleRoot}, 0, 0, 1, 0);
+        anchor({kBtnRuleNew, kBtnRuleDup, kBtnRuleToggle, kBtnRuleDelete, kBtnRuleReload,
+                kBtnRuleBrowse, kBtnRulePreview, kBtnPrevClear, kBtnPrevExec}, 1, 0, 0, 0);
+        anchor({kBtnRuleSave, kBtnRuleCancel}, 1, 1, 0, 0);
+        highlight(kBtnRulePreview);
+
+        RefreshRuleList();
+        ResetRuleEditor();
+        // Position the newly created controls to match current client size and scroll offset.
+        SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED, 0);
     }
 
     void onAsyncFailed() override {
@@ -726,34 +779,20 @@ public:
         set(kLblStatus, sysclean::i18n::Text(L"后台操作失败，请检查文件和可用资源。"));
     }
 
-    bool message(UINT msg, WPARAM wp, LPARAM lp, LRESULT& out) override {
-        if (dark && darkBgBrush_ && darkEditBrush_) {
-            if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX) {
-                HDC hdc = reinterpret_cast<HDC>(wp);
-                SetTextColor(hdc, RGB(232, 237, 245));
-                SetBkColor(hdc, RGB(34, 41, 52));
-                out = reinterpret_cast<LRESULT>(darkEditBrush_);
-                return true;
-            }
-            if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
-                HDC hdc = reinterpret_cast<HDC>(wp);
-                SetTextColor(hdc, RGB(224, 231, 240));
-                SetBkColor(hdc, RGB(24, 29, 38));
-                out = reinterpret_cast<LRESULT>(darkBgBrush_);
-                return true;
-            }
-        }
-        return false;
-    }
-
     void command(int id, int code) override {
         if (updatingUi_) return;
+        if ((code==EN_CHANGE && (id==kEdtPath || id==kEdtDistro)) ||
+            (code==CBN_SELCHANGE && id==kCmbKind) || (code==BN_CLICKED && id==kChkProtectEnabled)) protectDirty_=true;
+        if ((code==EN_CHANGE && (id==kEdtRuleName || id==kEdtRuleRoot || id==kEdtRuleInc || id==kEdtRuleExc || id==kEdtRuleDays || id==kEdtRuleMin)) ||
+            (code==BN_CLICKED && (id==kChkRuleRecursive || id==kChkRuleEnabled))) ruleDirty_=true;
 
         switch (id) {
             case kBtnTabProtect:
+                if(activeView_!=0 && !canLeave()) return;
                 SwitchView(0);
                 return;
             case kBtnTabRules:
+                if(activeView_!=1 && !canLeave()) return;
                 SwitchView(1);
                 return;
             case kBtnClose:
@@ -762,7 +801,8 @@ public:
                     set(kLblStatus, sysclean::i18n::Text(L"正在取消后台任务，请稍候..."));
                     return;
                 }
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                if(isEmbedded()) PostMessageW(GetParent(hwnd), WM_APP+650, 0, 0);
+                else PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 return;
 
             // --- Protection view ---
@@ -770,13 +810,18 @@ public:
                 if (code == EN_CHANGE) RefreshProtectList();
                 return;
             case kBtnProtectNew:
+                if(!canLeave()) return;
                 ResetProtectEditor();
+                protectEditorVisible_=true;
+                UpdateProtectKindControls();
                 SetFocus(ctl(kEdtPath));
                 return;
             case kBtnProtectToggle:
+                if(!canLeave()) return;
                 ToggleSelectedProtection();
                 return;
             case kBtnProtectDelete:
+                if(!canLeave()) return;
                 DeleteSelectedProtection();
                 return;
             case kCmbKind:
@@ -789,6 +834,7 @@ public:
                     ScopedFlag guard(updatingUi_);
                     SendMessageW(ctl(kCmbKind), CB_SETCURSEL, 0, 0);
                     set(kEdtPath, chosen);
+                    protectDirty_=true;
                     UpdateProtectKindControls();
                 }
                 return;
@@ -800,6 +846,7 @@ public:
                     ScopedFlag guard(updatingUi_);
                     SendMessageW(ctl(kCmbKind), CB_SETCURSEL, 1, 0);
                     set(kEdtPath, chosen);
+                    protectDirty_=true;
                     UpdateProtectKindControls();
                 }
                 return;
@@ -807,12 +854,23 @@ public:
             case kBtnProtectSave:
                 SaveProtectionFromEditor();
                 return;
+            case kBtnProtectCancel:
+                if(!canLeave()) return;
+                ResetProtectEditor(); protectEditorVisible_=false; UpdateProtectKindControls();
+                return;
 
             // --- Rules view ---
             case kBtnRuleNew:
                 if (busy()) return;
                 ResetRuleEditor();
+                ruleEditorVisible_=true; ruleStage_=0; UpdateRuleVisibility();
                 SetFocus(ctl(kEdtRuleName));
+                return;
+            case kBtnRuleBack:
+                if(busy() || !canLeave()) return;
+                ruleEditorVisible_=false; UpdateRuleVisibility(); return;
+            case kBtnRuleConditions:
+                if(!busy()) {ruleStage_=0; UpdateRuleVisibility();}
                 return;
             case kBtnRuleDup:
                 if (busy()) return;
@@ -843,6 +901,7 @@ public:
                 if (!chosen.empty()) {
                     ScopedFlag guard(updatingUi_);
                     set(kEdtRuleRoot, chosen);
+                    ruleDirty_=true;
                     OnRuleMatchFieldChanged();
                 }
                 return;
@@ -880,6 +939,22 @@ public:
         }
     }
 
+    bool message(UINT msg,WPARAM,LPARAM lp,LRESULT& result) override {
+        if(msg==WM_NOTIFY && lp && !updatingUi_) {
+            auto* nm=reinterpret_cast<NMHDR*>(lp);
+            if(nm->idFrom==kListProtect && nm->code==LVN_ITEMCHANGING && protectDirty_) {
+                auto* change=reinterpret_cast<NMLISTVIEW*>(nm);
+                if((change->uChanged&LVIF_STATE) && (change->uNewState&LVIS_SELECTED) &&
+                   !(change->uOldState&LVIS_SELECTED) && change->iItem>=0 &&
+                   change->iItem<static_cast<int>(filteredProtectIdx_.size()) &&
+                   static_cast<int>(filteredProtectIdx_[change->iItem])!=editingProtectIdx_ && !canLeave()) {
+                    result=TRUE; return true;
+                }
+            }
+        }
+        return false;
+    }
+
     void notify(NMHDR* nm) override {
         if (!nm || updatingUi_) return;
 
@@ -889,20 +964,23 @@ public:
                 (lvn->uNewState & LVIS_SELECTED) &&
                 !(lvn->uOldState & LVIS_SELECTED) &&
                 lvn->iItem >= 0 && lvn->iItem < static_cast<int>(filteredProtectIdx_.size())) {
-                LoadProtectEditor(filteredProtectIdx_[static_cast<size_t>(lvn->iItem)]);
+                size_t idx=filteredProtectIdx_[static_cast<size_t>(lvn->iItem)];
+                if(!protectDirty_ || static_cast<int>(idx)!=editingProtectIdx_) LoadProtectEditor(idx);
             }
             return;
         }
 
-        if (nm->idFrom == kListRules && nm->code == LVN_ITEMCHANGED) {
-            auto* lvn = reinterpret_cast<NMLISTVIEW*>(nm);
-            if ((lvn->uChanged & LVIF_STATE) &&
-                (lvn->uNewState & LVIS_SELECTED) &&
-                !(lvn->uOldState & LVIS_SELECTED) &&
-                lvn->iItem >= 0 && lvn->iItem < static_cast<int>(policy_.rules.size())) {
-                if (busy()) return;
-                LoadRuleEditor(static_cast<size_t>(lvn->iItem));
-            }
+        if (nm->idFrom == kListRules && nm->code == NM_DBLCLK) {
+            auto* item = reinterpret_cast<NMITEMACTIVATE*>(nm);
+            if (!busy() && item->iItem >= 0 && item->iItem < static_cast<int>(policy_.rules.size()))
+                LoadRuleEditor(static_cast<size_t>(item->iItem));
+            return;
+        }
+        if (nm->idFrom == kListRules && nm->code == LVN_KEYDOWN) {
+            auto* key=reinterpret_cast<NMLVKEYDOWN*>(nm);
+            int index=selected(kListRules);
+            if(key->wVKey==VK_RETURN && !busy() && index>=0 && index<static_cast<int>(policy_.rules.size()))
+                LoadRuleEditor(static_cast<size_t>(index));
             return;
         }
 
@@ -928,12 +1006,55 @@ public:
     }
 
 private:
+    void ResizeLists() {
+        ResizeProtectList();
+        fitListColumns(ctl(kListRules), 2);
+        fitListColumns(ctl(kListPreview), 0);
+    }
+
+    void ResizeProtectList() {
+        HWND list = ctl(kListProtect);
+        if (!list) return;
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        int cw = isEmbedded() ? (std::max)(px(1000), static_cast<int>(client.right))
+                              : (std::max)(px(640), static_cast<int>(client.right));
+        int scrollX = isEmbedded() ? GetScrollPos(hwnd, SB_HORZ) : 0;
+        int scrollY = isEmbedded() ? GetScrollPos(hwnd, SB_VERT) : 0;
+        int pad = px(16);
+        int editorW = px(400);
+        int gap = px(16);
+        int top = px(98);
+        RECT cur{};
+        GetWindowRect(list, &cur);
+        MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&cur), 2);
+        int h = (std::max)(px(180), static_cast<int>(cur.bottom - cur.top));
+        // Editor is right-anchored with left edge at (cw - 416) px
+        int w = protectEditorVisible_ ? (std::max)(px(240), cw - pad - px(416) - gap)
+                                      : (std::max)(px(240), cw - pad * 2);
+        MoveWindow(list, pad - scrollX, top - scrollY, w, h, TRUE);
+        fitListColumns(list, 2);
+
+        // Match path edit width to whether a browse button is visible
+        HWND edt = ctl(kEdtPath);
+        if (edt) {
+            int sel = static_cast<int>(SendMessageW(ctl(kCmbKind), CB_GETCURSEL, 0, 0));
+            RECT er{}; GetWindowRect(edt, &er);
+            MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&er), 2);
+            int targetW = (sel == 2) ? editorW : px(280);
+            MoveWindow(edt, er.left, er.top, targetW, er.bottom - er.top, TRUE);
+        }
+    }
+    bool protectDirty_=false, ruleDirty_=false;
+    bool protectEditorVisible_=false;
+    bool ruleEditorVisible_=false;
+    bool rulesViewCreated_=false;
+    bool policyModified_=false;
+    int ruleStage_=0;
     bool smoke_ = false;
     int activeView_ = 0;
     bool updatingUi_ = false;
 
-    HBRUSH darkBgBrush_ = nullptr;
-    HBRUSH darkEditBrush_ = nullptr;
 
     ProtectionPolicy policy_;
     std::vector<size_t> filteredProtectIdx_;
@@ -965,26 +1086,81 @@ private:
     std::wstring pendingCleanErr_;
 
     void SwitchView(int view) {
+        if (view == 1) EnsureRulesViewCreated();
         activeView_ = view;
+        highlight(kBtnTabProtect, view == 0);
+        highlight(kBtnTabRules, view == 1);
         bool showProtect = (view == 0);
         auto vis = [](HWND h, bool show) {
             if (h) ShowWindow(h, show ? SW_SHOW : SW_HIDE);
         };
 
         for (int id = kLblSearch; id <= kLblProtectMsg; ++id) vis(ctl(id), showProtect);
-        for (int id = kLblRuleCount; id <= kListPreview; ++id) vis(ctl(id), !showProtect);
+        if (rulesViewCreated_) {
+            for (int id = kLblRuleCount; id <= kLblRuleConditionsSummary; ++id) vis(ctl(id), !showProtect);
+        }
+        if(showProtect) UpdateProtectKindControls();
+        else UpdateRuleVisibility();
 
         if (showProtect) {
-            set(kLblModeHint, sysclean::i18n::Text(L"当前视图：白名单（阻止自动/手动清理命中受保护的文件、目录与扩展名）"));
+            set(kLblModeHint, sysclean::i18n::Text(L"保护项阻止自动和手动清理。"));
         } else {
-            set(kLblModeHint, sysclean::i18n::Text(L"当前视图：自定义规则（不会自动执行，修改条件后必须预览方可保存）"));
+            set(kLblModeHint, sysclean::i18n::Text(L"规则不会自动运行。"));
         }
         UpdateBusyState(busy());
+        ResizeLists();
+    }
+
+    void UpdateRuleStepsAndConditions() {
+        if (!ctl(kLblRuleSteps)) return;
+        bool valid = IsCurrentEditorPreviewValid();
+        if (ruleStage_ == 0) {
+            set(kLblRuleSteps, sysclean::i18n::Text(L"① 设置条件（当前）  →  ② 预览匹配文件  →  ③ 保存"));
+        } else if (valid) {
+            set(kLblRuleSteps, sysclean::i18n::Text(L"① 设置条件  →  ② 预览匹配文件  →  ③ 保存（可保存）"));
+        } else {
+            set(kLblRuleSteps, sysclean::i18n::Text(L"① 设置条件  →  ② 预览匹配文件（当前）  →  ③ 保存"));
+        }
+        if (ctl(kLblRuleConditionsSummary)) {
+            std::wstring name = Trim(text(kEdtRuleName));
+            std::wstring inc = Trim(text(kEdtRuleInc));
+            std::wstring exc = Trim(text(kEdtRuleExc));
+            std::wstring days = Trim(text(kEdtRuleDays));
+            std::wstring minSz = Trim(text(kEdtRuleMin));
+            std::wstring parts;
+            auto appendPart = [&parts](const std::wstring& piece) {
+                if (!parts.empty()) parts += L"  ·  ";
+                parts += piece;
+            };
+            if (!name.empty()) appendPart(std::wstring(sysclean::i18n::Text(L"编辑规则：")) + name);
+            if (!inc.empty() && inc != L"*") appendPart(std::wstring(sysclean::i18n::Text(L"包含：")) + inc);
+            if (!exc.empty()) appendPart(std::wstring(sysclean::i18n::Text(L"已排除 ")) + exc);
+            if (!minSz.empty()) appendPart(std::wstring(sysclean::i18n::Text(L"最小大小 ")) + minSz);
+            if (!days.empty()) appendPart(std::wstring(sysclean::i18n::Text(L"最小天数 ")) + days);
+            set(kLblRuleConditionsSummary, parts);
+        }
+    }
+
+    void UpdateRuleVisibility() {
+        if (!rulesViewCreated_) return;
+        bool rules=activeView_==1;
+        for(int id=kLblRuleCount;id<=kListRules;++id) ShowWindow(ctl(id),rules && !ruleEditorVisible_?SW_SHOW:SW_HIDE);
+        bool editing=rules && ruleEditorVisible_;
+        for(int id : {kBtnRuleBack,kLblRuleSteps}) ShowWindow(ctl(id),editing?SW_SHOW:SW_HIDE);
+        for(int id=kLblRuleName;id<=kBtnRulePreview;++id) ShowWindow(ctl(id),editing && ruleStage_==0?SW_SHOW:SW_HIDE);
+        for(int id : {kBtnRuleCancel,kBtnRuleSave,kLblPreviewSummary,kBtnPrevClear,kListPreview,kBtnRuleConditions,kLblRuleConditionsSummary})
+            ShowWindow(ctl(id),editing && ruleStage_==1?SW_SHOW:SW_HIDE);
+        if(editing) {
+            UpdateRuleStepsAndConditions();
+            UpdatePreviewSummaryAndButtons();
+            ResizeLists();
+        }
     }
 
     void UpdateBusyState(bool isBusy) {
         EnableWindow(ctl(kBtnTabProtect), !isBusy);
         EnableWindow(ctl(kBtnTabRules), !isBusy);
+        if (!rulesViewCreated_) return;
         EnableWindow(ctl(kBtnRulePreview), !isBusy);
         EnableWindow(ctl(kBtnRuleCancel), isBusy);
         EnableWindow(ctl(kBtnRuleNew), !isBusy);
@@ -1021,7 +1197,9 @@ private:
             err = sysclean::i18n::Text(L"烟雾检查模式：已跳过保存。");
             return false;
         }
-        return policy_.Save(err);
+        bool ok = policy_.Save(err);
+        if (ok) policyModified_ = true;
+        return ok;
     }
 
     // -----------------------------------------------------------------------
@@ -1031,6 +1209,8 @@ private:
     void RefreshProtectList() {
         ScopedFlag guard(updatingUi_);
         std::wstring queryLower = ToLowerTrim(text(kEdtSearch));
+        HWND lv = ctl(kListProtect);
+        SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
         clear(kListProtect);
         filteredProtectIdx_.clear();
 
@@ -1047,6 +1227,9 @@ private:
                 e.distro.empty() ? sysclean::i18n::Text(L"Windows / 全局") : e.distro
             });
         }
+        SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
+        fitListColumns(lv, 2);
+        InvalidateRect(lv, nullptr, FALSE);
 
         set(kLblProtectCount,
             sysclean::i18n::Text(L"显示 ") + FormatCount(filteredProtectIdx_.size()) + L" / " +
@@ -1056,12 +1239,32 @@ private:
 
     void UpdateProtectKindControls() {
         int sel = static_cast<int>(SendMessageW(ctl(kCmbKind), CB_GETCURSEL, 0, 0));
-        bool isExt = (sel == 2);
-        EnableWindow(ctl(kBtnBrowseFile), !isExt);
-        EnableWindow(ctl(kBtnBrowseDir), !isExt);
+        bool showEditor = protectEditorVisible_ && activeView_ == 0;
+        for(int id : {kLblProtectEditorTitle,kLblKind,kCmbKind,kChkProtectEnabled,kLblPath,kEdtPath,kLblProtectTip,kBtnProtectSave,kBtnProtectCancel,kLblProtectMsg})
+            ShowWindow(ctl(id), showEditor ? SW_SHOW : SW_HIDE);
+        bool showDistro = showEditor && (sel != 2 || !Trim(text(kEdtDistro)).empty());
+        ShowWindow(ctl(kLblDistro), showDistro ? SW_SHOW : SW_HIDE);
+        ShowWindow(ctl(kEdtDistro), showDistro ? SW_SHOW : SW_HIDE);
+        ShowWindow(ctl(kBtnBrowseFile), showEditor && sel == 0 ? SW_SHOW : SW_HIDE);
+        ShowWindow(ctl(kBtnBrowseDir), showEditor && sel == 1 ? SW_SHOW : SW_HIDE);
+        if (sel == 1) {
+            set(kLblPath, sysclean::i18n::Text(L"目录路径："));
+            SendMessageW(ctl(kEdtPath), EM_SETCUEBANNER, TRUE,
+                         reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"示例：D:\\Projects")));
+        } else if (sel == 2) {
+            set(kLblPath, sysclean::i18n::Text(L"扩展名："));
+            SendMessageW(ctl(kEdtPath), EM_SETCUEBANNER, TRUE,
+                         reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"示例：.log 或 log")));
+        } else {
+            set(kLblPath, sysclean::i18n::Text(L"文件路径："));
+            SendMessageW(ctl(kEdtPath), EM_SETCUEBANNER, TRUE,
+                         reinterpret_cast<LPARAM>(sysclean::i18n::Text(L"示例：C:\\Keep\\file.txt")));
+        }
+        ResizeProtectList();
     }
 
     void ResetProtectEditor() {
+        protectDirty_=false;
         ScopedFlag guard(updatingUi_);
         editingProtectIdx_ = -1;
         set(kLblProtectEditorTitle, sysclean::i18n::Text(L"新增保护项"));
@@ -1075,6 +1278,8 @@ private:
 
     void LoadProtectEditor(size_t idx) {
         if (idx >= policy_.entries.size()) return;
+        protectEditorVisible_=true;
+        protectDirty_=false;
         ScopedFlag guard(updatingUi_);
         const auto& e = policy_.entries[idx];
         editingProtectIdx_ = static_cast<int>(idx);
@@ -1138,6 +1343,9 @@ private:
         }
 
         RefreshProtectList();
+        protectDirty_=false;
+        protectEditorVisible_=false;
+        UpdateProtectKindControls();
         set(kLblProtectMsg, isEdit ? sysclean::i18n::Text(L"已更新并保存保护项。") : sysclean::i18n::Text(L"已添加并保存新保护项。"));
         set(kLblStatus, isEdit ? sysclean::i18n::Text(L"保护项已保存。") : sysclean::i18n::Text(L"已新增保护项。"));
         if (!isEdit) ResetProtectEditor();
@@ -1186,7 +1394,8 @@ private:
         const auto target = policy_.entries[static_cast<size_t>(idx)];
         if (!confirm(sysclean::i18n::Text(L"确认删除以下保护项吗？\n\n类型：") + ProtectKindLabel(target.kind) +
                      sysclean::i18n::Text(L"\n内容：") + target.path +
-                     (target.distro.empty() ? L"" : (sysclean::i18n::Text(L"\nWSL 发行版：") + target.distro)))) {
+                     (target.distro.empty() ? L"" : (sysclean::i18n::Text(L"\nWSL 发行版：") + target.distro)) +
+                     sysclean::i18n::Text(L"\n\n删除后，自动和手动清理将不再保护此对象；此操作不会删除其指向的文件或目录。"))) {
             return;
         }
         policy_.entries.erase(policy_.entries.begin() + idx);
@@ -1198,6 +1407,7 @@ private:
             return;
         }
         RefreshProtectList();
+        protectEditorVisible_ = false;
         ResetProtectEditor();
         set(kLblProtectMsg, sysclean::i18n::Text(L"已删除保护项。"));
     }
@@ -1207,7 +1417,10 @@ private:
     // -----------------------------------------------------------------------
 
     void RefreshRuleList() {
+        if (!rulesViewCreated_) return;
         ScopedFlag guard(updatingUi_);
+        HWND lv = ctl(kListRules);
+        SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
         clear(kListRules);
         for (const auto& r : policy_.rules) {
             row(kListRules, {
@@ -1219,7 +1432,10 @@ private:
                 FormatRuleConditions(r)
             });
         }
-        set(kLblRuleCount, sysclean::i18n::Text(L"共 ") + FormatCount(policy_.rules.size()) + sysclean::i18n::Text(L" 条规则（不会自动运行）"));
+        SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
+        fitListColumns(lv, 2);
+        InvalidateRect(lv, nullptr, FALSE);
+        set(kLblRuleCount, sysclean::i18n::Text(L"共 ") + FormatCount(policy_.rules.size()) + sysclean::i18n::Text(L" 条规则（不会自动运行）") + sysclean::i18n::Text(L" · 双击或按 Enter 编辑"));
     }
 
     bool ReadRuleFromEditor(CustomRule& out, std::wstring& err) const {
@@ -1253,6 +1469,7 @@ private:
         bool ready = !busy() && IsCurrentEditorPreviewValid();
         EnableWindow(ctl(kBtnRuleSave), ready);
         set(kBtnRuleSave, ready ? sysclean::i18n::Text(L"保存规则") : sysclean::i18n::Text(L"保存规则（需预览）"));
+        UpdateRuleStepsAndConditions();
     }
 
     void InvalidatePreview(const std::wstring& hint) {
@@ -1278,6 +1495,7 @@ private:
     }
 
     void ResetRuleEditor() {
+        ruleDirty_=false;
         ScopedFlag guard(updatingUi_);
         editingRuleIdx_ = -1;
         ruleIsNewOrDup_ = true;
@@ -1294,6 +1512,8 @@ private:
 
     void LoadRuleEditor(size_t idx) {
         if (idx >= policy_.rules.size()) return;
+        ruleEditorVisible_=true; ruleStage_=0; UpdateRuleVisibility();
+        ruleDirty_=false;
         ScopedFlag guard(updatingUi_);
         const auto& r = policy_.rules[idx];
         editingRuleIdx_ = static_cast<int>(idx);
@@ -1315,6 +1535,7 @@ private:
             set(kLblStatus, sysclean::i18n::Text(L"请先选择要复制的规则。"));
             return;
         }
+        ruleEditorVisible_=true; ruleStage_=0; ruleDirty_=true; UpdateRuleVisibility();
         ScopedFlag guard(updatingUi_);
         const auto& r = policy_.rules[static_cast<size_t>(idx)];
         editingRuleIdx_ = -1;
@@ -1433,6 +1654,8 @@ private:
 
         RefreshRuleList();
         set(kLblStatus, sysclean::i18n::Text(L"规则「") + rule.name + sysclean::i18n::Text(L"」已保存（规则不会自动执行）。"));
+        ruleDirty_=false;
+        ruleEditorVisible_=false; UpdateRuleVisibility();
     }
 
     // -----------------------------------------------------------------------
@@ -1456,6 +1679,8 @@ private:
 
         ProtectionPolicy policyCopy = policy_;
         std::wstring fp = RuleMatchFingerprint(rule);
+
+        ruleStage_=1; UpdateRuleVisibility();
 
         InvalidatePreview(sysclean::i18n::Text(L"正在异步预览匹配文件，请稍候..."));
         set(kLblStatus, sysclean::i18n::Text(L"正在扫描预览规则「") + rule.name + L"」...");
@@ -1566,7 +1791,7 @@ private:
                     UpdateBusyState(false);
                     return;
                 }
-                if (!pendingPreviewRuleValid_) {
+                if (!pendingPreviewRuleValid_ || !pendingPreviewErr_.empty()) {
                     InvalidatePreview(sysclean::i18n::Text(L"预览失败：") + pendingPreviewErr_);
                     set(kLblStatus, sysclean::i18n::Text(L"预览校验失败：") + pendingPreviewErr_);
                     UpdateBusyState(false);
@@ -1591,9 +1816,11 @@ private:
     }
 
     void PopulatePreviewList() {
+        if (!rulesViewCreated_) return;
         ScopedFlag guard(updatingUi_);
-        clear(kListPreview);
         HWND lv = ctl(kListPreview);
+        SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
+        clear(kListPreview);
         for (size_t i = 0; i < previewRows_.size(); ++i) {
             const auto& pr = previewRows_[i];
             int rIdx = row(kListPreview, {
@@ -1605,6 +1832,9 @@ private:
             });
             ListView_SetCheckState(lv, rIdx, FALSE);
         }
+        SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
+        fitListColumns(lv, 0);
+        InvalidateRect(lv, nullptr, FALSE);
         UpdatePreviewSummaryAndButtons();
     }
 
@@ -1624,6 +1854,7 @@ private:
         set(kBtnPrevExec, sysclean::i18n::Text(L"移入回收站（已选 ") + FormatCount(s.checkedCount) + L"）");
         bool canExec = !busy() && hasPreview_ && IsCurrentEditorPreviewValid() && s.checkedCount > 0;
         EnableWindow(ctl(kBtnPrevExec), canExec);
+        ShowWindow(ctl(kBtnPrevExec), activeView_==1 && ruleEditorVisible_ && ruleStage_==1 && s.checkedCount>0?SW_SHOW:SW_HIDE);
         EnableWindow(ctl(kBtnPrevClear), !busy() && hasPreview_ && s.checkedCount > 0);
     }
 
@@ -1823,6 +2054,7 @@ void ShowSettings(HWND parent, bool dark, bool smoke) {
     SettingsWindow win(smoke);
     win.show(parent, dark, sysclean::i18n::Text(L"SysClean 设置 — 白名单与自定义规则"), 1000, 700, smoke);
 }
+std::unique_ptr<ToolWindow> MakeSettings(bool smoke) { return std::make_unique<SettingsWindow>(smoke); }
 
 bool TestSettingsUI(std::string& error) {
     auto fail = [&](const std::string& msg) {

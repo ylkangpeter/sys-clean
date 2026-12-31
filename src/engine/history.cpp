@@ -16,6 +16,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <limits>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace sysclean {
@@ -2298,15 +2299,25 @@ bool BackupManager::IsDigestTrusted(const std::wstring& filePath, const std::wst
     return false;
 }
 
-bool BackupManager::InspectFile(const std::wstring& filePath, BackupFileInfo& outInfo, std::wstring& outError) const {
+namespace {
+
+using TrustedBackupDigestMap = std::unordered_map<std::wstring, std::unordered_set<std::wstring>>;
+
+bool InspectBackupFileWithTrustedMap(
+    const BackupManager& mgr,
+    const std::wstring& backupDir,
+    const std::wstring& filePath,
+    const TrustedBackupDigestMap* trustedMap,
+    BackupFileInfo& outInfo,
+    std::wstring& outError) {
     outInfo = {};
     outError.clear();
 
-    if (!ValidateExistingDirNoReparse(backupDir_, outError)) {
+    if (!ValidateExistingDirNoReparse(backupDir, outError)) {
         return false;
     }
     std::wstring resolved;
-    if (!IsPathStrictlyInsideDir(backupDir_, filePath, resolved, outError)) {
+    if (!IsPathStrictlyInsideDir(backupDir, filePath, resolved, outError)) {
         return false;
     }
     if (GetExtensionLower(resolved) != L".reg") {
@@ -2327,7 +2338,13 @@ bool BackupManager::InspectFile(const std::wstring& filePath, BackupFileInfo& ou
         return false;
     }
 
-    outInfo.trustedOrigin = IsDigestTrusted(resolved, outInfo.sha256Hex);
+    if (trustedMap) {
+        const std::wstring key = CanonicalKey(resolved);
+        auto it = trustedMap->find(key);
+        outInfo.trustedOrigin = (it != trustedMap->end() && it->second.count(ToLowerTrim(outInfo.sha256Hex)) > 0);
+    } else {
+        outInfo.trustedOrigin = mgr.IsDigestTrusted(resolved, outInfo.sha256Hex);
+    }
     if (!outInfo.trustedOrigin) {
         outInfo.warnings.push_back(L"该备份文件的 SHA-256 未在历史记录中登记，来源未知");
     }
@@ -2335,6 +2352,12 @@ bool BackupManager::InspectFile(const std::wstring& filePath, BackupFileInfo& ou
     ParsedRegDocument doc;
     ParseRegBytes(rawBytes, outInfo, doc);
     return true;
+}
+
+} // namespace
+
+bool BackupManager::InspectFile(const std::wstring& filePath, BackupFileInfo& outInfo, std::wstring& outError) const {
+    return InspectBackupFileWithTrustedMap(*this, backupDir_, filePath, nullptr, outInfo, outError);
 }
 
 bool BackupManager::Discover(std::vector<BackupFileInfo>& outBackups, std::wstring& outError) const {
@@ -2354,6 +2377,24 @@ bool BackupManager::Discover(std::vector<BackupFileInfo>& outBackups, std::wstri
         return false;
     }
 
+    TrustedBackupDigestMap trustedMap;
+    if (!historyDir_.empty()) {
+        std::vector<HistoryRecord> records;
+        size_t skipped = 0;
+        std::wstring histErr;
+        if (OperationHistory(historyDir_).LoadAll(records, skipped, histErr)) {
+            for (const auto& r : records) {
+                if (r.backupSha256.size() != 64 || r.backupFile.empty()) continue;
+                std::wstring recResolved;
+                std::wstring resolveErr;
+                std::wstring recKey = ResolveFullPathNoAds(r.backupFile, recResolved, resolveErr)
+                                          ? CanonicalKey(recResolved)
+                                          : CanonicalKey(r.backupFile);
+                trustedMap[std::move(recKey)].insert(ToLowerTrim(r.backupSha256));
+            }
+        }
+    }
+
     std::wstring search = JoinPath(ToLongPath(backupDir_), L"*.reg");
     WIN32_FIND_DATAW wfd = {};
     FindGuard fg(FindFirstFileExW(search.c_str(), FindExInfoBasic, &wfd, FindExSearchNameMatch, nullptr, 0));
@@ -2368,7 +2409,7 @@ bool BackupManager::Discover(std::vector<BackupFileInfo>& outBackups, std::wstri
             std::wstring full = JoinPath(backupDir_, wfd.cFileName);
             BackupFileInfo info;
             std::wstring inspectErr;
-            if (InspectFile(full, info, inspectErr)) {
+            if (InspectBackupFileWithTrustedMap(*this, backupDir_, full, &trustedMap, info, inspectErr)) {
                 outBackups.push_back(std::move(info));
             }
         } while (FindNextFileW(fg, &wfd));

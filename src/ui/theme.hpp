@@ -78,43 +78,61 @@ struct Palette {
     Color categoryColors[static_cast<int>(CategoryId::Count)];
 };
 
+inline Palette ApplySystemContrast(Palette p) {
+    HIGHCONTRASTW hc{}; hc.cbSize=sizeof(hc);
+    if(!SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) || !(hc.dwFlags&HCF_HIGHCONTRASTON))
+        return p;
+    auto color=[](int index) {
+        auto rgb=GetSysColor(index);
+        return Color{GetRValue(rgb)/255.f,GetGValue(rgb)/255.f,GetBValue(rgb)/255.f,1};
+    };
+    p.windowBg=p.headerBg=p.sidebarBg=p.statusBarBg=p.cardBg=p.itemRowBg=color(COLOR_WINDOW);
+    p.textPrimary=p.textSecondary=p.textMuted=p.border=p.borderStrong=p.divider=color(COLOR_WINDOWTEXT);
+    p.cardHoverBg=p.itemRowHoverBg=p.cardActiveBg=p.accentSoft=p.safeSoft=p.moderateSoft=p.deepSoft=p.lockedSoft=p.windowBg;
+    p.safe=p.moderate=p.deep=p.locked=p.textPrimary;
+    p.accent=p.accentHover=p.danger=p.dangerHover=color(COLOR_HIGHLIGHT);
+    p.accentTextOn=color(COLOR_HIGHLIGHTTEXT);
+    p.scrollThumb=p.scrollThumbHover=p.textPrimary;
+    return p;
+}
+
 inline Palette MakeDarkPalette() {
     Palette p;
     p.isDark = true;
-    p.windowBg = Hex(0x11151C);
-    p.headerBg = Hex(0x161B24);
-    p.sidebarBg = Hex(0x141922);
-    p.cardBg = Hex(0x1B212C);
-    p.cardHoverBg = Hex(0x222937);
-    p.cardActiveBg = Hex(0x202D40);
-    p.itemRowBg = Hex(0x161B24);
-    p.itemRowHoverBg = Hex(0x1F2735);
-    p.statusBarBg = Hex(0x10141B);
+    p.windowBg = Hex(0x101319);
+    p.headerBg = Hex(0x171B23);
+    p.sidebarBg = Hex(0x171B23);
+    p.cardBg = Hex(0x171B23);
+    p.cardHoverBg = Hex(0x1D232E);
+    p.cardActiveBg = Hex(0x203553);
+    p.itemRowBg = Hex(0x171B23);
+    p.itemRowHoverBg = Hex(0x1D232E);
+    p.statusBarBg = Hex(0x101319);
 
-    p.border = Hex(0x2A3242);
-    p.borderStrong = Hex(0x3B465C);
-    p.divider = Hex(0x242C3A);
+    p.border = Hex(0x303846);
+    p.borderStrong = Hex(0x65738A);
+    p.divider = Hex(0x303846);
 
-    p.textPrimary = Hex(0xEEF2F7);
-    p.textSecondary = Hex(0xA6B1C2);
-    p.textMuted = Hex(0x748096);
+    p.textPrimary = Hex(0xEDF1F8);
+    p.textSecondary = Hex(0xA7B2C3);
+    p.textMuted = Hex(0xA7B2C3);
 
-    p.accent = Hex(0x4C9AFF);
-    p.accentHover = Hex(0x66AAFF);
-    p.accentSoft = Hex(0x4C9AFF, 0.16f);
-    p.accentTextOn = Hex(0xFFFFFF);
+    p.accent = Hex(0x76B1FF);
+    p.accentHover = Hex(0x96C4FF);
+    p.accentSoft = Hex(0x76B1FF, 0.16f);
+    p.accentTextOn = Hex(0x0C1D35);
 
-    p.safe = Hex(0x36D399);
-    p.safeSoft = Hex(0x36D399, 0.15f);
-    p.moderate = Hex(0xFBBF24);
-    p.moderateSoft = Hex(0xFBBF24, 0.15f);
-    p.deep = Hex(0xF87171);
-    p.deepSoft = Hex(0xF87171, 0.16f);
+    p.safe = Hex(0x68D7B4);
+    p.safeSoft = Hex(0x68D7B4, 0.15f);
+    p.moderate = Hex(0xF1BE72);
+    p.moderateSoft = Hex(0xF1BE72, 0.15f);
+    p.deep = Hex(0xFF929B);
+    p.deepSoft = Hex(0xFF929B, 0.16f);
     p.locked = Hex(0x94A3B8);
     p.lockedSoft = Hex(0x94A3B8, 0.15f);
 
-    p.danger = Hex(0xE05252);
-    p.dangerHover = Hex(0xEC6666);
+    p.danger = Hex(0xFF929B);
+    p.dangerHover = Hex(0xFFB1B8);
 
     p.trackBg = Hex(0x252D3D);
     p.scrollThumb = Hex(0x3F4B63, 0.72f);
@@ -122,12 +140,12 @@ inline Palette MakeDarkPalette() {
 
     p.categoryColors[0] = Hex(0x38BDF8); // SysTemp - Sky
     p.categoryColors[1] = Hex(0x818CF8); // WinDeep - Indigo
-    p.categoryColors[2] = Hex(0xFBBF24); // InstallLeftovers - Amber
+    p.categoryColors[2] = Hex(0xF1BE72); // InstallLeftovers - Amber
     p.categoryColors[3] = Hex(0xF472B6); // RegistryLeftovers - Pink
     p.categoryColors[4] = Hex(0x2DD4BF); // BrokenShortcuts - Teal
     p.categoryColors[5] = Hex(0x34D399); // AppCaches - Emerald
     p.categoryColors[6] = Hex(0xA78BFA); // DevCaches - Violet
-    return p;
+    return ApplySystemContrast(p);
 }
 
 inline Palette MakeLightPalette() {
@@ -179,7 +197,7 @@ inline Palette MakeLightPalette() {
     p.categoryColors[4] = Hex(0x0D9488);
     p.categoryColors[5] = Hex(0x059669);
     p.categoryColors[6] = Hex(0x7C3AED);
-    return p;
+    return ApplySystemContrast(p);
 }
 
 inline bool DetectSystemDarkMode() {
@@ -199,14 +217,13 @@ inline bool DetectSystemDarkMode() {
     return true;
 }
 
-inline constexpr float kHeaderHeight = 122.0f;
-inline constexpr float kSidebarWidth = 286.0f;
+inline constexpr float kHeaderHeight = 84.0f;
 inline constexpr float kToolbarHeight = 52.0f;
 inline constexpr float kCategorySectionHeight = 44.0f;
-inline constexpr float kStatusBarHeight = 32.0f;
-inline constexpr float kRuleCardHeight = 68.0f;
-inline constexpr float kRuleItemHeight = 40.0f;
-inline constexpr float kRuleGap = 10.0f;
-inline constexpr size_t kMaxExpandedItems = 100;
+inline constexpr float kStatusBarHeight = 28.0f;
+inline constexpr float kRuleCardHeight = 60.0f;
+inline constexpr float kRuleItemHeight = 36.0f;
+inline constexpr float kRuleGap = 8.0f;
+
 
 } // namespace sysclean::ui

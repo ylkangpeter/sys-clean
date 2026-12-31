@@ -4,18 +4,20 @@
 
 ## 界面语言 / Interface language
 
-在左侧导航的「语言设置 / Language Settings」中选择「跟随系统 / Follow system」「简体中文」或「English」。默认根据 Windows 显示语言而非地区、输入法判断，简体中文（中国、新加坡）使用中文，其余语言回退到英文。选择保存在当前用户的 UI 注册表偏好中；切换空闲界面即时刷新。已有扫描、历史和 Windows 自身返回的诊断可能保留生成时语言，重新扫描即可更新可翻译的应用提示。操作系统原生对话框的语言也受已安装系统语言资源影响。路径、注册表名称、持久化键及文件格式不随界面语言变化。
+在左侧导航底部的「语言 / Language」中选择「跟随系统 / Follow system」「简体中文」或「English」。默认根据 Windows 显示语言而非地区、输入法判断，简体中文（中国、新加坡）使用中文，其余语言回退到英文。选择保存在当前用户的 UI 注册表偏好中；切换时保留当前页面和后台任务。已有扫描、历史和 Windows 自身返回的诊断可能保留生成时语言，重新扫描即可更新可翻译的应用提示。操作系统原生对话框的语言也受已安装系统语言资源影响。路径、注册表名称、持久化键及文件格式不随界面语言变化。
 
 Choose **Language Settings → Follow system / English / 简体中文**. The default follows the Windows display language; unsupported languages fall back to English. The choice is persisted per Windows user. Labels update without restarting when idle; existing diagnostic messages and native Windows dialogs may retain their original language. File paths, internal identifiers and data formats are unchanged. The translation catalog lives in `src/ui/i18n/strings.inc` with locale selection and lookup in `src/ui/i18n.cpp`; adding another locale requires a corresponding translation column and locale mapping. `--self-test-i18n` validates the catalog without writing preferences or scanning files.
 
-## 从「全部功能」进入专项工具
+## 功能导航
 
-- **清理白名单**　在「清理设置与白名单」中添加文件、目录或扩展名，WSL 路径需指定发行版。也可以右击清理或重复文件明细，选择本次忽略或永久保护。扫描后新加的保护项会在执行前复核。保护范围限于 SysClean 自行处理的文件，外部卸载程序、系统维护命令和清空回收站无法逐文件拦截。
+左侧导航分为清理、空间、系统和设置四组，共 11 个页面。窗口宽度不足 1200 DIP 时默认收起，点击左上角按钮可切换。按 F6 可返回导航，按方向键移动并用 Enter 打开。「空间 → 空间快照」下可查看空间矩形图和异常增长。「空间 → 大文件与去重」可独立扫描。开发缓存、空间迁移、白名单与规则、历史与备份在主窗口内打开。独立分析窗支持调整大小和最大化。
+
+- **清理白名单**　在「设置 → 白名单与规则」中添加文件、目录或扩展名，WSL 路径需指定发行版。也可以右击清理或重复文件明细，选择本次忽略或永久保护。扫描后新加的保护项会在执行前复核。保护范围限于 SysClean 自行处理的文件，外部卸载程序、系统维护命令和清空回收站无法逐文件拦截。
 - **自定义清理规则**　指定 Windows 目录、匹配与排除模式、文件年龄、大小和递归范围。先预览，再勾选文件送入回收站。常规清理和命令行不会自动运行自定义规则。
-- **空间矩形图**　先在「空间与去重」中创建快照，再打开矩形图。矩形面积代表逻辑文件大小，不等于实际占用或可释放的物理磁盘空间。可下钻目录、返回上级、查看文件类型和大文件排行。小文件汇总项受快照粒度限制。
+- **空间矩形图**　先在「空间 → 空间快照」中创建快照，再打开矩形图。矩形面积代表逻辑文件大小，不等于实际占用或可释放的物理磁盘空间。可下钻目录、返回上级、查看文件类型和大文件排行。小文件汇总项受快照粒度限制。
 - **异常增长**　打开空间分析或创建快照时，自动对比同一位置的最近两份快照。也可选择近 7 天、近 30 天或自定义基线，以界面显示的实际快照日期为准。默认标出增长至少 1 GiB，或增长至少 256 MiB 且增幅至少 50% 的位置。没有常驻监控。
-- **开发环境**　按需扫描 Windows 和 WSL 中的 Codex、agy、Claude、编辑器与包管理工具。可选缓存和至少 30 天的旧 .log 文件。项目依赖、构建产物、虚拟环境和模型等只显示占用。选择停止中的发行版可能启动它。Windows 清理使用回收站，WSL 删除需要确认且无法通过 Windows 回收站撤销。
-- **历史与备份**　可筛选、导出 CSV 和清空操作历史。默认保留 90 天，清空历史不会删除注册表备份。导入 .reg 前校验内容、请求确认并备份受影响的注册表状态，未知来源需额外确认。普通文件仅提供回收站入口，永久删除或清空回收站后无法通过本工具恢复。
+- **清理 → 开发缓存**　按需扫描 Windows 和 WSL 中的 Codex、agy、Claude、编辑器与包管理工具。可选缓存和至少 30 天的旧 .log 文件。项目依赖、构建产物、虚拟环境和模型等只显示占用。选择停止中的发行版可能启动它。Windows 清理使用回收站，WSL 删除需要确认且无法通过 Windows 回收站撤销。
+- **设置 → 历史与备份**　可筛选、导出 CSV 和清空操作历史。默认保留 90 天，清空历史不会删除注册表备份。导入 .reg 前校验内容、请求确认并备份受影响的注册表状态，未知来源需额外确认。普通文件仅提供回收站入口，永久删除或清空回收站后无法通过本工具恢复。
 - **空间迁移**　下载目录和 npm、pip 缓存可迁移到另一块非系统固定 NTFS 卷的空目录。先关闭占用文件的应用，执行预检，复制并通过 SHA-256 校验后切换设置。新启动的终端才会识别缓存环境变量变更。确认应用可正常使用后，再单独清理原文件。清理前可以尝试回滚，中断后可从待处理记录重新校验。文件冲突需人工核对。Docker、WSL 和 AI 模型提供占用分析及手动迁移指引。
 
 白名单和规则保存在 `%LOCALAPPDATA%\SysClean\policy.json`。同一目录下的 `History` 和 `Migration` 分别存放操作历史和迁移记录。历史和导出的 CSV 可能包含本机路径，分享前请检查内容。

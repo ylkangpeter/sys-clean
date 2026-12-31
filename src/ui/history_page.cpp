@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -59,6 +60,7 @@ enum CtlId : int {
     ID_HIST_SUMMARY,
     ID_HIST_LIST,
     ID_HIST_DET_LBL,
+    ID_HIST_COPY,
     ID_HIST_DETAIL,
     ID_HIST_EXPORT,
     ID_HIST_RECYCLE,
@@ -77,10 +79,121 @@ enum CtlId : int {
     ID_BKP_DETAIL,
     ID_BKP_IMPORT,
     ID_BKP_DELETE,
+    ID_BKP_COPY,
     ID_BKP_RESULT_HINT,
 
     ID_STATUS
 };
+
+enum ContextCmd : UINT {
+    CMD_HIST_COPY_TARGET = 5101,
+    CMD_HIST_COPY_ID,
+    CMD_HIST_COPY_BACKUP,
+    CMD_HIST_RESET_COLS,
+    CMD_BKP_INSPECT = 5201,
+    CMD_BKP_COPY_PATH,
+    CMD_BKP_COPY_SHA,
+    CMD_BKP_OPEN_DIR,
+    CMD_BKP_RESET_COLS
+};
+
+bool CopyTextToClipboard(HWND owner, const std::wstring& value) {
+    if (value.empty()) return false;
+    if (!OpenClipboard(owner)) return false;
+    EmptyClipboard();
+    const size_t bytes = (value.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!mem) {
+        CloseClipboard();
+        return false;
+    }
+    void* dst = GlobalLock(mem);
+    if (!dst) {
+        GlobalFree(mem);
+        CloseClipboard();
+        return false;
+    }
+    memcpy(dst, value.c_str(), bytes);
+    GlobalUnlock(mem);
+    if (!SetClipboardData(CF_UNICODETEXT, mem)) {
+        GlobalFree(mem);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
+void ApplyStaticStyle(HWND h, LONG_PTR extra) {
+    if (!h) return;
+    SetWindowLongPtrW(h, GWL_STYLE, GetWindowLongPtrW(h, GWL_STYLE) | extra);
+}
+
+void RightAlignListColumns(HWND listView, std::initializer_list<int> cols) {
+    if (!listView) return;
+    for (int col : cols) {
+        LVCOLUMNW lvc{};
+        lvc.mask = LVCF_FMT;
+        if (ListView_GetColumn(listView, col, &lvc)) {
+            lvc.fmt = (lvc.fmt & ~LVCFMT_JUSTIFYMASK) | LVCFMT_RIGHT;
+            ListView_SetColumn(listView, col, &lvc);
+        }
+    }
+}
+
+void SetHeaderSortIndicator(HWND listView, int sortCol, bool ascending) {
+    HWND header = listView ? ListView_GetHeader(listView) : nullptr;
+    if (!header) return;
+    const int count = Header_GetItemCount(header);
+    for (int i = 0; i < count; ++i) {
+        HDITEMW hdi{};
+        hdi.mask = HDI_FORMAT;
+        if (!Header_GetItem(header, i, &hdi)) continue;
+        hdi.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
+        if (i == sortCol) hdi.fmt |= ascending ? HDF_SORTUP : HDF_SORTDOWN;
+        Header_SetItem(header, i, &hdi);
+    }
+}
+
+void ResetListColumnWidths(HWND listView, const std::vector<int>& widths, int dpi) {
+    if (!listView) return;
+    for (size_t i = 0; i < widths.size(); ++i) {
+        ListView_SetColumnWidth(listView, static_cast<int>(i), MulDiv(widths[i], dpi, 96));
+    }
+}
+
+bool IsCanceledStatus(const std::wstring& status) {
+    return status.find(L"取消") != std::wstring::npos ||
+           util::ToLower(status).find(L"cancel") != std::wstring::npos;
+}
+
+bool IsFailureStatus(const std::wstring& status) {
+    const std::wstring low = util::ToLower(status);
+    return status.find(L"失败") != std::wstring::npos ||
+           status.find(L"冲突") != std::wstring::npos ||
+           low.find(L"fail") != std::wstring::npos ||
+           low.find(L"conflict") != std::wstring::npos ||
+           low.find(L"error") != std::wstring::npos;
+}
+
+bool IsPartialStatus(const std::wstring& status) {
+    const std::wstring low = util::ToLower(status);
+    return status.find(L"部分") != std::wstring::npos ||
+           status.find(L"未完成") != std::wstring::npos ||
+           low.find(L"partial") != std::wstring::npos ||
+           low.find(L"warn") != std::wstring::npos;
+}
+
+bool IsSuccessStatus(const std::wstring& status) {
+    const std::wstring low = util::ToLower(status);
+    return status.find(L"成功") != std::wstring::npos ||
+           status.find(L"完成") != std::wstring::npos ||
+           status.find(L"已清理") != std::wstring::npos ||
+           status.find(L"已回滚") != std::wstring::npos ||
+           low.find(L"succeed") != std::wstring::npos ||
+           low.find(L"complete") != std::wstring::npos ||
+           low.find(L"success") != std::wstring::npos;
+}
 
 std::wstring ToCrLf(const std::wstring& s) {
     std::wstring out;
@@ -164,9 +277,22 @@ struct HistoryViewModel {
     std::wstring searchText;
     int selectedHistoryIdx = -1;
     int selectedBackupIdx = -1;
+    int histSortCol = 0;
+    bool histSortAsc = false;
+    int bkpSortCol = 1;
+    bool bkpSortAsc = false;
 
     std::vector<std::wstring> distinctActions;
     std::vector<std::wstring> distinctStatuses;
+
+    int ActiveFilterCount() const {
+        int n = 0;
+        if (dateRangeIndex != 0) ++n;
+        if (!actionFilter.empty()) ++n;
+        if (!statusFilter.empty()) ++n;
+        if (!searchText.empty()) ++n;
+        return n;
+    }
 
     static uint64_t ComputeFromUnix(int rangeIdx, uint64_t nowUnix) {
         uint64_t span = 0;
@@ -191,6 +317,78 @@ struct HistoryViewModel {
         distinctStatuses.assign(statuses.begin(), statuses.end());
     }
 
+    void SortFilteredRecords(int col, bool asc, bool keepSelection = false) {
+        std::wstring keepId;
+        if (keepSelection && selectedHistoryIdx >= 0 && selectedHistoryIdx < static_cast<int>(filteredRecords.size())) {
+            keepId = filteredRecords[static_cast<size_t>(selectedHistoryIdx)].id;
+        }
+        histSortCol = col;
+        histSortAsc = asc;
+        auto cmpText = [](const std::wstring& a, const std::wstring& b) {
+            return _wcsicmp(a.c_str(), b.c_str());
+        };
+        std::stable_sort(filteredRecords.begin(), filteredRecords.end(), [&](const HistoryRecord& a, const HistoryRecord& b) {
+            int c = 0;
+            switch (col) {
+                case 0: c = (a.timestampUnix < b.timestampUnix) ? -1 : (a.timestampUnix > b.timestampUnix ? 1 : 0); break;
+                case 1: c = cmpText(a.action, b.action); break;
+                case 2: c = cmpText(a.target, b.target); break;
+                case 3: c = cmpText(a.status, b.status); break;
+                case 4: c = (a.itemCount < b.itemCount) ? -1 : (a.itemCount > b.itemCount ? 1 : 0); break;
+                case 5: c = (a.bytesFreed < b.bytesFreed) ? -1 : (a.bytesFreed > b.bytesFreed ? 1 : 0); break;
+                case 6: c = (a.bytesRecycled < b.bytesRecycled) ? -1 : (a.bytesRecycled > b.bytesRecycled ? 1 : 0); break;
+                case 7: c = cmpText(util::GetFileName(a.backupFile), util::GetFileName(b.backupFile)); break;
+                case 8: c = cmpText(a.id, b.id); break;
+                default: c = 0; break;
+            }
+            return asc ? (c < 0) : (c > 0);
+        });
+        if (!keepId.empty()) {
+            for (size_t i = 0; i < filteredRecords.size(); ++i) {
+                if (filteredRecords[i].id == keepId) {
+                    selectedHistoryIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+    }
+
+    void SortBackups(int col, bool asc, bool keepSelection = false) {
+        std::wstring keepPath;
+        if (keepSelection && selectedBackupIdx >= 0 && selectedBackupIdx < static_cast<int>(backups.size())) {
+            keepPath = backups[static_cast<size_t>(selectedBackupIdx)].filePath;
+        }
+        bkpSortCol = col;
+        bkpSortAsc = asc;
+        auto cmpText = [](const std::wstring& a, const std::wstring& b) {
+            return _wcsicmp(a.c_str(), b.c_str());
+        };
+        std::stable_sort(backups.begin(), backups.end(), [&](const BackupFileInfo& a, const BackupFileInfo& b) {
+            int c = 0;
+            switch (col) {
+                case 0: c = cmpText(a.fileName, b.fileName); break;
+                case 1: c = (a.lastWriteUnix < b.lastWriteUnix) ? -1 : (a.lastWriteUnix > b.lastWriteUnix ? 1 : 0); break;
+                case 2: c = (a.fileSizeBytes < b.fileSizeBytes) ? -1 : (a.fileSizeBytes > b.fileSizeBytes ? 1 : 0); break;
+                case 3:
+                    c = (a.keyCount < b.keyCount) ? -1 : (a.keyCount > b.keyCount ? 1 :
+                        (a.valueCount < b.valueCount ? -1 : (a.valueCount > b.valueCount ? 1 : 0)));
+                    break;
+                case 4: c = cmpText(FormatBackupStatus(a), FormatBackupStatus(b)); break;
+                case 5: c = cmpText(a.sha256Hex, b.sha256Hex); break;
+                default: c = 0; break;
+            }
+            return asc ? (c < 0) : (c > 0);
+        });
+        if (!keepPath.empty()) {
+            for (size_t i = 0; i < backups.size(); ++i) {
+                if (util::EqualsI(backups[i].filePath, keepPath)) {
+                    selectedBackupIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+    }
+
     void ApplyFilter(const OperationHistory& history, uint64_t nowUnix) {
         HistoryFilter f;
         f.searchText = searchText;
@@ -200,6 +398,7 @@ struct HistoryViewModel {
         f.toUnix = 0;
         f.maxResults = 2000;
         filteredRecords = history.Filter(allRecords, f);
+        SortFilteredRecords(histSortCol, histSortAsc, false);
         if (filteredRecords.empty()) {
             selectedHistoryIdx = -1;
         } else if (selectedHistoryIdx < 0 || selectedHistoryIdx >= static_cast<int>(filteredRecords.size())) {
@@ -222,6 +421,9 @@ struct HistoryViewModel {
         }
         std::wstring s = sysclean::i18n::Text(L"显示 ") + util::FormatCount(filteredRecords.size()) + L" / " +
                          util::FormatCount(allRecords.size()) + sysclean::i18n::Text(L" 条记录");
+        if (const int active = ActiveFilterCount(); active > 0) {
+            s += L" · " + std::wstring(sysclean::i18n::Text(L"已生效筛选: ")) + std::to_wstring(active);
+        }
         if (freed > 0) s += sysclean::i18n::Text(L" · 累计释放 ") + util::FormatBytes(freed);
         if (recycled > 0) s += sysclean::i18n::Text(L" · 累计回收 ") + util::FormatBytes(recycled);
         if (skippedCorruptLines > 0) {
@@ -232,9 +434,26 @@ struct HistoryViewModel {
 
     std::wstring BuildHistoryDetails(int idx) const {
         if (idx < 0 || idx >= static_cast<int>(filteredRecords.size())) {
-            return filteredRecords.empty() ? sysclean::i18n::Text(L"暂无符合筛选条件的操作记录。") : sysclean::i18n::Text(L"请在上方列表中选择一条记录查看详情。");
+            if (allRecords.empty()) return sysclean::i18n::Text(L"操作历史为空，尚无已记录的操作。");
+            if (filteredRecords.empty()) return sysclean::i18n::Text(L"没有匹配当前筛选条件的操作记录，可点击“重置”清空筛选。");
+            return sysclean::i18n::Text(L"请在上方列表中选择一条记录查看详情。");
         }
-        return OperationHistory::FormatDetails(filteredRecords[static_cast<size_t>(idx)]);
+        const auto& record = filteredRecords[static_cast<size_t>(idx)];
+        std::wstring details = OperationHistory::FormatDetails(record);
+        if (IsCanceledStatus(record.status)) {
+            if (record.itemCount > 0 || record.bytesFreed > 0 || record.bytesRecycled > 0) {
+                details += L"\r\n" + std::wstring(sysclean::i18n::Text(L"已取消，但已处理 ")) +
+                           util::FormatCount(static_cast<size_t>(record.itemCount)) +
+                           sysclean::i18n::Text(L" 项（永久释放 ") + util::FormatBytes(record.bytesFreed) +
+                           sysclean::i18n::Text(L"，移入回收站 ") + util::FormatBytes(record.bytesRecycled) +
+                           sysclean::i18n::Text(L"）；取消不代表回滚。") + L"\r\n";
+            } else {
+                details += sysclean::i18n::Text(L"\r\n取消不代表回滚；上方数量和容量为已记录的处理结果。\r\n");
+            }
+        }
+        if (util::EndsWithI(record.backupFile, L".reg"))
+            details += sysclean::i18n::Text(L"注册表备份仅用于注册表恢复，不能恢复已删除的文件。\r\n");
+        return details;
     }
 
     static std::wstring FormatBackupStatus(const BackupFileInfo& b) {
@@ -404,6 +623,7 @@ struct HistoryViewModel {
 
 class HistoryWindow final : public ToolWindow {
 public:
+    SIZE designSize() const override {return {896,528};}
     explicit HistoryWindow(bool smokeMode)
         : smoke_(smokeMode) {
         if (!smoke_) {
@@ -412,72 +632,107 @@ public:
         }
     }
 
-    ~HistoryWindow() override {
-        if (darkEditBg_) DeleteObject(darkEditBg_);
-    }
-
     void init() override {
-        if (dark) darkEditBg_ = CreateSolidBrush(RGB(29, 35, 45));
-
-        // Top navigation bar
-        button(ID_TAB_HISTORY, sysclean::i18n::Text(L"▸ 历史操作记录"), 16, 12, 170, 32);
-        button(ID_TAB_BACKUPS, sysclean::i18n::Text(L"注册表备份与恢复"), 194, 12, 186, 32);
+        // Top navigation bar (fits 896x528 collapsed-nav viewport & expands smoothly)
+        button(ID_TAB_HISTORY, sysclean::i18n::Text(L"历史操作记录"), 16, 8, 178, 32);
+        button(ID_TAB_BACKUPS, sysclean::i18n::Text(L"注册表备份与恢复"), 202, 8, 224, 32);
         label(ID_LBL_DIR, smoke_ ? sysclean::i18n::Text(L"冒烟模式：仅演示内存数据，不访问或修改真实用户数据") : (sysclean::i18n::Text(L"历史目录: ") + historyDir_),
-              394, 19, 546, 20);
+              438, 15, 442, 20);
+        ApplyStaticStyle(ctl(ID_LBL_DIR), SS_PATHELLIPSIS);
 
-        // View 0: History filters + list + details + actions
-        label(ID_HIST_DATE_LBL, sysclean::i18n::Text(L"时间:"), 16, 58, 38, 22);
-        add(ID_HIST_DATE, WC_COMBOBOXW, L"", 54, 54, 118, 180, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
+        // View 0: 2-row filter bar + list + details + actions (English & narrow-screen safe)
+        label(ID_HIST_DATE_LBL, sysclean::i18n::Text(L"时间:"), 16, 53, 46, 20);
+        add(ID_HIST_DATE, WC_COMBOBOXW, L"", 64, 49, 124, 180, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
         for (const wchar_t* s : {sysclean::i18n::Text(L"全部时间"), sysclean::i18n::Text(L"近 24 小时"), sysclean::i18n::Text(L"近 7 天"), sysclean::i18n::Text(L"近 30 天"), sysclean::i18n::Text(L"近 90 天")}) {
             SendMessageW(ctl(ID_HIST_DATE), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s));
         }
         SendMessageW(ctl(ID_HIST_DATE), CB_SETCURSEL, 0, 0);
 
-        label(ID_HIST_ACTION_LBL, sysclean::i18n::Text(L"类型:"), 180, 58, 38, 22);
-        add(ID_HIST_ACTION, WC_COMBOBOXW, L"", 218, 54, 142, 220, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-        label(ID_HIST_STATUS_LBL, sysclean::i18n::Text(L"状态:"), 368, 58, 38, 22);
-        add(ID_HIST_STATUS, WC_COMBOBOXW, L"", 406, 54, 112, 180, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-        label(ID_HIST_SEARCH_LBL, sysclean::i18n::Text(L"搜索:"), 526, 58, 38, 22);
-        edit(ID_HIST_SEARCH, L"", 564, 54, 206, 26);
-        button(ID_HIST_RESET, sysclean::i18n::Text(L"重置"), 778, 53, 72, 28);
-        button(ID_HIST_REFRESH, sysclean::i18n::Text(L"刷新"), 858, 53, 82, 28);
+        label(ID_HIST_ACTION_LBL, sysclean::i18n::Text(L"类型:"), 198, 53, 46, 20);
+        add(ID_HIST_ACTION, WC_COMBOBOXW, L"", 246, 49, 152, 220, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
+        label(ID_HIST_STATUS_LBL, sysclean::i18n::Text(L"状态:"), 408, 53, 54, 20);
+        add(ID_HIST_STATUS, WC_COMBOBOXW, L"", 464, 49, 128, 180, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
+        button(ID_HIST_RESET, sysclean::i18n::Text(L"重置"), 698, 48, 88, 28);
+        button(ID_HIST_REFRESH, sysclean::i18n::Text(L"刷新"), 794, 48, 86, 28);
 
-        label(ID_HIST_SUMMARY, sysclean::i18n::Text(L"就绪"), 16, 88, 924, 20);
-        list(ID_HIST_LIST, 16, 112, 924, 250, {
-            {sysclean::i18n::Text(L"时间"), 146}, {sysclean::i18n::Text(L"操作类型"), 128}, {sysclean::i18n::Text(L"目标对象"), 276},
-            {sysclean::i18n::Text(L"状态"), 88}, {sysclean::i18n::Text(L"数量"), 62}, {sysclean::i18n::Text(L"释放/回收"), 104}, {sysclean::i18n::Text(L"备份"), 92}
-        });
-        label(ID_HIST_DET_LBL, sysclean::i18n::Text(L"操作详情"), 16, 368, 200, 20);
-        add(ID_HIST_DETAIL, L"EDIT", L"", 16, 390, 924, 144,
+        label(ID_HIST_SEARCH_LBL, sysclean::i18n::Text(L"搜索:"), 16, 87, 56, 20);
+        edit(ID_HIST_SEARCH, L"", 74, 83, 280, 26);
+        label(ID_HIST_SUMMARY, sysclean::i18n::Text(L"就绪"), 366, 87, 514, 20);
+        ApplyStaticStyle(ctl(ID_HIST_SUMMARY), SS_ENDELLIPSIS);
+
+        histColWidths_ = {152, 114, 220, 88, 80, 104, 104, 130, 150};
+        list(ID_HIST_LIST, 16, 118, 864, 190, {
+            {sysclean::i18n::Text(L"时间"), histColWidths_[0]},
+            {sysclean::i18n::Text(L"操作类型"), histColWidths_[1]},
+            {sysclean::i18n::Text(L"目标对象"), histColWidths_[2]},
+            {sysclean::i18n::Text(L"状态"), histColWidths_[3]},
+            {sysclean::i18n::Text(L"数量"), histColWidths_[4]},
+            {sysclean::i18n::Text(L"永久释放"), histColWidths_[5]},
+            {sysclean::i18n::Text(L"移入回收站"), histColWidths_[6]},
+            {sysclean::i18n::Text(L"备份"), histColWidths_[7]},
+            {sysclean::i18n::Text(L"记录 ID"), histColWidths_[8]}
+        }, false, true, 2);
+        RightAlignListColumns(ctl(ID_HIST_LIST), {4, 5, 6});
+        SetHeaderSortIndicator(ctl(ID_HIST_LIST), vm_.histSortCol, vm_.histSortAsc);
+
+        label(ID_HIST_DET_LBL, sysclean::i18n::Text(L"操作详情"), 16, 316, 260, 20);
+        button(ID_HIST_COPY, sysclean::i18n::Text(L"复制完整路径"), 752, 312, 128, 26);
+        add(ID_HIST_DETAIL, L"EDIT", L"", 16, 342, 864, 110,
             WS_TABSTOP | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
 
-        button(ID_HIST_EXPORT, sysclean::i18n::Text(L"导出 CSV..."), 16, 544, 136, 32);
-        button(ID_HIST_RECYCLE, sysclean::i18n::Text(L"打开回收站"), 162, 544, 120, 32);
-        button(ID_HIST_CLEAR, sysclean::i18n::Text(L"清除历史记录"), 796, 544, 144, 32);
+        button(ID_HIST_EXPORT, sysclean::i18n::Text(L"导出 CSV..."), 16, 460, 128, 32);
+        button(ID_HIST_RECYCLE, sysclean::i18n::Text(L"打开回收站"), 152, 460, 150, 32);
+        button(ID_HIST_CLEAR, sysclean::i18n::Text(L"清除历史记录"), 746, 460, 134, 32);
 
         // View 1: Registry backups + inspection + import/delete
-        label(ID_BKP_SUMMARY, sysclean::i18n::Text(L"就绪"), 16, 58, 636, 22);
-        button(ID_BKP_OPENDIR, sysclean::i18n::Text(L"打开备份目录"), 660, 53, 116, 30);
-        button(ID_BKP_INSPECT, sysclean::i18n::Text(L"检查"), 784, 53, 76, 30);
-        button(ID_BKP_REFRESH, sysclean::i18n::Text(L"刷新"), 868, 53, 72, 30);
+        label(ID_BKP_SUMMARY, sysclean::i18n::Text(L"就绪"), 16, 53, 502, 20);
+        ApplyStaticStyle(ctl(ID_BKP_SUMMARY), SS_ENDELLIPSIS);
+        button(ID_BKP_OPENDIR, sysclean::i18n::Text(L"打开备份目录"), 528, 48, 164, 28);
+        button(ID_BKP_INSPECT, sysclean::i18n::Text(L"检查"), 700, 48, 86, 28);
+        button(ID_BKP_REFRESH, sysclean::i18n::Text(L"刷新"), 794, 48, 86, 28);
 
-        list(ID_BKP_LIST, 16, 90, 924, 228, {
-            {sysclean::i18n::Text(L"备份文件名"), 270}, {sysclean::i18n::Text(L"修改时间"), 146}, {sysclean::i18n::Text(L"大小"), 82},
-            {sysclean::i18n::Text(L"键/值数"), 82}, {sysclean::i18n::Text(L"来源与安全状态"), 194}, {sysclean::i18n::Text(L"SHA-256 前缀"), 126}
-        });
-        button(ID_BKP_MODE_INFO, sysclean::i18n::Text(L"▸ 概览与警告"), 16, 326, 108, 26);
-        button(ID_BKP_MODE_KEYS, sysclean::i18n::Text(L"受影响键"), 130, 326, 108, 26);
-        button(ID_BKP_MODE_RAW, sysclean::i18n::Text(L"文件内容"), 244, 326, 108, 26);
-        label(ID_BKP_ORIGIN_HINT, L"", 364, 330, 576, 20);
-        add(ID_BKP_DETAIL, L"EDIT", L"", 16, 358, 924, 176,
+        bkpColWidths_ = {256, 152, 92, 88, 198, 126};
+        list(ID_BKP_LIST, 16, 84, 864, 200, {
+            {sysclean::i18n::Text(L"备份文件名"), bkpColWidths_[0]},
+            {sysclean::i18n::Text(L"修改时间"), bkpColWidths_[1]},
+            {sysclean::i18n::Text(L"大小"), bkpColWidths_[2]},
+            {sysclean::i18n::Text(L"键/值数"), bkpColWidths_[3]},
+            {sysclean::i18n::Text(L"来源与安全状态"), bkpColWidths_[4]},
+            {sysclean::i18n::Text(L"SHA-256 前缀"), bkpColWidths_[5]}
+        }, false, true, 0);
+        RightAlignListColumns(ctl(ID_BKP_LIST), {2, 3});
+        SetHeaderSortIndicator(ctl(ID_BKP_LIST), vm_.bkpSortCol, vm_.bkpSortAsc);
+
+        button(ID_BKP_MODE_INFO, sysclean::i18n::Text(L"概览与警告"), 16, 292, 172, 28);
+        button(ID_BKP_MODE_KEYS, sysclean::i18n::Text(L"受影响键"), 194, 292, 122, 28);
+        button(ID_BKP_MODE_RAW, sysclean::i18n::Text(L"文件内容"), 322, 292, 122, 28);
+        label(ID_BKP_ORIGIN_HINT, L"", 454, 296, 426, 20);
+        ApplyStaticStyle(ctl(ID_BKP_ORIGIN_HINT), SS_ENDELLIPSIS);
+        add(ID_BKP_DETAIL, L"EDIT", L"", 16, 326, 864, 126,
             WS_TABSTOP | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
 
-        button(ID_BKP_IMPORT, sysclean::i18n::Text(L"安全导入备份..."), 16, 544, 170, 32);
-        button(ID_BKP_DELETE, sysclean::i18n::Text(L"删除备份"), 196, 544, 116, 32);
-        label(ID_BKP_RESULT_HINT, L"", 328, 550, 612, 20);
+        button(ID_BKP_IMPORT, sysclean::i18n::Text(L"安全导入备份..."), 16, 460, 186, 32);
+        button(ID_BKP_DELETE, sysclean::i18n::Text(L"删除备份"), 210, 460, 122, 32);
+        button(ID_BKP_COPY, sysclean::i18n::Text(L"复制完整路径"), 340, 460, 124, 32);
+        label(ID_BKP_RESULT_HINT, sysclean::i18n::Text(L"注册表恢复不能恢复已删除文件。"), 474, 466, 406, 20);
+        ApplyStaticStyle(ctl(ID_BKP_RESULT_HINT), SS_PATHELLIPSIS);
 
-        label(ID_STATUS, sysclean::i18n::Text(L"就绪"), 16, 586, 924, 22);
+        label(ID_STATUS, sysclean::i18n::Text(L"就绪"), 16, 498, 864, 22);
+        ApplyStaticStyle(ctl(ID_STATUS), SS_PATHELLIPSIS);
 
+        anchor({ID_LBL_DIR, ID_BKP_SUMMARY}, 0, 0, 1, 0);
+        anchor({ID_HIST_SEARCH}, 0, 0, 0.45f, 0);
+        anchor({ID_HIST_SUMMARY}, 0.45f, 0, 0.55f, 0);
+        anchor({ID_HIST_RESET, ID_HIST_REFRESH, ID_BKP_OPENDIR, ID_BKP_INSPECT, ID_BKP_REFRESH}, 1, 0, 0, 0);
+        anchor({ID_HIST_LIST, ID_BKP_LIST}, 0, 0, 1, 0.55f);
+        anchor({ID_HIST_DET_LBL, ID_BKP_MODE_INFO, ID_BKP_MODE_KEYS, ID_BKP_MODE_RAW}, 0, 0.55f, 0, 0);
+        anchor({ID_HIST_COPY}, 1, 0.55f, 0, 0);
+        anchor({ID_BKP_ORIGIN_HINT}, 0, 0.55f, 1, 0);
+        anchor({ID_HIST_DETAIL, ID_BKP_DETAIL}, 0, 0.55f, 1, 0.45f);
+        anchor({ID_HIST_EXPORT, ID_HIST_RECYCLE, ID_BKP_IMPORT, ID_BKP_DELETE, ID_BKP_COPY}, 0, 1, 0, 0);
+        anchor({ID_HIST_CLEAR}, 1, 1, 0, 0);
+        anchor({ID_STATUS, ID_BKP_RESULT_HINT}, 0, 1, 1, 0);
+        SetBackupMode(0);
         SwitchView(0);
         if (smoke_) {
             vm_.PopulateSmokeData(util::NowUnixSeconds());
@@ -528,6 +783,9 @@ public:
             case ID_HIST_CLEAR:
                 ClearHistoryAction();
                 break;
+            case ID_HIST_COPY:
+                CopySelectedHistoryTarget();
+                break;
 
             case ID_BKP_OPENDIR:
                 OpenBackupDirAction();
@@ -548,21 +806,70 @@ public:
             case ID_BKP_DELETE:
                 DeleteSelectedBackupAction();
                 break;
+            case ID_BKP_COPY:
+                CopySelectedBackupPath();
+                break;
             default: break;
         }
     }
 
     void notify(NMHDR* nm) override {
-        if (!nm || updating_ || nm->code != LVN_ITEMCHANGED) return;
-        auto* lv = reinterpret_cast<NMLISTVIEW*>(nm);
-        if (!(lv->uChanged & LVIF_STATE) || !(lv->uNewState & LVIS_SELECTED) || (lv->uOldState & LVIS_SELECTED)) return;
-        if (nm->idFrom == ID_HIST_LIST) {
-            vm_.selectedHistoryIdx = lv->iItem;
-            set(ID_HIST_DETAIL, ToCrLf(vm_.BuildHistoryDetails(lv->iItem)));
-        } else if (nm->idFrom == ID_BKP_LIST) {
-            vm_.selectedBackupIdx = lv->iItem;
-            RenderBackupDetails();
+        if (!nm || updating_) return;
+        if (nm->code == LVN_ITEMCHANGED) {
+            auto* lv = reinterpret_cast<NMLISTVIEW*>(nm);
+            if (!(lv->uChanged & LVIF_STATE) || !(lv->uNewState & LVIS_SELECTED) || (lv->uOldState & LVIS_SELECTED)) return;
+            if (nm->idFrom == ID_HIST_LIST) {
+                vm_.selectedHistoryIdx = lv->iItem;
+                set(ID_HIST_DETAIL, ToCrLf(vm_.BuildHistoryDetails(lv->iItem)));
+                UpdateHistoryActionState();
+            } else if (nm->idFrom == ID_BKP_LIST) {
+                vm_.selectedBackupIdx = lv->iItem;
+                RenderBackupDetails();
+            }
+            return;
         }
+        if (nm->code == LVN_COLUMNCLICK) {
+            auto* lv = reinterpret_cast<NMLISTVIEW*>(nm);
+            if (nm->idFrom == ID_HIST_LIST) {
+                const bool asc = (vm_.histSortCol == lv->iSubItem) ? !vm_.histSortAsc : (lv->iSubItem != 0 && lv->iSubItem != 4 && lv->iSubItem != 5 && lv->iSubItem != 6);
+                vm_.SortFilteredRecords(lv->iSubItem, asc, true);
+                RenderHistoryRows();
+            } else if (nm->idFrom == ID_BKP_LIST) {
+                const bool asc = (vm_.bkpSortCol == lv->iSubItem) ? !vm_.bkpSortAsc : (lv->iSubItem != 1 && lv->iSubItem != 2 && lv->iSubItem != 3);
+                vm_.SortBackups(lv->iSubItem, asc, true);
+                RenderBackups();
+            }
+            return;
+        }
+        if (nm->code == NM_DBLCLK && nm->idFrom == ID_BKP_LIST) {
+            InspectSelectedBackupAsync();
+            return;
+        }
+        if (nm->code == LVN_KEYDOWN) {
+            auto* kd = reinterpret_cast<NMLVKEYDOWN*>(nm);
+            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            if (ctrl && kd->wVKey == 'C') {
+                if (nm->idFrom == ID_HIST_LIST) CopySelectedHistoryTarget();
+                else if (nm->idFrom == ID_BKP_LIST) CopySelectedBackupPath();
+            } else if (ctrl && kd->wVKey == 'F' && vm_.activeView == 0) {
+                SetFocus(ctl(ID_HIST_SEARCH));
+                SendMessageW(ctl(ID_HIST_SEARCH), EM_SETSEL, 0, -1);
+            } else if (kd->wVKey == VK_F5 && !busy()) {
+                if (vm_.activeView == 0) command(ID_HIST_REFRESH, BN_CLICKED);
+                else command(ID_BKP_REFRESH, BN_CLICKED);
+            }
+            return;
+        }
+        if (nm->code == NM_RCLICK) {
+            if (nm->idFrom == ID_HIST_LIST) ShowHistoryContextMenu();
+            else if (nm->idFrom == ID_BKP_LIST) ShowBackupContextMenu();
+            return;
+        }
+    }
+
+    void onLayout() override {
+        fitListColumns(ctl(ID_HIST_LIST));
+        fitListColumns(ctl(ID_BKP_LIST));
     }
 
     void onAsyncFailed() override {
@@ -571,6 +878,13 @@ public:
     }
 
     bool message(UINT msg, WPARAM wp, LPARAM lp, LRESULT& res) override {
+        if (msg == WM_NOTIFY && lp) {
+            auto* nm = reinterpret_cast<NMHDR*>(lp);
+            if (nm->code == NM_CUSTOMDRAW && (nm->idFrom == ID_HIST_LIST || nm->idFrom == ID_BKP_LIST)) {
+                res = HandleListCustomDraw(static_cast<int>(nm->idFrom), reinterpret_cast<NMLVCUSTOMDRAW*>(lp));
+                return true;
+            }
+        }
         if (msg == kMsgImportConfirm) {
             std::shared_ptr<ImportConfirmPacket> pkt;
             {
@@ -609,18 +923,6 @@ public:
             res = 0;
             return true;
         }
-        if (dark && darkEditBg_ && (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX || msg == WM_CTLCOLORSTATIC)) {
-            HDC hdc = reinterpret_cast<HDC>(wp);
-            SetTextColor(hdc, RGB(232, 237, 245));
-            SetBkColor(hdc, RGB(29, 35, 45));
-            if (msg == WM_CTLCOLORSTATIC) {
-                HWND target = reinterpret_cast<HWND>(lp);
-                int cid = target ? GetDlgCtrlID(target) : 0;
-                if (cid != ID_HIST_DETAIL && cid != ID_BKP_DETAIL) return false;
-            }
-            res = reinterpret_cast<LRESULT>(darkEditBg_);
-            return true;
-        }
         return false;
     }
 
@@ -630,8 +932,9 @@ private:
     bool updating_ = false;
     std::wstring historyDir_;
     std::wstring backupDir_;
+    std::vector<int> histColWidths_;
+    std::vector<int> bkpColWidths_;
     HistoryViewModel vm_;
-    HBRUSH darkEditBg_ = nullptr;
     std::mutex importConfirmMu_;
     std::shared_ptr<ImportConfirmPacket> activeImportConfirm_;
 
@@ -650,22 +953,140 @@ private:
         for (int id : ids) {
             if (HWND h = ctl(id)) EnableWindow(h, enabled ? TRUE : FALSE);
         }
+        UpdateHistoryActionState();
         UpdateBackupActionState();
+    }
+
+    void UpdateHistoryActionState() {
+        const bool hasSel = vm_.selectedHistoryIdx >= 0 &&
+                            vm_.selectedHistoryIdx < static_cast<int>(vm_.filteredRecords.size());
+        if (HWND h = ctl(ID_HIST_COPY)) EnableWindow(h, hasSel ? TRUE : FALSE);
+        highlight(ID_HIST_RESET, vm_.ActiveFilterCount() > 0);
     }
 
     void UpdateBackupActionState() {
         bool canAct = !busy() && vm_.selectedBackupIdx >= 0 &&
                       vm_.selectedBackupIdx < static_cast<int>(vm_.backups.size());
+        bool hasSel = vm_.selectedBackupIdx >= 0 &&
+                      vm_.selectedBackupIdx < static_cast<int>(vm_.backups.size());
         bool canImport = canAct && HistoryViewModel::CanImportBackup(vm_.backups[static_cast<size_t>(vm_.selectedBackupIdx)]);
         if (HWND h = ctl(ID_BKP_IMPORT)) EnableWindow(h, canImport ? TRUE : FALSE);
         if (HWND h = ctl(ID_BKP_DELETE)) EnableWindow(h, canAct ? TRUE : FALSE);
         if (HWND h = ctl(ID_BKP_INSPECT)) EnableWindow(h, canAct ? TRUE : FALSE);
+        if (HWND h = ctl(ID_BKP_COPY)) EnableWindow(h, hasSel ? TRUE : FALSE);
+    }
+
+    void CopyAndReport(const std::wstring& value) {
+        if (value.empty()) {
+            set(ID_STATUS, sysclean::i18n::Text(L"当前没有可复制内容。"));
+            return;
+        }
+        if (CopyTextToClipboard(hwnd, value)) {
+            set(ID_STATUS, sysclean::i18n::Text(L"已复制: ") + value);
+        }
+    }
+
+    void CopySelectedHistoryTarget() {
+        if (vm_.selectedHistoryIdx < 0 || vm_.selectedHistoryIdx >= static_cast<int>(vm_.filteredRecords.size())) return;
+        const auto& r = vm_.filteredRecords[static_cast<size_t>(vm_.selectedHistoryIdx)];
+        CopyAndReport(!r.target.empty() ? r.target : r.id);
+    }
+
+    void CopySelectedBackupPath() {
+        if (vm_.selectedBackupIdx < 0 || vm_.selectedBackupIdx >= static_cast<int>(vm_.backups.size())) return;
+        CopyAndReport(vm_.backups[static_cast<size_t>(vm_.selectedBackupIdx)].filePath);
+    }
+
+    void ShowHistoryContextMenu() {
+        const bool hasSel = vm_.selectedHistoryIdx >= 0 && vm_.selectedHistoryIdx < static_cast<int>(vm_.filteredRecords.size());
+        const bool hasBkp = hasSel && !vm_.filteredRecords[static_cast<size_t>(vm_.selectedHistoryIdx)].backupFile.empty();
+        std::vector<PopupItem> items = {
+            {sysclean::i18n::Text(L"复制目标对象"), CMD_HIST_COPY_TARGET, hasSel, false, false},
+            {sysclean::i18n::Text(L"复制记录 ID"), CMD_HIST_COPY_ID, hasSel, false, false},
+            {sysclean::i18n::Text(L"复制备份文件名"), CMD_HIST_COPY_BACKUP, hasBkp, false, false},
+            {L"", 0, false, true, false},
+            {sysclean::i18n::Text(L"恢复默认列宽"), CMD_HIST_RESET_COLS, true, false, false}
+        };
+        POINT pt{};
+        GetCursorPos(&pt);
+        const UINT cmd = popupMenu(items, pt);
+        if (cmd == CMD_HIST_RESET_COLS) {
+            ResetListColumnWidths(ctl(ID_HIST_LIST), histColWidths_, dpi);
+            fitListColumns(ctl(ID_HIST_LIST));
+            return;
+        }
+        if (!hasSel) return;
+        const auto& r = vm_.filteredRecords[static_cast<size_t>(vm_.selectedHistoryIdx)];
+        if (cmd == CMD_HIST_COPY_TARGET) CopyAndReport(r.target);
+        else if (cmd == CMD_HIST_COPY_ID) CopyAndReport(r.id);
+        else if (cmd == CMD_HIST_COPY_BACKUP) CopyAndReport(r.backupFile);
+    }
+
+    void ShowBackupContextMenu() {
+        const bool hasSel = vm_.selectedBackupIdx >= 0 && vm_.selectedBackupIdx < static_cast<int>(vm_.backups.size());
+        const bool hasSha = hasSel && !vm_.backups[static_cast<size_t>(vm_.selectedBackupIdx)].sha256Hex.empty();
+        std::vector<PopupItem> items = {
+            {sysclean::i18n::Text(L"检查"), CMD_BKP_INSPECT, !busy() && hasSel, false, false},
+            {sysclean::i18n::Text(L"复制完整路径"), CMD_BKP_COPY_PATH, hasSel, false, false},
+            {sysclean::i18n::Text(L"复制 SHA-256"), CMD_BKP_COPY_SHA, hasSha, false, false},
+            {sysclean::i18n::Text(L"打开所在目录"), CMD_BKP_OPEN_DIR, hasSel, false, false},
+            {L"", 0, false, true, false},
+            {sysclean::i18n::Text(L"恢复默认列宽"), CMD_BKP_RESET_COLS, true, false, false}
+        };
+        POINT pt{};
+        GetCursorPos(&pt);
+        const UINT cmd = popupMenu(items, pt);
+        if (cmd == CMD_BKP_RESET_COLS) {
+            ResetListColumnWidths(ctl(ID_BKP_LIST), bkpColWidths_, dpi);
+            fitListColumns(ctl(ID_BKP_LIST));
+            return;
+        }
+        if (!hasSel) return;
+        const auto& b = vm_.backups[static_cast<size_t>(vm_.selectedBackupIdx)];
+        if (cmd == CMD_BKP_INSPECT) InspectSelectedBackupAsync();
+        else if (cmd == CMD_BKP_COPY_PATH) CopyAndReport(b.filePath);
+        else if (cmd == CMD_BKP_COPY_SHA) CopyAndReport(b.sha256Hex);
+        else if (cmd == CMD_BKP_OPEN_DIR) OpenBackupDirAction();
+    }
+
+    LRESULT HandleListCustomDraw(int idFrom, NMLVCUSTOMDRAW* cd) const {
+        if (!cd) return CDRF_DODEFAULT;
+        if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+        if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) return CDRF_NOTIFYSUBITEMDRAW;
+        if (cd->nmcd.dwDrawStage != (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) return CDRF_DODEFAULT;
+        const Palette& pal = palette();
+        const size_t i = static_cast<size_t>(cd->nmcd.dwItemSpec);
+        cd->clrTextBk = pal.cardBg.ToColorRef();
+        cd->clrText = pal.textPrimary.ToColorRef();
+        if (idFrom == ID_HIST_LIST && i < vm_.filteredRecords.size()) {
+            if (cd->iSubItem == 3) {
+                const auto& st = vm_.filteredRecords[i].status;
+                if (IsFailureStatus(st) || IsCanceledStatus(st)) cd->clrText = pal.danger.ToColorRef();
+                else if (IsPartialStatus(st)) cd->clrText = pal.moderate.ToColorRef();
+                else if (IsSuccessStatus(st)) cd->clrText = pal.safe.ToColorRef();
+            } else if (cd->iSubItem == 8) {
+                cd->clrText = pal.textSecondary.ToColorRef();
+            }
+        } else if (idFrom == ID_BKP_LIST && i < vm_.backups.size()) {
+            const auto& b = vm_.backups[i];
+            if (cd->iSubItem == 4) {
+                if (!b.parseError.empty() || b.hasUnsafeDirectives || !b.isUtf16Le || !b.hasValidHeader)
+                    cd->clrText = pal.danger.ToColorRef();
+                else if (!b.trustedOrigin)
+                    cd->clrText = pal.moderate.ToColorRef();
+                else
+                    cd->clrText = pal.safe.ToColorRef();
+            } else if (cd->iSubItem == 5) {
+                cd->clrText = pal.textSecondary.ToColorRef();
+            }
+        }
+        return CDRF_NEWFONT;
     }
 
     void SwitchView(int viewIdx) {
         vm_.activeView = viewIdx;
-        set(ID_TAB_HISTORY, viewIdx == 0 ? sysclean::i18n::Text(L"▸ 历史操作记录") : sysclean::i18n::Text(L"历史操作记录"));
-        set(ID_TAB_BACKUPS, viewIdx == 1 ? sysclean::i18n::Text(L"▸ 注册表备份与恢复") : sysclean::i18n::Text(L"注册表备份与恢复"));
+        highlight(ID_TAB_HISTORY, viewIdx == 0);
+        highlight(ID_TAB_BACKUPS, viewIdx == 1);
         if (!smoke_) {
             set(ID_LBL_DIR, viewIdx == 0 ? (sysclean::i18n::Text(L"历史目录: ") + historyDir_) : (sysclean::i18n::Text(L"备份目录: ") + backupDir_));
         }
@@ -673,20 +1094,20 @@ private:
             ID_HIST_DATE_LBL, ID_HIST_DATE, ID_HIST_ACTION_LBL, ID_HIST_ACTION,
             ID_HIST_STATUS_LBL, ID_HIST_STATUS, ID_HIST_SEARCH_LBL, ID_HIST_SEARCH,
             ID_HIST_RESET, ID_HIST_REFRESH, ID_HIST_SUMMARY, ID_HIST_LIST,
-            ID_HIST_DET_LBL, ID_HIST_DETAIL, ID_HIST_EXPORT, ID_HIST_RECYCLE, ID_HIST_CLEAR
+            ID_HIST_DET_LBL, ID_HIST_COPY, ID_HIST_DETAIL, ID_HIST_EXPORT, ID_HIST_RECYCLE, ID_HIST_CLEAR
         }, viewIdx == 0);
         SetGroupVisible({
             ID_BKP_SUMMARY, ID_BKP_OPENDIR, ID_BKP_INSPECT, ID_BKP_REFRESH, ID_BKP_LIST,
             ID_BKP_MODE_INFO, ID_BKP_MODE_KEYS, ID_BKP_MODE_RAW, ID_BKP_ORIGIN_HINT,
-            ID_BKP_DETAIL, ID_BKP_IMPORT, ID_BKP_DELETE, ID_BKP_RESULT_HINT
+            ID_BKP_DETAIL, ID_BKP_IMPORT, ID_BKP_DELETE, ID_BKP_COPY, ID_BKP_RESULT_HINT
         }, viewIdx == 1);
     }
 
     void SetBackupMode(int mode) {
         vm_.backupMode = mode;
-        set(ID_BKP_MODE_INFO, mode == 0 ? sysclean::i18n::Text(L"▸ 概览与警告") : sysclean::i18n::Text(L"概览与警告"));
-        set(ID_BKP_MODE_KEYS, mode == 1 ? sysclean::i18n::Text(L"▸ 受影响键") : sysclean::i18n::Text(L"受影响键"));
-        set(ID_BKP_MODE_RAW, mode == 2 ? sysclean::i18n::Text(L"▸ 文件内容") : sysclean::i18n::Text(L"文件内容"));
+        highlight(ID_BKP_MODE_INFO, mode == 0);
+        highlight(ID_BKP_MODE_KEYS, mode == 1);
+        highlight(ID_BKP_MODE_RAW, mode == 2);
         RenderBackupDetails();
     }
 
@@ -736,27 +1157,41 @@ private:
     void ApplyAndRenderHistory() {
         OperationHistory h(historyDir_);
         vm_.ApplyFilter(h, util::NowUnixSeconds());
+        RenderHistoryRows();
+    }
+
+    void RenderHistoryRows() {
         updating_ = true;
+        HWND lv = ctl(ID_HIST_LIST);
+        SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
         clear(ID_HIST_LIST);
         for (const auto& r : vm_.filteredRecords) {
-            uint64_t space = r.bytesFreed + r.bytesRecycled;
             row(ID_HIST_LIST, {
                 r.timestampLocal.empty() ? FormatUnixLocal(r.timestampUnix) : r.timestampLocal,
                 sysclean::i18n::Display(r.action), r.target, sysclean::i18n::Display(r.status), util::FormatCount(static_cast<size_t>(r.itemCount)),
-                space > 0 ? util::FormatBytes(space) : L"-",
-                r.backupFile.empty() ? sysclean::i18n::Text(L"无") : util::GetFileName(r.backupFile)
+                util::FormatBytes(r.bytesFreed), util::FormatBytes(r.bytesRecycled),
+                r.backupFile.empty() ? sysclean::i18n::Text(L"无") : util::GetFileName(r.backupFile), r.id
             });
         }
         if (vm_.selectedHistoryIdx >= 0 && vm_.selectedHistoryIdx < static_cast<int>(vm_.filteredRecords.size())) {
-            ListView_SetItemState(ctl(ID_HIST_LIST), vm_.selectedHistoryIdx, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_SetItemState(lv, vm_.selectedHistoryIdx, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_EnsureVisible(lv, vm_.selectedHistoryIdx, FALSE);
         }
+        SetHeaderSortIndicator(lv, vm_.histSortCol, vm_.histSortAsc);
+        SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
+        fitListColumns(lv);
+        InvalidateRect(lv, nullptr, FALSE);
         updating_ = false;
         set(ID_HIST_SUMMARY, vm_.BuildHistorySummary());
         set(ID_HIST_DETAIL, ToCrLf(vm_.BuildHistoryDetails(vm_.selectedHistoryIdx)));
+        UpdateHistoryActionState();
     }
 
     void RenderBackups() {
+        vm_.SortBackups(vm_.bkpSortCol, vm_.bkpSortAsc, true);
         updating_ = true;
+        HWND lv = ctl(ID_BKP_LIST);
+        SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
         clear(ID_BKP_LIST);
         size_t unknownCount = 0;
         for (const auto& b : vm_.backups) {
@@ -770,8 +1205,13 @@ private:
         if (vm_.backups.empty()) vm_.selectedBackupIdx = -1;
         else if (vm_.selectedBackupIdx < 0 || vm_.selectedBackupIdx >= static_cast<int>(vm_.backups.size())) vm_.selectedBackupIdx = 0;
         if (vm_.selectedBackupIdx >= 0) {
-            ListView_SetItemState(ctl(ID_BKP_LIST), vm_.selectedBackupIdx, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_SetItemState(lv, vm_.selectedBackupIdx, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_EnsureVisible(lv, vm_.selectedBackupIdx, FALSE);
         }
+        SetHeaderSortIndicator(lv, vm_.bkpSortCol, vm_.bkpSortAsc);
+        SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
+        fitListColumns(lv);
+        InvalidateRect(lv, nullptr, FALSE);
         updating_ = false;
         std::wstring sum = sysclean::i18n::Text(L"共发现 ") + util::FormatCount(vm_.backups.size()) + sysclean::i18n::Text(L" 个注册表备份文件");
         if (unknownCount > 0) sum += sysclean::i18n::Text(L" · 注意: ") + util::FormatCount(unknownCount) + sysclean::i18n::Text(L" 个来源未知（导入需二次确认）");
@@ -845,7 +1285,7 @@ private:
     void ClearHistoryAction() {
         if (smoke_) { set(ID_STATUS, sysclean::i18n::Text(L"冒烟模式：不清除真实历史记录")); return; }
         if (busy()) return;
-        if (!confirm(sysclean::i18n::Text(L"确定要清除所有 SysClean 月度历史记录文件吗？\n\n注意：此操作仅清除历史日志，不会删除任何已清理的文件或注册表备份文件。"))) return;
+        if (!confirm(sysclean::i18n::Text(L"确定要清除所有 SysClean 月度历史记录文件吗？\n\n注意：此操作仅清除历史日志，不会删除任何已清理的文件或注册表备份文件。清除后，备份可能因缺少历史摘要而显示为未知来源。"))) return;
         SetActionsEnabled(false);
         set(ID_STATUS, sysclean::i18n::Text(L"正在清除历史日志..."));
         std::wstring dir = historyDir_;
@@ -1089,8 +1529,9 @@ void ShowHistory(HWND parent, bool dark, bool smoke) {
         ~Guard() { flag.store(false); }
     } guard{sOpen};
     HistoryWindow wnd(smoke);
-    wnd.show(parent, dark, sysclean::i18n::Text(L"SysClean — 操作历史与注册表备份"), 980, 680, smoke);
+    wnd.show(parent, dark, sysclean::i18n::Text(L"SysClean — 操作历史与注册表备份"), 896, 528, smoke);
 }
+std::unique_ptr<ToolWindow> MakeHistory(bool smoke) { return std::make_unique<HistoryWindow>(smoke); }
 
 bool TestHistoryUI(std::string& error) {
     struct LangGuard {

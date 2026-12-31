@@ -14,7 +14,10 @@
 #include <dwrite.h>
 #include <windows.h>
 
+#include "engine/visual.hpp"
 #include <atomic>
+#include <memory>
+#include <array>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -23,6 +26,7 @@
 
 namespace sysclean::ui {
 
+class ToolWindow;
 class MainWindow {
 public:
     MainWindow();
@@ -93,9 +97,8 @@ private:
 
     enum class HitKind {
         None,
-        MenuToggle, LanguageMenu, OpenDev, OpenSettings, OpenHistory, OpenMigration, OpenMap, OpenGrowth,
+        LanguageMenu, OpenDev, OpenSettings, OpenHistory, OpenMigration, OpenMap, OpenGrowth,
         SwitchTabCleaner,
-        SwitchTabSpaceDiff,
         SwitchTabUninstaller,
         SwitchTabStartup,
         SwitchTabSecurity,
@@ -186,7 +189,14 @@ private:
         WslToggleService,
         WslToggleCleanItem,
         WslRunClean,
-        WslCompactVhdx
+        WslCompactVhdx,
+        NavToggle, CleanerMore, CategoryMenu, ReviewSelected,
+#if __has_include("ui/tab_hits.inc")
+#include "ui/tab_hits.inc"
+#endif
+#if __has_include("ui/space_hits.inc")
+#include "ui/space_hits.inc"
+#endif
     };
 
     struct HitRect {
@@ -208,13 +218,14 @@ private:
 
     void OnPaint();
     void OnResize(UINT width, UINT height);
-    bool navOpen_=false;
-    float navOffset_=0,navMax_=0;
     bool TaskRunning() const;
-    void DrawNavigation(float w,float h);
+    void DrawNavigation();
+    void SyncNavButtons();
+    void EnsureNavFonts();
     void ShowProtectionMenu(float x,float y);
     void OpenPage(HitKind kind);
     void ShowLanguageMenu();
+    void ShowCleanerItemDetails(const HitRect& hit);
     void ApplyLanguageUi();
     void OnMouseMove(float x, float y);
     void RefreshProtection();
@@ -232,6 +243,7 @@ private:
     void PruneCleanedItems();
 
     void StartScan();
+    size_t HiddenSelectedCount() const;
     void StartClean();
     void CancelOperation();
     void JoinWorker();
@@ -246,6 +258,7 @@ private:
     void StartSpaceSnapshot();
     void CancelSpaceSnapshot();
     void JoinSpaceWorker();
+    void JoinSpaceInitWorker();
     void PickSpaceFolder();
     void StartDupScan();
     void CancelDupScan();
@@ -291,7 +304,46 @@ private:
 
     // Drawing helpers
     void DrawHeader(float w);
-    void DrawSidebar(float h);
+    IDWriteTextFormat* fmtPage_ = nullptr;
+    void DrawTab(const D2D1_RECT_F&,const wchar_t*,bool,bool);
+    void DrawSpaceHeader(float w);
+    bool HandleSpaceViewClick(const HitRect&);
+#if __has_include("ui/tab_members.inc")
+#include "ui/tab_members.inc"
+#endif
+#if __has_include("ui/space_members.inc")
+#include "ui/space_members.inc"
+#endif
+    std::array<std::unique_ptr<ToolWindow>,4> tools_;
+    int toolIndex_ = -1;
+    int navOverride_ = -1, keyboardHit_ = -1;
+    float navScroll_ = 0, navMax_ = 0;
+    HWND navTips_ = nullptr;
+    std::array<HWND,13> navButtons_{};
+    std::array<HitKind,13> navActions_{};
+    int navActive_ = -1;
+    int hoveredNav_ = -1;
+    HFONT navIconFont_ = nullptr;
+    HFONT navLabelFont_ = nullptr;
+    HFONT navChevronFont_ = nullptr;
+    UINT navFontDpi_ = 0;
+    static LRESULT CALLBACK NavButtonProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    float NavWidth() const;
+    float ContentWidth() const;
+    RECT ToolBounds() const;
+    void PlaceTool();
+    bool LeaveTool();
+    void PaintNavButton(const DRAWITEMSTRUCT&);
+    void CleanerMenu(bool categories);
+    void DrawScope(float w,float h);
+    void DrawBatch(float w,float h);
+    int Popup(const std::vector<std::wstring>&, int checked, POINT pt, bool above=false);
+    bool scanIncomplete_ = false;
+    bool showSelected_ = false;
+    std::wstring savedSearch_;
+    int savedCategory_=-1;
+    float savedScroll_=0;
+
     void DrawInspector(float w, float h);
     void DrawSpaceSidebar(float h);
     void DrawSpaceInspector(float w, float h);
@@ -335,10 +387,8 @@ private:
     ID2D1Factory* d2dFactory_ = nullptr;
     IDWriteFactory* dwriteFactory_ = nullptr;
     ID2D1HwndRenderTarget* rt_ = nullptr;
-    ID2D1Bitmap* logo_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;
 
-    IDWriteTextFormat* fmtLogo_ = nullptr;
     IDWriteTextFormat* fmtHero_ = nullptr;
     IDWriteTextFormat* fmtTitle_ = nullptr;
     IDWriteTextFormat* fmtBody_ = nullptr;
@@ -409,6 +459,17 @@ private:
     SpaceScanProgress spaceProgress_;
     SpaceSnapshot pendingSnap_;
     std::wstring pendingSnapError_;
+
+    std::thread spaceInitWorker_;
+    std::atomic<bool> spaceInitCancel_{false};
+    uint64_t spaceInitGen_ = 0;
+    std::vector<std::wstring> pendingInitWslDistros_;
+    std::vector<SnapshotMeta> pendingInitSnapshots_;
+    SpaceSnapshot pendingInitCurrentSnap_;
+    SpaceSnapshot pendingInitBaseSnap_;
+    DiffTree pendingInitDiff_;
+    int pendingInitBaselineIdx_ = -1;
+    std::wstring pendingInitStatus_;
 
     uint64_t dupMinSizeBytes_ = 10ULL * 1024 * 1024;
     bool dupMetadataOnly_ = true;

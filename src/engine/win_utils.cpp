@@ -324,9 +324,9 @@ std::wstring FormatBytes(uint64_t bytes) {
     } else if (bytes >= static_cast<uint64_t>(GB)) {
         swprintf(buf, 64, L"%.2f GB", static_cast<double>(bytes) / GB);
     } else if (bytes >= static_cast<uint64_t>(MB)) {
-        swprintf(buf, 64, L"%.1f MB", static_cast<double>(bytes) / MB);
+        swprintf(buf, 64, L"%.2f MB", static_cast<double>(bytes) / MB);
     } else if (bytes >= static_cast<uint64_t>(KB)) {
-        swprintf(buf, 64, L"%.0f KB", static_cast<double>(bytes) / KB);
+        swprintf(buf, 64, L"%.2f KB", static_cast<double>(bytes) / KB);
     } else {
         swprintf(buf, 64, L"%llu B", static_cast<unsigned long long>(bytes));
     }

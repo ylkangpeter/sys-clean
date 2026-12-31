@@ -1,0 +1,7 @@
+        SpaceNextBaseline, DupViewTab, SpaceTargetMenu, SpaceManageSnapshots, SpaceSelectRow,
+        SpaceViewTab, SpaceToggleTreemapDiff, SpaceDetailTab, SpaceTreemapItem, SpaceOpenSelectedDir,
+        SpaceCopySelectedPath, SpaceSplitRatioMenu, SpaceGrowthThrToggle, SpaceGrowthThrPreset,
+        SpaceGrowthThrToggleAdded, SpaceGrowthThrApply, SpaceGrowthThrReset, SpaceGrowthFilterMenu,
+        SpaceGrowthSourceSelect, SpaceGrowthClearSource, SpaceGrowthRowSelect,
+        SpaceDupSelectLarge, SpaceDupOpenPath, SpaceDupCopyPath, SpaceDupClearSelection,
+        SpaceSelectTopFile,

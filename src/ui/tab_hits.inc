@@ -1,0 +1,4 @@
+        StartupChannelFilter,
+        StartupDetails,
+        SecurityDetails,
+        UninstSortMenu,
